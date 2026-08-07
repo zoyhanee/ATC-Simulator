@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from navigation.navigation_follower import NavigationFollower
+from navigation.route_tracker import RouteTracker
+from physics.aircraft_dynamics import AircraftDynamics
 from runtime.clock import SimulationClock
 from runtime.event import BaseEvent
 from runtime.event_processor import EventProcessor
@@ -42,6 +45,19 @@ class SimulationEngine:
 
         self.clock.advance()
 
+        processed_events = self._process_events()
+
+        self._update_navigation()
+
+        self._update_physics()
+
+        return processed_events
+
+    def _process_events(self) -> list[BaseEvent]:
+        """
+        Process all scheduled events.
+        """
+
         scheduled_events = self.scheduler.pop_ready_events()
 
         processed_events: list[BaseEvent] = []
@@ -51,6 +67,25 @@ class SimulationEngine:
             processed_events.append(scheduled.event)
 
         return processed_events
+
+    def _update_navigation(self) -> None:
+        """
+        Update all navigation systems.
+        """
+
+        RouteTracker.update_world(self.world)
+
+        NavigationFollower.update_world(self.world)
+
+    def _update_physics(self) -> None:
+        """
+        Update all aircraft dynamics.
+        """
+
+        AircraftDynamics.update_world(
+            self.world,
+            dt=1.0,
+        )
 
     def reset(self) -> None:
         """
