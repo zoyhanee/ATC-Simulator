@@ -1,34 +1,41 @@
-# ATC Knowledge Model
+# ATC Simulator
 
 > Ontology-driven Air Traffic Control Simulation Platform for AI Research
 
 ---
 
-## Overview
+# Overview
 
-ATC Knowledge Model은 항공교통관제(Air Traffic Control) 환경을
-디지털 세계(Digital World)로 모델링하기 위한 연구 프로젝트이다.
+ATC Simulator는 현실의 항공교통관제(Air Traffic Control)를
+디지털 세계(Digital World)로 모델링하기 위한
+Event-Driven Simulation Framework이다.
 
-본 프로젝트는 현실의 관제 절차를 기반으로
-시뮬레이션, AI Agent, 강화학습(Reinforcement Learning),
-Replay System, Dataset Generation을 하나의 공통 World Model 위에서
-구현하는 것을 목표로 한다.
+본 프로젝트는
+
+- Knowledge Model
+- Runtime Simulation
+- AI Agent
+- Replay Engine
+- Dataset Generation
+
+을 하나의 공통 World Model 위에서 구현하는 것을 목표로 한다.
 
 ---
 
-## Goals
+# Goals
 
 본 프로젝트의 목표는 다음과 같다.
 
 - 현실 기반 ATC World Ontology 구축
-- AI 학습 가능한 시뮬레이션 환경 개발
+- Event-Driven Simulation Engine 개발
+- AI 학습 가능한 Runtime 구축
 - Replay 가능한 Event Sourcing Architecture 구현
 - Human Controller와 AI Controller의 공통 Decision Model 정의
-- Offline RL을 위한 Dataset 자동 생성
+- Offline RL Dataset 자동 생성
 
 ---
 
-## Core Philosophy
+# Core Philosophy
 
 프로젝트는 다음 원칙을 따른다.
 
@@ -41,15 +48,12 @@ Replay System, Dataset Generation을 하나의 공통 World Model 위에서
 
 ---
 
-## Cognitive Loop
+# Cognitive Loop
 
 모든 Agent는 동일한 인지 구조를 따른다.
 
 ```text
 GroundTruthState
-        │
-        ▼
-Observation Model
         │
         ▼
 Observation
@@ -69,9 +73,90 @@ GroundTruthState
 
 ---
 
-## Ontology
+# Runtime Architecture
 
-현재 정의된 Ontology는 다음과 같다.
+```text
+Scenario
+
+↓
+
+Simulation Engine
+
+↓
+
+World
+
+↓
+
+Scheduler
+
+↓
+
+Event
+
+↓
+
+GroundTruthState
+
+↓
+
+Observation
+
+↓
+
+Decision
+
+↓
+
+Command
+
+↓
+
+Replay
+
+↓
+
+Dataset
+```
+
+---
+
+# Current Implementation Status
+
+## Phase 1 : Runtime Foundation
+
+- ✅ Simulation Clock
+- ✅ Event Queue
+- ✅ Scheduler
+
+## Phase 2 : Runtime Core
+
+- ✅ Base Event
+- ⏳ World
+- ⏳ Event Processor
+- ⏳ Simulation Engine
+
+## Phase 3
+
+- Aircraft
+- Airport
+- Flight Plan
+- Environment
+
+## Phase 4
+
+- Controller
+- Pilot
+- AI Controller
+
+## Phase 5
+
+- Replay Engine
+- Dataset Generator
+
+---
+
+# Ontology
 
 ```
 docs/ontology/
@@ -88,164 +173,129 @@ docs/ontology/
 
 ---
 
-## Planned Entity Specifications
+# Runtime Architecture Documents
 
 ```
-docs/ontology/entities/
+docs/runtime/
 
-infrastructure/
-    waypoint.md
-    route.md
-    airport.md
-    runway.md
-    airspace.md
-
-vehicles/
-    aircraft.md
-    aircraft_type.md
-
-operations/
-    flight.md
-    flight_plan.md
-    command.md
-
-agents/
-    controller.md
-    pilot.md
-    ai_controller.md
-
-environment/
-    weather.md
+08_simulation_engine.md
+09_scenario_model.md
+10_world_model.md
+11_simulation_clock.md
+12_aircraft_dynamics.md
+13_scheduler.md
+14_simulation_api_model.md
+15_event_processor.md
+16_observation_engine.md
+17_environment_model.md
+18_command_processor.md
+19_replay_engine.md
+20_dataset_generation_engine.md
 ```
 
 ---
 
-## Planned Architecture
-
-```
-Simulator
-
-├── World
-├── Simulation Engine
-├── Physics Engine
-├── Event Engine
-├── Observation Engine
-├── Decision Engine
-├── AI Engine
-├── Replay Engine
-└── Dataset Generator
-```
-
----
-
-## Dataset Pipeline
-
-Simulator에서 생성되는 데이터는 다음과 같은 구조를 가진다.
+# Repository Structure
 
 ```text
-GroundTruthState
+ATC-Simulator/
 
-↓
-
-Observation
-
-↓
-
-Decision
-
-↓
-
-Command
-
-↓
-
-Event
-
-↓
-
-Next GroundTruthState
-```
-
-이 데이터는
-
-- Supervised Learning
-- Reinforcement Learning
-- Offline Reinforcement Learning
-- Decision Analysis
-
-에 활용될 수 있다.
-
----
-
-## Future Roadmap
-
-### Phase 1
-
-- Ontology 설계
-- Core Entity 정의
-- World Model 구현
-
-### Phase 2
-
-- Simulation Engine
-- Physics Engine
-- Event System
-
-### Phase 3
-
-- AI Controller
-- Rule-based Controller
-- Scenario Generator
-
-### Phase 4
-
-- Replay
-- Dataset Builder
-- Offline RL
-
-### Phase 5
-
-- Multi-Agent Simulation
-- Human-AI Collaboration
-- Digital Twin Airspace
-
----
-
-## Repository Structure
-
-```
 docs/
-    ontology/
-    architecture/
-    ai/
+│
+├── ontology/
+├── runtime/
+└── architecture/
 
-simulator/
+runtime/
+│
+├── clock.py
+├── event.py
+├── event_queue.py
+├── scheduler.py
 
-world/
+knowledge/
 
 agents/
 
-physics/
-
-events/
-
-datasets/
+scenarios/
 
 tests/
 ```
 
 ---
 
-## Long-term Vision
+# Technology Stack
 
-본 프로젝트는 단순한 관제 시뮬레이터 개발이 아니라,
+- Python 3.12
+- Dataclasses
+- Pytest
+- Event-Driven Architecture
+- Domain Driven Design (DDD)
+
+Planned
+
+- Pygame (Radar Visualization)
+- FastAPI
+- NumPy
+- Shapely
+- NetworkX
+
+---
+
+# Development Roadmap
+
+## Phase 1
+
+- ✅ Runtime Foundation
+
+## Phase 2
+
+- Runtime Core
+- World
+- Event Processing
+- Simulation Engine
+
+## Phase 3
+
+- Aircraft Model
+- Flight Plan
+- Airport
+- Weather
+
+## Phase 4
+
+- Radar Renderer
+- Controller UI
+- Scenario Loader
+
+## Phase 5
+
+- AI Controller
+- Rule-based Controller
+
+## Phase 6
+
+- Replay
+- Dataset Generation
+
+## Phase 7
+
+- Offline Reinforcement Learning
+- Human-AI Collaboration
+- Digital Twin Airspace
+
+---
+
+# Long-term Vision
+
+ATC Simulator는 단순한 관제 시뮬레이터가 아니라,
 
 현실의 항공교통관제 환경을 디지털 세계로 모델링하여
 
-- AI 연구
-- 관제 교육
+- AI Research
+- Controller Training
 - Human-AI Collaboration
 - Digital Twin
 - Autonomous ATC
 
-를 위한 공통 플랫폼(Common Research Platform)을 구축하는 것을 목표로 한다.
+를 위한 공통 연구 플랫폼(Common Research Platform)을 구축하는 것을 목표로 한다.
