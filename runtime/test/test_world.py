@@ -1,11 +1,7 @@
 from uuid import uuid4
 
+from knowledge.base_entity import BaseEntity
 from runtime.world import World
-
-
-class DummyEntity:
-    def __init__(self) -> None:
-        self.id = uuid4()
 
 
 def test_create_world() -> None:
@@ -19,17 +15,18 @@ def test_create_world() -> None:
 def test_add_entity() -> None:
     world = World()
 
-    entity = DummyEntity()
+    entity = BaseEntity(name="Aircraft")
 
     world.add_entity(entity)
 
     assert len(world) == 1
+    assert world.has_entity(entity.id)
 
 
 def test_get_entity() -> None:
     world = World()
 
-    entity = DummyEntity()
+    entity = BaseEntity(name="Aircraft")
 
     world.add_entity(entity)
 
@@ -39,7 +36,7 @@ def test_get_entity() -> None:
 def test_remove_entity() -> None:
     world = World()
 
-    entity = DummyEntity()
+    entity = BaseEntity(name="Aircraft")
 
     world.add_entity(entity)
 
@@ -47,13 +44,14 @@ def test_remove_entity() -> None:
 
     assert len(world) == 0
     assert world.get_entity(entity.id) is None
+    assert not world.has_entity(entity.id)
 
 
 def test_clear_world() -> None:
     world = World()
 
-    world.add_entity(DummyEntity())
-    world.add_entity(DummyEntity())
+    world.add_entity(BaseEntity(name="A"))
+    world.add_entity(BaseEntity(name="B"))
 
     assert len(world) == 2
 
@@ -76,3 +74,19 @@ def test_world_metadata() -> None:
     world.metadata["airport"] = "RKSI"
 
     assert world.metadata["airport"] == "RKSI"
+
+
+def test_iterate_entities() -> None:
+    world = World()
+
+    entity1 = BaseEntity(name="A")
+    entity2 = BaseEntity(name="B")
+
+    world.add_entity(entity1)
+    world.add_entity(entity2)
+
+    entities = list(world)
+
+    assert len(entities) == 2
+    assert entity1 in entities
+    assert entity2 in entities

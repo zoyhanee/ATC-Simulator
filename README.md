@@ -8,17 +8,18 @@
 
 ATC Simulator는 현실의 항공교통관제(Air Traffic Control)를
 디지털 세계(Digital World)로 모델링하기 위한
-Event-Driven Simulation Framework이다.
+Ontology-driven Event Simulation Framework이다.
 
-본 프로젝트는
+본 프로젝트는 하나의 공통 World Model 위에서
 
 - Knowledge Model
 - Runtime Simulation
+- Physics Engine
 - AI Agent
 - Replay Engine
 - Dataset Generation
 
-을 하나의 공통 World Model 위에서 구현하는 것을 목표로 한다.
+을 구현하는 것을 목표로 한다.
 
 ---
 
@@ -28,6 +29,7 @@ Event-Driven Simulation Framework이다.
 
 - 현실 기반 ATC World Ontology 구축
 - Event-Driven Simulation Engine 개발
+- Physics 기반 Aircraft Dynamics 구현
 - AI 학습 가능한 Runtime 구축
 - Replay 가능한 Event Sourcing Architecture 구현
 - Human Controller와 AI Controller의 공통 Decision Model 정의
@@ -42,6 +44,7 @@ Event-Driven Simulation Framework이다.
 - Reality First
 - Ontology Driven
 - Event Driven
+- State Driven
 - Observation Driven
 - AI Native
 - Replay First
@@ -73,49 +76,45 @@ GroundTruthState
 
 ---
 
-# Runtime Architecture
+# System Architecture
 
 ```text
 Scenario
-
-↓
-
+      │
+      ▼
 Simulation Engine
-
-↓
-
+      │
+      ▼
 World
-
-↓
-
+      │
+      ▼
 Scheduler
-
-↓
-
-Event
-
-↓
-
-GroundTruthState
-
-↓
-
+      │
+      ▼
+Event Processor
+      │
+      ▼
+Knowledge Model
+      │
+      ▼
+Aircraft Dynamics
+      │
+      ▼
+Ground Truth State
+      │
+      ▼
 Observation
-
-↓
-
+      │
+      ▼
 Decision
-
-↓
-
+      │
+      ▼
 Command
-
-↓
-
+      │
+      ▼
 Replay
-
-↓
-
+      │
+      ▼
 Dataset
 ```
 
@@ -123,42 +122,56 @@ Dataset
 
 # Current Implementation Status
 
-## Phase 1 : Runtime Foundation
+## Phase 1 · Runtime Foundation
 
 - ✅ Simulation Clock
 - ✅ Event Queue
 - ✅ Scheduler
 
-## Phase 2 : Runtime Core
+## Phase 2 · Runtime Core
 
 - ✅ Base Event
-- ⏳ World
-- ⏳ Event Processor
-- ⏳ Simulation Engine
+- ✅ World
+- ✅ Event Processor
+- ✅ Simulation Engine
 
-## Phase 3
+## Phase 3 · Knowledge Model
 
-- Aircraft
-- Airport
-- Flight Plan
-- Environment
+### Core
 
-## Phase 4
+- ✅ BaseEntity
+- ✅ SpatialEntity
+- ✅ Location
+- ✅ AircraftState
 
-- Controller
-- Pilot
-- AI Controller
+### Flight
 
-## Phase 5
+- ✅ FlightRules
+- ✅ FlightPlan
 
-- Replay Engine
-- Dataset Generator
+### Navigation
+
+- ✅ NavigationTarget
+- ✅ BaseNavigation
+- ✅ Route
+- ✅ RouteLeg
+- ✅ RouteNavigation
+
+### Entities
+
+- ✅ Aircraft
+- ✅ Airport
+- ✅ Waypoint
+
+### Current Test Status
+
+- ✅ 37 Passing Tests
 
 ---
 
 # Ontology
 
-```
+```text
 docs/ontology/
 
 00_overview.md
@@ -173,9 +186,9 @@ docs/ontology/
 
 ---
 
-# Runtime Architecture Documents
+# Runtime Documents
 
-```
+```text
 docs/runtime/
 
 08_simulation_engine.md
@@ -210,10 +223,30 @@ runtime/
 │
 ├── clock.py
 ├── event.py
+├── event_processor.py
 ├── event_queue.py
 ├── scheduler.py
+├── simulation_engine.py
+└── world.py
 
 knowledge/
+│
+├── aircraft.py
+├── aircraft_state.py
+├── airport.py
+├── waypoint.py
+├── flight_plan.py
+├── flight_rules.py
+├── navigation.py
+├── navigation_target.py
+├── route.py
+├── route_leg.py
+├── route_navigation.py
+├── location.py
+├── spatial_entity.py
+└── base_entity.py
+
+physics/          ← Phase 4
 
 agents/
 
@@ -226,6 +259,8 @@ tests/
 
 # Technology Stack
 
+Current
+
 - Python 3.12
 - Dataclasses
 - Pytest
@@ -234,51 +269,53 @@ tests/
 
 Planned
 
-- Pygame (Radar Visualization)
-- FastAPI
 - NumPy
 - Shapely
 - NetworkX
+- Pygame
+- FastAPI
 
 ---
 
 # Development Roadmap
 
-## Phase 1
+## Phase 1 · Runtime Foundation
 
-- ✅ Runtime Foundation
+- ✅ Complete
 
-## Phase 2
+## Phase 2 · Runtime Core
 
-- Runtime Core
-- World
-- Event Processing
-- Simulation Engine
+- ✅ Complete
 
-## Phase 3
+## Phase 3 · Knowledge Model
 
-- Aircraft Model
-- Flight Plan
-- Airport
+- ✅ Aircraft
+- ✅ Airport
+- ✅ Waypoint
+- ✅ FlightPlan
+- ✅ Navigation System
+
+## Phase 4 · Physics Engine
+
+- Aircraft Dynamics
+- Navigation Follower
+- Environment
 - Weather
 
-## Phase 4
+## Phase 5 · Visualization
 
 - Radar Renderer
 - Controller UI
 - Scenario Loader
 
-## Phase 5
+## Phase 6 · AI & Replay
 
 - AI Controller
 - Rule-based Controller
+- Replay Engine
+- Dataset Generator
 
-## Phase 6
-
-- Replay
-- Dataset Generation
-
-## Phase 7
+## Phase 7 · Research Platform
 
 - Offline Reinforcement Learning
 - Human-AI Collaboration

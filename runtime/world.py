@@ -3,17 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
+from knowledge.base_entity import BaseEntity
 
 
 @dataclass(slots=True)
 class World:
-    """
-    Central container for the simulation world.
-
-    The World owns all simulation entities and global state.
-    """
-
-    entities: dict[UUID, Any] = field(default_factory=dict)
+    entities: dict[UUID, BaseEntity] = field(default_factory=dict)
 
     environment: Any | None = None
 
@@ -21,29 +16,26 @@ class World:
 
     metadata: dict[str, Any] = field(default_factory=dict)
 
-    def add_entity(self, entity: Any) -> None:
-        """
-        Register an entity in the world.
-        """
+    def add_entity(self, entity: BaseEntity) -> None:
         self.entities[entity.id] = entity
 
     def remove_entity(self, entity_id: UUID) -> None:
-        """
-        Remove an entity from the world.
-        """
         self.entities.pop(entity_id, None)
 
-    def get_entity(self, entity_id: UUID) -> Any | None:
-        """
-        Retrieve an entity by its ID.
-        """
+    def get_entity(self, entity_id: UUID) -> BaseEntity | None:
         return self.entities.get(entity_id)
 
+    def has_entity(self, entity_id: UUID) -> bool:
+        return entity_id in self.entities
+
     def clear(self) -> None:
-        """
-        Remove all entities from the world.
-        """
         self.entities.clear()
+
+    def __contains__(self, entity_id: UUID) -> bool:
+        return entity_id in self.entities
+
+    def __iter__(self):
+        return iter(self.entities.values())
 
     def __len__(self) -> int:
         return len(self.entities)

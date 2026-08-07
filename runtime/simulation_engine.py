@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 from runtime.clock import SimulationClock
 from runtime.event import BaseEvent
+from runtime.event_processor import EventProcessor
 from runtime.scheduler import Scheduler
 from runtime.world import World
 
@@ -23,8 +24,11 @@ class SimulationEngine:
 
     scheduler: Scheduler = field(init=False)
 
+    event_processor: EventProcessor = field(init=False)
+
     def __post_init__(self) -> None:
         self.scheduler = Scheduler(self.clock)
+        self.event_processor = EventProcessor(self.world)
 
     def tick(self) -> list[BaseEvent]:
         """
@@ -33,14 +37,20 @@ class SimulationEngine:
         Returns
         -------
         list[BaseEvent]
-            Events that are ready to execute at the current tick.
+            Events processed during this tick.
         """
 
         self.clock.advance()
 
         scheduled_events = self.scheduler.pop_ready_events()
 
-        return [scheduled.event for scheduled in scheduled_events]
+        processed_events: list[BaseEvent] = []
+
+        for scheduled in scheduled_events:
+            self.event_processor.process(scheduled.event)
+            processed_events.append(scheduled.event)
+
+        return processed_events
 
     def reset(self) -> None:
         """
