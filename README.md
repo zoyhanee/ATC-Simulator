@@ -1,25 +1,97 @@
 # ATC Simulator
 
-> Ontology-driven Air Traffic Control Simulation Platform for AI Research
+> Ontology-driven Air Traffic Control Simulation Game and AI Research Platform
 
 ---
 
 # Overview
 
 ATC Simulator는 현실의 항공교통관제(Air Traffic Control)를
-디지털 세계(Digital World)로 모델링하기 위한
+디지털 세계(Digital World)로 모델링하는
 Ontology-driven Event Simulation Framework이다.
 
-본 프로젝트는 하나의 공통 World Model 위에서
+프로젝트의 첫 번째 목표는
 
-- Knowledge Model
-- Runtime Simulation
-- Physics Engine
-- AI Agent
+**플레이어가 항공교통관제사(Air Traffic Controller)가 되어
+여러 항공기를 안전하게 분리(Separation)하고,
+효율적으로 공역을 운영하는 현실 기반 ATC Simulation Game을 개발하는 것**이다.
+
+동일한 Simulation Engine 위에서
+
+- Human Controller
+- Rule-based Controller
+- AI Controller
+
+가 동일한 Command Interface를 사용하도록 설계하여,
+
 - Replay Engine
-- Dataset Generation
+- Offline Reinforcement Learning
+- Human-AI Collaboration
+- Digital Twin Airspace
 
-을 구현하는 것을 목표로 한다.
+연구를 위한 공통 플랫폼으로 확장하는 것을 목표로 한다.
+
+---
+
+# Gameplay
+
+플레이어는 **항공교통관제사(Air Traffic Controller)** 역할을 수행한다.
+
+게임의 목표는
+
+- 항공기를 안전하게 분리(Separation)하고
+- 충돌을 방지하며
+- 효율적으로 공역을 운영하는 것이다.
+
+플레이어는 다음과 같은 관제 명령을 사용할 수 있다.
+
+- Heading Vector
+- Direct-To
+- Altitude Assignment
+- Speed Assignment
+- Holding
+- Approach Clearance
+
+항공기는 Flight Plan과 Navigation System을 기반으로 비행하며,
+플레이어의 명령에 따라 실시간으로 비행 경로를 변경한다.
+
+---
+
+# Gameplay Flow
+
+```text
+Aircraft Spawn
+        │
+        ▼
+ Radar Display
+        │
+        ▼
+Controller Observation
+        │
+        ▼
+Controller Decision
+        │
+        ▼
+ ATC Command
+        │
+        ▼
+Navigation Update
+        │
+        ▼
+Aircraft Dynamics
+        │
+        ▼
+ Updated World
+        │
+        ▼
+Conflict Detection
+        │
+        ▼
+ Score Update
+        │
+        ▼
+Scenario Complete
+```
 
 ---
 
@@ -28,11 +100,13 @@ Ontology-driven Event Simulation Framework이다.
 본 프로젝트의 목표는 다음과 같다.
 
 - 현실 기반 ATC World Ontology 구축
+- 플레이 가능한 ATC Simulation Game 개발
 - Event-Driven Simulation Engine 개발
 - Physics 기반 Aircraft Dynamics 구현
-- AI 학습 가능한 Runtime 구축
-- Replay 가능한 Event Sourcing Architecture 구현
-- Human Controller와 AI Controller의 공통 Decision Model 정의
+- Controller Command System 구현
+- Conflict Detection System 구현
+- AI Controller Framework 구축
+- Replay Engine 구축
 - Offline RL Dataset 자동 생성
 
 ---
@@ -53,10 +127,10 @@ Ontology-driven Event Simulation Framework이다.
 
 # Cognitive Loop
 
-모든 Agent는 동일한 인지 구조를 따른다.
+모든 Agent(Human 또는 AI)는 동일한 인지 구조를 따른다.
 
 ```text
-GroundTruthState
+Ground Truth State
         │
         ▼
 Observation
@@ -71,51 +145,113 @@ Command
 Event
         │
         ▼
-GroundTruthState
+Ground Truth State
 ```
 
 ---
 
-# System Architecture
+# Runtime Architecture
 
 ```text
-Scenario
-      │
-      ▼
-Simulation Engine
-      │
-      ▼
-World
-      │
-      ▼
-Scheduler
-      │
-      ▼
-Event Processor
-      │
-      ▼
-Knowledge Model
-      │
-      ▼
-Aircraft Dynamics
-      │
-      ▼
-Ground Truth State
-      │
-      ▼
-Observation
-      │
-      ▼
-Decision
-      │
-      ▼
-Command
-      │
-      ▼
-Replay
-      │
-      ▼
-Dataset
+                     Scenario
+                         │
+                         ▼
+                Simulation Engine
+                         │
+                         ▼
+                      World
+                         │
+                         ▼
+                    Scheduler
+                         │
+                         ▼
+                 Event Processor
+                         │
+                         ▼
+                  Scenario Update
+                         │
+                         ▼
+                 Controller Command
+                         │
+                         ▼
+                    Navigation
+                         │
+                         ▼
+                Aircraft Dynamics
+                         │
+                         ▼
+                Ground Truth State
+                         │
+                         ▼
+                Conflict Detection
+                         │
+                         ▼
+                      Scoring
+                         │
+                         ▼
+                      Replay
+                         │
+                         ▼
+                      Dataset
+```
+
+---
+
+# Repository Architecture
+
+```text
+ATC-Simulator/
+
+knowledge/
+│
+├── aircraft.py
+├── airport.py
+├── waypoint.py
+├── flight_plan.py
+├── aircraft_state.py
+├── route.py
+├── route_navigation.py
+└── ...
+
+runtime/
+│
+├── simulation_engine.py
+├── world.py
+├── scheduler.py
+├── event_processor.py
+└── ...
+
+navigation/
+│
+├── navigation_math.py
+├── navigation_follower.py
+├── waypoint_arrival.py
+└── route_tracker.py
+
+physics/
+│
+├── aircraft_dynamics.py
+└── kinematics.py
+
+scenario/
+│
+├── base_scenario.py
+└── ...
+
+controller/
+│
+├── command_processor.py
+└── ...
+
+commands/
+
+rules/
+
+ui/
+
+replay/
+
+dataset/
 ```
 
 ---
@@ -128,12 +264,16 @@ Dataset
 - ✅ Event Queue
 - ✅ Scheduler
 
+---
+
 ## Phase 2 · Runtime Core
 
 - ✅ Base Event
 - ✅ World
 - ✅ Event Processor
 - ✅ Simulation Engine
+
+---
 
 ## Phase 3 · Knowledge Model
 
@@ -151,8 +291,8 @@ Dataset
 
 ### Navigation
 
-- ✅ NavigationTarget
 - ✅ BaseNavigation
+- ✅ NavigationTarget
 - ✅ Route
 - ✅ RouteLeg
 - ✅ RouteNavigation
@@ -163,103 +303,48 @@ Dataset
 - ✅ Airport
 - ✅ Waypoint
 
-### Current Test Status
+---
 
-- ✅ 37 Passing Tests
+## Phase 4 · Navigation & Physics
+
+### Navigation
+
+- ✅ Navigation Math
+- ✅ Navigation Follower
+- ✅ Waypoint Arrival
+- ✅ Route Tracker
+
+### Physics
+
+- ✅ Kinematics
+- ✅ Aircraft Dynamics
+
+### Runtime Integration
+
+- ✅ Navigation Update Loop
+- ✅ Physics Update Loop
+- ✅ End-to-End Simulation Test
 
 ---
 
-# Ontology
+## Current Test Status
 
 ```text
-docs/ontology/
+Knowledge      : 37 tests
+Runtime        : 38 tests
+Navigation     : 9 tests
+Physics        : 7 tests
 
-00_overview.md
-01_entities.md
-02_relationships.md
-03_state_model.md
-04_event_model.md
-05_observation_model.md
-06_decision_model.md
-07_command_model.md
-```
+--------------------------------
 
----
-
-# Runtime Documents
-
-```text
-docs/runtime/
-
-08_simulation_engine.md
-09_scenario_model.md
-10_world_model.md
-11_simulation_clock.md
-12_aircraft_dynamics.md
-13_scheduler.md
-14_simulation_api_model.md
-15_event_processor.md
-16_observation_engine.md
-17_environment_model.md
-18_command_processor.md
-19_replay_engine.md
-20_dataset_generation_engine.md
-```
-
----
-
-# Repository Structure
-
-```text
-ATC-Simulator/
-
-docs/
-│
-├── ontology/
-├── runtime/
-└── architecture/
-
-runtime/
-│
-├── clock.py
-├── event.py
-├── event_processor.py
-├── event_queue.py
-├── scheduler.py
-├── simulation_engine.py
-└── world.py
-
-knowledge/
-│
-├── aircraft.py
-├── aircraft_state.py
-├── airport.py
-├── waypoint.py
-├── flight_plan.py
-├── flight_rules.py
-├── navigation.py
-├── navigation_target.py
-├── route.py
-├── route_leg.py
-├── route_navigation.py
-├── location.py
-├── spatial_entity.py
-└── base_entity.py
-
-physics/          ← Phase 4
-
-agents/
-
-scenarios/
-
-tests/
+Total          : 91 Passing Tests
 ```
 
 ---
 
 # Technology Stack
 
-Current
+## Current
 
 - Python 3.12
 - Dataclasses
@@ -267,7 +352,7 @@ Current
 - Event-Driven Architecture
 - Domain Driven Design (DDD)
 
-Planned
+## Planned
 
 - NumPy
 - Shapely
@@ -289,33 +374,58 @@ Planned
 
 ## Phase 3 · Knowledge Model
 
-- ✅ Aircraft
-- ✅ Airport
-- ✅ Waypoint
-- ✅ FlightPlan
-- ✅ Navigation System
+- ✅ Complete
 
-## Phase 4 · Physics Engine
+## Phase 4 · Navigation & Physics
 
-- Aircraft Dynamics
-- Navigation Follower
-- Environment
-- Weather
+- ✅ Complete
 
-## Phase 5 · Visualization
+---
 
-- Radar Renderer
+## Phase 5 · Scenario System
+
+- Scenario Framework
+- Aircraft Spawn
+- Spawn Schedule
+- Mission System
+- Scenario Completion
+
+---
+
+## Phase 6 · ATC Gameplay
+
+- Controller Commands
+- Heading Vector
+- Altitude Assignment
+- Speed Assignment
+- Direct-To
+- Holding
+- Approach Clearance
+- Conflict Detection
+- Separation Rules
+- Scoring
+
+---
+
+## Phase 7 · Visualization
+
+- Radar Display
+- Flight Strip
+- Timeline
 - Controller UI
-- Scenario Loader
 
-## Phase 6 · AI & Replay
+---
 
-- AI Controller
+## Phase 8 · AI Platform
+
 - Rule-based Controller
+- AI Controller
 - Replay Engine
 - Dataset Generator
 
-## Phase 7 · Research Platform
+---
+
+## Phase 9 · Research Platform
 
 - Offline Reinforcement Learning
 - Human-AI Collaboration
@@ -325,14 +435,26 @@ Planned
 
 # Long-term Vision
 
-ATC Simulator는 단순한 관제 시뮬레이터가 아니라,
+ATC Simulator는 현실의 항공교통관제 절차를 충실히 재현하는
+Air Traffic Control Simulation Game을 목표로 한다.
 
-현실의 항공교통관제 환경을 디지털 세계로 모델링하여
+플레이어는 관제사가 되어
 
-- AI Research
+- 항공기를 안전하게 분리하고
+- 충돌을 방지하며
+- 효율적으로 공역을 운영한다.
+
+동일한 Simulation Engine 위에서
+
+- Human Controller
+- Rule-based Controller
+- AI Controller
+
+가 동일한 Command Interface를 사용하도록 설계하여,
+
 - Controller Training
+- AI Research
 - Human-AI Collaboration
-- Digital Twin
-- Autonomous ATC
+- Digital Twin Airspace
 
 를 위한 공통 연구 플랫폼(Common Research Platform)을 구축하는 것을 목표로 한다.
