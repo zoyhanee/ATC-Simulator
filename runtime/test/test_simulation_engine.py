@@ -1,4 +1,6 @@
+import pytest
 from runtime.event import BaseEvent
+
 from knowledge.aircraft import Aircraft
 from knowledge.aircraft_state import AircraftState
 from knowledge.location import Location
@@ -9,27 +11,48 @@ from knowledge.waypoint import Waypoint
 
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
-from scenario.simple_arrival_scenario import SimpleArrivalScenario
 
+from commands.heading_command import HeadingCommand
+
+from scenario.simple_arrival_scenario import SimpleArrivalScenario
 
 
 class DummyEvent(BaseEvent):
     pass
 
 
-def test_create_engine() -> None:
+def create_engine() -> SimulationEngine:
+    return SimulationEngine(
+        World(),
+    )
+
+
+def create_engine_with_aircraft() -> tuple[
+    SimulationEngine,
+    Aircraft,
+]:
     world = World()
+    aircraft = Aircraft()
+
+    world.add_entity(aircraft)
 
     engine = SimulationEngine(world)
 
-    assert engine.world is world
+    engine.command_processor.authority.grant(
+        aircraft.id,
+    )
+
+    return engine, aircraft
+
+
+def test_create_engine() -> None:
+    engine = create_engine()
+
     assert engine.clock.tick == 0
 
 
 def test_tick_advances_clock() -> None:
-    world = World()
-
-    engine = SimulationEngine(world)
+    engine = create_engine()
 
     engine.tick()
 
@@ -37,9 +60,7 @@ def test_tick_advances_clock() -> None:
 
 
 def test_ready_events_are_returned() -> None:
-    world = World()
-
-    engine = SimulationEngine(world)
+    engine = create_engine()
 
     event = DummyEvent(tick=1)
 
@@ -55,17 +76,18 @@ def test_ready_events_are_returned() -> None:
 
 
 def test_engine_processes_events() -> None:
-    world = World()
-
-    engine = SimulationEngine(world)
+    engine = create_engine()
 
     received_world: World | None = None
     received_event: BaseEvent | None = None
 
-    def handler(w: World, event: BaseEvent) -> None:
+    def handler(
+        world: World,
+        event: BaseEvent,
+    ) -> None:
         nonlocal received_world, received_event
 
-        received_world = w
+        received_world = world
         received_event = event
 
     engine.event_processor.register(
@@ -85,26 +107,23 @@ def test_engine_processes_events() -> None:
     assert len(processed_events) == 1
     assert processed_events[0] is event
 
-    assert received_world is world
+    assert received_world is engine.world
     assert received_event is event
 
 
 def test_reset_engine() -> None:
-    world = World()
-
-    engine = SimulationEngine(world)
+    engine = create_engine()
 
     engine.scheduler.schedule(
         DummyEvent(tick=1),
     )
 
     engine.tick()
-
     engine.reset()
 
     assert engine.clock.tick == 0
     assert engine.scheduler.empty()
-    
+
 
 def test_engine_updates_aircraft_dynamics() -> None:
     world = World()
@@ -114,7 +133,7 @@ def test_engine_updates_aircraft_dynamics() -> None:
     aircraft.state.heading = 90
     aircraft.state.ground_speed = 250
 
-    previous = aircraft.state.location
+    previous_location = aircraft.state.location
 
     world.add_entity(aircraft)
 
@@ -122,8 +141,8 @@ def test_engine_updates_aircraft_dynamics() -> None:
 
     engine.tick()
 
-    assert aircraft.state.location != previous
-    
+    assert aircraft.state.location != previous_location
+
 
 def test_engine_updates_navigation_and_physics() -> None:
     waypoint = Waypoint(
@@ -160,18 +179,16 @@ def test_engine_updates_navigation_and_physics() -> None:
 
     engine = SimulationEngine(world)
 
-    initial_heading = aircraft.state.heading
     initial_location = aircraft.state.location
 
     engine.tick()
 
     assert aircraft.state.heading == 0.0
     assert aircraft.state.location != initial_location
-    
+
 
 def test_engine_accepts_scenario() -> None:
     world = World()
-
     scenario = SimpleArrivalScenario()
 
     engine = SimulationEngine(
@@ -180,11 +197,10 @@ def test_engine_accepts_scenario() -> None:
     )
 
     assert engine.scenario is scenario
-    
+
 
 def test_engine_initializes_scenario() -> None:
     world = World()
-
     scenario = SimpleArrivalScenario()
 
     engine = SimulationEngine(
@@ -193,14 +209,12 @@ def test_engine_initializes_scenario() -> None:
     )
 
     assert engine.scenario is scenario
-
     assert len(world) == 0
     assert len(scenario.spawn_manager.schedules) == 1
-    
+
 
 def test_engine_updates_scenario() -> None:
     world = World()
-
     scenario = SimpleArrivalScenario()
 
     engine = SimulationEngine(
@@ -217,3 +231,159 @@ def test_engine_updates_scenario() -> None:
     aircraft = next(world.aircraft())
 
     assert aircraft.callsign == "KAL123"
+
+
+def test_engine_creates_command_processor() -> None:
+    engine = create_engine()
+
+    assert engine.command_processor.world is engine.world
+
+
+def test_engine_creates_control_authority() -> None:
+    engine = create_engine()
+
+    assert engine.command_processor.authority is not None
+
+
+def test_engine_processes_heading_command() -> None:
+    engine, aircraft = create_engine_with_aircraft()
+
+    engine.command_processor.process(
+        HeadingCommand(
+            aircraft_id=aircraft.id,
+            heading=270.0,
+        )
+    )
+
+    assert aircraft.state.heading == 270.0
+
+
+def test_engine_creates_command_queue() -> None:
+    engine = create_engine()
+
+    assert engine.command_queue.empty()
+
+
+def test_engine_processes_queued_command() -> None:
+    engine, aircraft = create_engine_with_aircraft()
+
+    engine.command_queue.push(
+        HeadingCommand(
+            aircraft_id=aircraft.id,
+            heading=270.0,
+        )
+    )
+
+    assert aircraft.state.heading == 0.0
+
+    engine.tick()
+
+    assert aircraft.state.heading == 270.0
+
+
+def test_engine_processes_multiple_commands_in_order() -> None:
+    engine, aircraft = create_engine_with_aircraft()
+
+    engine.command_queue.push(
+        HeadingCommand(
+            aircraft_id=aircraft.id,
+            heading=90.0,
+        )
+    )
+
+    engine.command_queue.push(
+        HeadingCommand(
+            aircraft_id=aircraft.id,
+            heading=180.0,
+        )
+    )
+
+    engine.command_queue.push(
+        HeadingCommand(
+            aircraft_id=aircraft.id,
+            heading=270.0,
+        )
+    )
+
+    assert aircraft.state.heading == 0.0
+
+    engine.tick()
+
+    assert aircraft.state.heading == 270.0
+    assert engine.command_queue.empty()
+
+
+def test_engine_stops_command_processing_on_failure() -> None:
+    engine, aircraft = create_engine_with_aircraft()
+
+    engine.command_queue.push(
+        HeadingCommand(
+            aircraft_id=aircraft.id,
+            heading=90.0,
+        )
+    )
+
+    engine.command_queue.push(
+        HeadingCommand(
+            aircraft_id=aircraft.id,
+            heading=360.0,
+        )
+    )
+
+    engine.command_queue.push(
+        HeadingCommand(
+            aircraft_id=aircraft.id,
+            heading=270.0,
+        )
+    )
+
+    with pytest.raises(ValueError):
+        engine.tick()
+
+    assert aircraft.state.heading == 90.0
+    assert not engine.command_queue.empty()
+
+
+def test_engine_stores_command_results() -> None:
+    engine, aircraft = create_engine_with_aircraft()
+
+    command = HeadingCommand(
+        aircraft_id=aircraft.id,
+        heading=270.0,
+    )
+
+    engine.command_queue.push(command)
+
+    engine.tick()
+
+    assert len(engine.last_command_results) == 1
+
+    result = engine.last_command_results[0]
+
+    assert result.success is True
+    assert result.command is command
+    assert result.error is None
+
+
+def test_engine_stores_multiple_command_results() -> None:
+    engine, aircraft = create_engine_with_aircraft()
+
+    first = HeadingCommand(
+        aircraft_id=aircraft.id,
+        heading=90.0,
+    )
+
+    second = HeadingCommand(
+        aircraft_id=aircraft.id,
+        heading=180.0,
+    )
+
+    engine.command_queue.push(first)
+    engine.command_queue.push(second)
+
+    engine.tick()
+
+    assert len(engine.last_command_results) == 2
+
+    assert engine.last_command_results[0].command is first
+    assert engine.last_command_results[1].command is second

@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from commands.authority import ControlAuthority
+from commands.command_processor import CommandProcessor
+from commands.command_queue import CommandQueue
+from commands.command_result import CommandResult
 from navigation.navigation_follower import NavigationFollower
 from navigation.route_tracker import RouteTracker
 from physics.aircraft_dynamics import AircraftDynamics
@@ -26,18 +30,51 @@ class SimulationEngine:
 
     scenario: BaseScenario | None = None
 
-    clock: SimulationClock = field(default_factory=SimulationClock)
+    clock: SimulationClock = field(
+        default_factory=SimulationClock,
+    )
 
-    scheduler: Scheduler = field(init=False)
+    scheduler: Scheduler = field(
+        init=False,
+    )
 
-    event_processor: EventProcessor = field(init=False)
+    event_processor: EventProcessor = field(
+        init=False,
+    )
+
+    command_processor: CommandProcessor = field(
+        init=False,
+    )
+
+    command_queue: CommandQueue = field(
+        init=False,
+    )
+
+    last_command_results: list[CommandResult] = field(
+        default_factory=list,
+        init=False,
+    )
 
     def __post_init__(self) -> None:
         self.scheduler = Scheduler(self.clock)
-        self.event_processor = EventProcessor(self.world)
+
+        self.event_processor = EventProcessor(
+            self.world,
+        )
+
+        self.command_processor = CommandProcessor(
+            world=self.world,
+            authority=ControlAuthority(
+                aircraft_ids=set(),
+            ),
+        )
+
+        self.command_queue = CommandQueue()
 
         if self.scenario is not None:
-            self.scenario.initialize(self.world)
+            self.scenario.initialize(
+                self.world,
+            )
 
     def tick(self) -> list[BaseEvent]:
         """
@@ -52,6 +89,8 @@ class SimulationEngine:
         self.clock.advance()
 
         self._update_scenario()
+
+        self._process_commands()
 
         processed_events = self._process_events()
 
@@ -71,21 +110,51 @@ class SimulationEngine:
 
         self.scenario.update(
             world=self.world,
-            simulation_time=float(self.clock.tick),
+            simulation_time=float(
+                self.clock.tick,
+            ),
         )
+
+    def _process_commands(self) -> None:
+        """
+        Process all queued commands.
+
+        Command processing stops immediately when
+        a command raises an exception.
+        """
+
+        self.last_command_results.clear()
+
+        while not self.command_queue.empty():
+            command = self.command_queue.pop()
+
+            result = self.command_processor.process(
+                command,
+            )
+
+            self.last_command_results.append(
+                result,
+            )
 
     def _process_events(self) -> list[BaseEvent]:
         """
         Process all scheduled events.
         """
 
-        scheduled_events = self.scheduler.pop_ready_events()
+        scheduled_events = (
+            self.scheduler.pop_ready_events()
+        )
 
         processed_events: list[BaseEvent] = []
 
         for scheduled in scheduled_events:
-            self.event_processor.process(scheduled.event)
-            processed_events.append(scheduled.event)
+            self.event_processor.process(
+                scheduled.event,
+            )
+
+            processed_events.append(
+                scheduled.event,
+            )
 
         return processed_events
 
@@ -94,8 +163,13 @@ class SimulationEngine:
         Update all navigation systems.
         """
 
-        RouteTracker.update_world(self.world)
-        NavigationFollower.update_world(self.world)
+        RouteTracker.update_world(
+            self.world,
+        )
+
+        NavigationFollower.update_world(
+            self.world,
+        )
 
     def _update_physics(self) -> None:
         """
@@ -114,3 +188,4 @@ class SimulationEngine:
 
         self.clock.reset()
         self.scheduler.clear()
+        self.last_command_results.clear()
