@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-from runtime.world import World
 from knowledge.aircraft import Aircraft
 from knowledge.route_navigation import RouteNavigation
-
 from navigation.waypoint_arrival import WaypointArrival
+from runtime.world import World
 
 
 class RouteTracker:
     """
-    Tracks route progress for an aircraft.
+    Tracks route progress for aircraft following a route.
     """
 
     @staticmethod
@@ -17,6 +16,11 @@ class RouteTracker:
         aircraft: Aircraft,
         tolerance: float = 0.001,
     ) -> None:
+        """
+        Advance the active route leg when the current waypoint
+        has been reached.
+        """
+
         navigation = aircraft.navigation
 
         if not isinstance(navigation, RouteNavigation):
@@ -36,21 +40,14 @@ class RouteTracker:
             tolerance,
         ):
             navigation.advance()
-    
-           
+
     @staticmethod
     def update_world(
         world: World,
-        tolerance: float = 0.001,
     ) -> None:
         """
         Update route progress for all aircraft in the world.
         """
 
-        for entity in world.entities.values():
-
-            if isinstance(entity, Aircraft):
-                RouteTracker.update(
-                    entity,
-                    tolerance,
-                )
+        for aircraft in world.aircraft():
+            RouteTracker.update(aircraft)

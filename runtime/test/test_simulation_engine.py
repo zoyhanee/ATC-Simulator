@@ -9,6 +9,7 @@ from knowledge.waypoint import Waypoint
 
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
+from scenario.simple_arrival_scenario import SimpleArrivalScenario
 
 
 
@@ -166,3 +167,53 @@ def test_engine_updates_navigation_and_physics() -> None:
 
     assert aircraft.state.heading == 0.0
     assert aircraft.state.location != initial_location
+    
+
+def test_engine_accepts_scenario() -> None:
+    world = World()
+
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    assert engine.scenario is scenario
+    
+
+def test_engine_initializes_scenario() -> None:
+    world = World()
+
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    assert engine.scenario is scenario
+
+    assert len(world) == 0
+    assert len(scenario.spawn_manager.schedules) == 1
+    
+
+def test_engine_updates_scenario() -> None:
+    world = World()
+
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    assert len(world) == 0
+
+    engine.tick()
+
+    assert len(world) == 1
+
+    aircraft = next(world.aircraft())
+
+    assert aircraft.callsign == "KAL123"

@@ -4,11 +4,17 @@ from runtime.world import World
 
 
 class NavigationFollower:
+    """
+    Updates aircraft heading toward its current navigation target.
+    """
 
     @staticmethod
     def update(
         aircraft: Aircraft,
     ) -> None:
+        """
+        Update the heading of a single aircraft.
+        """
 
         navigation = aircraft.navigation
 
@@ -24,8 +30,7 @@ class NavigationFollower:
             aircraft.state.location,
             target.location,
         )
-        
-    
+
     @staticmethod
     def update_world(
         world: World,
@@ -34,6 +39,5 @@ class NavigationFollower:
         Update navigation for all aircraft in the world.
         """
 
-        for entity in world.entities.values():
-            if isinstance(entity, Aircraft):
-                NavigationFollower.update(entity)
+        for aircraft in world.aircraft():
+            NavigationFollower.update(aircraft)

@@ -10,6 +10,7 @@ from runtime.event import BaseEvent
 from runtime.event_processor import EventProcessor
 from runtime.scheduler import Scheduler
 from runtime.world import World
+from scenario.base_scenario import BaseScenario
 
 
 @dataclass(slots=True)
@@ -23,6 +24,8 @@ class SimulationEngine:
 
     world: World
 
+    scenario: BaseScenario | None = None
+
     clock: SimulationClock = field(default_factory=SimulationClock)
 
     scheduler: Scheduler = field(init=False)
@@ -32,6 +35,9 @@ class SimulationEngine:
     def __post_init__(self) -> None:
         self.scheduler = Scheduler(self.clock)
         self.event_processor = EventProcessor(self.world)
+
+        if self.scenario is not None:
+            self.scenario.initialize(self.world)
 
     def tick(self) -> list[BaseEvent]:
         """
@@ -45,6 +51,8 @@ class SimulationEngine:
 
         self.clock.advance()
 
+        self._update_scenario()
+
         processed_events = self._process_events()
 
         self._update_navigation()
@@ -52,6 +60,19 @@ class SimulationEngine:
         self._update_physics()
 
         return processed_events
+
+    def _update_scenario(self) -> None:
+        """
+        Update the active scenario.
+        """
+
+        if self.scenario is None:
+            return
+
+        self.scenario.update(
+            world=self.world,
+            simulation_time=float(self.clock.tick),
+        )
 
     def _process_events(self) -> list[BaseEvent]:
         """
@@ -74,7 +95,6 @@ class SimulationEngine:
         """
 
         RouteTracker.update_world(self.world)
-
         NavigationFollower.update_world(self.world)
 
     def _update_physics(self) -> None:
@@ -83,7 +103,7 @@ class SimulationEngine:
         """
 
         AircraftDynamics.update_world(
-            self.world,
+            world=self.world,
             dt=1.0,
         )
 
