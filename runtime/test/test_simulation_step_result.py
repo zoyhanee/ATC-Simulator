@@ -1,6 +1,10 @@
 from commands.command_result import CommandResult
 from runtime.event import BaseEvent
+from runtime.world import World
+from runtime.simulation_engine import SimulationEngine
 from runtime.simulation_step_result import SimulationStepResult
+from knowledge.aircraft import Aircraft
+
 
 
 class DummyEvent(BaseEvent):
@@ -58,3 +62,45 @@ def test_step_result_is_immutable() -> None:
         raise AssertionError(
             "SimulationStepResult should be immutable."
         )
+        
+    
+def test_step_result_contains_aircraft_state_snapshot() -> None:
+    world = World()
+
+    aircraft = Aircraft()
+
+    aircraft.state.heading = 90.0
+    aircraft.state.ground_speed = 250.0
+
+    world.add_entity(aircraft)
+
+    engine = SimulationEngine(world)
+
+    result = engine.tick()
+
+    assert aircraft.id in result.aircraft_states
+
+    state = result.aircraft_states[aircraft.id]
+
+    assert state.heading == aircraft.state.heading
+    assert state.ground_speed == aircraft.state.ground_speed
+    
+
+def test_step_result_aircraft_state_is_snapshot() -> None:
+    world = World()
+
+    aircraft = Aircraft()
+
+    aircraft.state.heading = 90.0
+
+    world.add_entity(aircraft)
+
+    engine = SimulationEngine(world)
+
+    result = engine.tick()
+
+    snapshot = result.aircraft_states[aircraft.id]
+
+    aircraft.state.heading = 180.0
+
+    assert snapshot.heading == 90.0

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from copy import deepcopy
 
 from commands.authority import ControlAuthority
 from commands.command_processor import CommandProcessor
@@ -103,6 +104,7 @@ class SimulationEngine:
             tick=self.clock.tick,
             events=processed_events,
             command_results=self.last_command_results.copy(),
+            aircraft_states=self._create_aircraft_state_snapshot(),
         )
 
     def _update_scenario(self) -> None:
@@ -124,8 +126,9 @@ class SimulationEngine:
         """
         Process all queued commands.
 
-        Command processing stops immediately when
-        a command raises an exception.
+        Command processing stops immediately when a command
+        raises an exception. The failed command is removed
+        from the queue, and its failure result is recorded.
         """
 
         self.last_command_results.clear()
@@ -133,13 +136,21 @@ class SimulationEngine:
         while not self.command_queue.empty():
             command = self.command_queue.pop()
 
-            result = self.command_processor.process(
-                command,
-            )
+            try:
+                result = self.command_processor.process(
+                    command,
+                )
+            except Exception as exc:
+                self.last_command_results.append(
+                    CommandResult(
+                        success=False,
+                        command=command,
+                        error=str(exc),
+                    )
+                )
+                raise
 
-            self.last_command_results.append(
-                result,
-            )
+            self.last_command_results.append(result)
 
     def _process_events(self) -> list[BaseEvent]:
         """
@@ -195,3 +206,14 @@ class SimulationEngine:
         self.scheduler.clear()
         self.command_queue.clear()
         self.last_command_results.clear()
+        
+    
+    def _create_aircraft_state_snapshot(self) -> dict[UUID, AircraftState]:
+        """
+        Create a snapshot of all aircraft states.
+        """
+
+        return {
+            aircraft.id: deepcopy(aircraft.state)
+            for aircraft in self.world.aircraft()
+        }

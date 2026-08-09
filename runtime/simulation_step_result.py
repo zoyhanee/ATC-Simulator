@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from uuid import UUID
 
 from commands.command_result import CommandResult
+from knowledge.aircraft_state import AircraftState
 from runtime.event import BaseEvent
 
 
@@ -20,4 +22,8 @@ class SimulationStepResult:
 
     command_results: list[CommandResult] = field(
         default_factory=list,
+    )
+
+    aircraft_states: dict[UUID, AircraftState] = field(
+        default_factory=dict,
     )
