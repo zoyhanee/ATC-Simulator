@@ -645,7 +645,7 @@ def test_engine_runs_controller_and_processes_commands() -> None:
 
     engine = SimulationEngine(
         world=world,
-        controller=controller,
+        controllers=[controller],
     )
 
     engine.command_processor.authority.grant(

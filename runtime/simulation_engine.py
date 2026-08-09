@@ -62,8 +62,10 @@ class SimulationEngine:
         init=False,
     )
     
-    controller: BaseController | None = None
-    
+    controllers: list[BaseController] = field(
+        default_factory=list,
+    )
+
     controller_runner: ControllerRunner | None = field(
         default=None,
         init=False,
@@ -90,9 +92,9 @@ class SimulationEngine:
                 self.world,
             )
             
-        if self.controller is not None:
+        if self.controllers:
             self.controller_runner = ControllerRunner(
-                controllers=[self.controller],
+                controllers=self.controllers,
                 command_queue=self.command_queue,
             )
 
@@ -255,7 +257,7 @@ class SimulationEngine:
         
     def _run_controller(self) -> None:
         """
-        Run the active controller against the current observation.
+        Run the active controllers against the current observation.
         """
 
         if self.controller_runner is None:
