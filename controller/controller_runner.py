@@ -8,24 +8,25 @@ from runtime.observation import Observation
 
 class ControllerRunner:
     """
-    Runs a controller and queues its resulting commands.
+    Runs multiple controllers and queues their resulting commands.
     """
 
     def __init__(
         self,
-        controller: BaseController,
+        controllers: list[BaseController],
         command_queue: CommandQueue,
     ) -> None:
-        self.controller = controller
+        self.controllers = controllers
         self.command_queue = command_queue
 
     def run(
         self,
         observation: Observation,
     ) -> None:
-        commands: list[BaseCommand] = (
-            self.controller.decide(observation)
-        )
+        for controller in self.controllers:
+            commands: list[BaseCommand] = (
+                controller.decide(observation)
+            )
 
-        for command in commands:
-            self.command_queue.push(command)
+            for command in commands:
+                self.command_queue.push(command)

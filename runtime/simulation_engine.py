@@ -92,7 +92,7 @@ class SimulationEngine:
             
         if self.controller is not None:
             self.controller_runner = ControllerRunner(
-                controller=self.controller,
+                controllers=[self.controller],
                 command_queue=self.command_queue,
             )
 
