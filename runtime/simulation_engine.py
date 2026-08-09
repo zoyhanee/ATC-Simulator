@@ -20,6 +20,8 @@ from runtime.simulation_step_result import SimulationStepResult
 from runtime.observation import Observation
 from knowledge.aircraft_state import AircraftState
 from scenario.base_scenario import BaseScenario
+from controller.base_controller import BaseController
+from controller.controller_runner import ControllerRunner
 
 
 @dataclass(slots=True)
@@ -59,6 +61,13 @@ class SimulationEngine:
         default_factory=list,
         init=False,
     )
+    
+    controller: BaseController | None = None
+    
+    controller_runner: ControllerRunner | None = field(
+        default=None,
+        init=False,
+    )
 
     def __post_init__(self) -> None:
         self.scheduler = Scheduler(self.clock)
@@ -80,6 +89,12 @@ class SimulationEngine:
             self.scenario.initialize(
                 self.world,
             )
+            
+        if self.controller is not None:
+            self.controller_runner = ControllerRunner(
+                controller=self.controller,
+                command_queue=self.command_queue,
+            )
 
     def tick(self) -> SimulationStepResult:
         """
@@ -94,6 +109,8 @@ class SimulationEngine:
         self.clock.advance()
 
         self._update_scenario()
+        
+        self._run_controller()
 
         self._process_commands()
 
@@ -105,10 +122,7 @@ class SimulationEngine:
         
         aircraft_states = self._create_aircraft_state_snapshot()
         
-        observation = Observation(
-            tick=self.clock.tick,
-            aircraft_states=aircraft_states,
-        )
+        observation = self._create_observation()
 
         return SimulationStepResult(
             tick=self.clock.tick,
@@ -228,3 +242,25 @@ class SimulationEngine:
             aircraft.id: deepcopy(aircraft.state)
             for aircraft in self.world.aircraft()
         }
+        
+    def _create_observation(self) -> Observation:
+        """
+        Create an observation from the current simulation state.
+        """
+        
+        return Observation(
+            tick=self.clock.tick,
+            aircraft_states=self._create_aircraft_state_snapshot(),
+        )
+        
+    def _run_controller(self) -> None:
+        """
+        Run the active controller against the current observation.
+        """
+
+        if self.controller_runner is None:
+            return
+
+        observation = self._create_observation()
+
+        self.controller_runner.run(observation)

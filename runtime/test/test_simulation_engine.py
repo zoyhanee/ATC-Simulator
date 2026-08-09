@@ -11,10 +11,9 @@ from knowledge.waypoint import Waypoint
 
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
-
 from commands.heading_command import HeadingCommand
-
 from scenario.simple_arrival_scenario import SimpleArrivalScenario
+from controller.heading_controller import HeadingController
 
 
 class DummyEvent(BaseEvent):
@@ -632,3 +631,29 @@ def test_engine_tick_result_contains_observation() -> None:
 
     assert state.heading == aircraft.state.heading
     assert state.ground_speed == aircraft.state.ground_speed
+    
+
+def test_engine_runs_controller_and_processes_commands() -> None:
+    world = World()
+
+    aircraft = Aircraft()
+    world.add_entity(aircraft)
+
+    controller = HeadingController(
+        target_heading=270.0,
+    )
+
+    engine = SimulationEngine(
+        world=world,
+        controller=controller,
+    )
+
+    engine.command_processor.authority.grant(
+        aircraft.id,
+    )
+
+    result = engine.tick()
+
+    assert aircraft.state.heading == 270.0
+    assert len(result.command_results) == 1
+    assert result.command_results[0].success is True
