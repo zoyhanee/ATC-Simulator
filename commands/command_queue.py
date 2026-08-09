@@ -24,3 +24,10 @@ class CommandQueue:
 
     def empty(self) -> bool:
         return not self._commands
+    
+    def clear(self) -> None:
+        """
+        Remove all queued commands.
+        """
+
+        self._commands.clear()

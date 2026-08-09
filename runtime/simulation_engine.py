@@ -14,6 +14,7 @@ from runtime.event import BaseEvent
 from runtime.event_processor import EventProcessor
 from runtime.scheduler import Scheduler
 from runtime.world import World
+from runtime.simulation_step_result import SimulationStepResult
 from scenario.base_scenario import BaseScenario
 
 
@@ -76,7 +77,7 @@ class SimulationEngine:
                 self.world,
             )
 
-    def tick(self) -> list[BaseEvent]:
+    def tick(self) -> SimulationStepResult:
         """
         Advance the simulation by one tick.
 
@@ -98,7 +99,11 @@ class SimulationEngine:
 
         self._update_physics()
 
-        return processed_events
+        return SimulationStepResult(
+            tick=self.clock.tick,
+            events=processed_events,
+            command_results=self.last_command_results.copy(),
+        )
 
     def _update_scenario(self) -> None:
         """
@@ -188,4 +193,5 @@ class SimulationEngine:
 
         self.clock.reset()
         self.scheduler.clear()
+        self.command_queue.clear()
         self.last_command_results.clear()

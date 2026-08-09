@@ -69,10 +69,10 @@ def test_ready_events_are_returned() -> None:
         delay=1,
     )
 
-    processed_events = engine.tick()
+    result = engine.tick()
 
-    assert len(processed_events) == 1
-    assert processed_events[0] is event
+    assert len(result.events) == 1
+    assert result.events[0] is event
 
 
 def test_engine_processes_events() -> None:
@@ -102,10 +102,10 @@ def test_engine_processes_events() -> None:
         delay=1,
     )
 
-    processed_events = engine.tick()
+    result = engine.tick()
 
-    assert len(processed_events) == 1
-    assert processed_events[0] is event
+    assert len(result.events) == 1
+    assert result.events[0] is event
 
     assert received_world is engine.world
     assert received_event is event
@@ -387,3 +387,125 @@ def test_engine_stores_multiple_command_results() -> None:
 
     assert engine.last_command_results[0].command is first
     assert engine.last_command_results[1].command is second
+    
+
+def test_engine_tick_returns_step_result() -> None:
+    engine = create_engine()
+
+    result = engine.tick()
+
+    assert result.tick == 1
+    assert result.events == []
+    assert result.command_results == []
+    
+
+def test_engine_tick_result_contains_processed_events() -> None:
+    engine = create_engine()
+
+    event = DummyEvent(tick=1)
+
+    engine.scheduler.schedule(
+        event,
+        delay=1,
+    )
+
+    result = engine.tick()
+
+    assert result.tick == 1
+    assert len(result.events) == 1
+    assert result.events[0] is event
+    
+
+def test_engine_tick_result_contains_command_results() -> None:
+    engine, aircraft = create_engine_with_aircraft()
+
+    command = HeadingCommand(
+        aircraft_id=aircraft.id,
+        heading=270.0,
+    )
+
+    engine.command_queue.push(command)
+
+    result = engine.tick()
+
+    assert result.tick == 1
+
+    assert len(result.command_results) == 1
+
+    command_result = result.command_results[0]
+
+    assert command_result.success is True
+    assert command_result.command is command
+    
+
+def test_reset_clears_command_queue() -> None:
+    world = World()
+    engine = SimulationEngine(world)
+
+    aircraft = Aircraft()
+    world.add_entity(aircraft)
+
+    engine.command_processor.authority.grant(
+        aircraft.id,
+    )
+
+    engine.command_queue.push(
+        HeadingCommand(
+            aircraft_id=aircraft.id,
+            heading=270.0,
+        )
+    )
+
+    assert not engine.command_queue.empty()
+
+    engine.reset()
+
+    assert engine.command_queue.empty()
+    
+
+def test_reset_clears_last_command_results() -> None:
+    world = World()
+
+    aircraft = Aircraft()
+    world.add_entity(aircraft)
+
+    engine = SimulationEngine(world)
+
+    engine.command_processor.authority.grant(
+        aircraft.id,
+    )
+
+    engine.command_queue.push(
+        HeadingCommand(
+            aircraft_id=aircraft.id,
+            heading=270.0,
+        )
+    )
+
+    engine.tick()
+
+    assert len(engine.last_command_results) == 1
+
+    engine.reset()
+
+    assert engine.last_command_results == []
+    
+
+def test_reset_clears_runtime_state() -> None:
+    world = World()
+    engine = SimulationEngine(world)
+
+    engine.scheduler.schedule(
+        DummyEvent(tick=10),
+        execute_tick=10,
+    )
+
+    engine.tick()
+
+    assert engine.clock.tick == 1
+    assert not engine.scheduler.empty()
+
+    engine.reset()
+
+    assert engine.clock.tick == 0
+    assert engine.scheduler.empty()
