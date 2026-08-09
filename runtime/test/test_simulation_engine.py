@@ -610,3 +610,25 @@ def test_engine_stores_failed_command_result() -> None:
     assert result.success is False
     assert result.command is command
     assert result.error == "Heading must be in the range [0, 360)."
+    
+
+def test_engine_tick_result_contains_observation() -> None:
+    world = World()
+
+    aircraft = Aircraft()
+
+    aircraft.state.heading = 90.0
+    aircraft.state.ground_speed = 250.0
+
+    world.add_entity(aircraft)
+
+    engine = SimulationEngine(world)
+
+    result = engine.tick()
+
+    assert result.observation.tick == result.tick
+
+    state = result.observation.aircraft_states[aircraft.id]
+
+    assert state.heading == aircraft.state.heading
+    assert state.ground_speed == aircraft.state.ground_speed

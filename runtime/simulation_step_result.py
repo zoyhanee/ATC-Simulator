@@ -6,6 +6,7 @@ from uuid import UUID
 from commands.command_result import CommandResult
 from knowledge.aircraft_state import AircraftState
 from runtime.event import BaseEvent
+from runtime.observation import Observation
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,3 +28,5 @@ class SimulationStepResult:
     aircraft_states: dict[UUID, AircraftState] = field(
         default_factory=dict,
     )
+    
+    observation: Observation | None = None

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from copy import deepcopy
+from uuid import UUID
 
 from commands.authority import ControlAuthority
 from commands.command_processor import CommandProcessor
@@ -16,6 +17,8 @@ from runtime.event_processor import EventProcessor
 from runtime.scheduler import Scheduler
 from runtime.world import World
 from runtime.simulation_step_result import SimulationStepResult
+from runtime.observation import Observation
+from knowledge.aircraft_state import AircraftState
 from scenario.base_scenario import BaseScenario
 
 
@@ -99,12 +102,20 @@ class SimulationEngine:
         self._update_navigation()
 
         self._update_physics()
+        
+        aircraft_states = self._create_aircraft_state_snapshot()
+        
+        observation = Observation(
+            tick=self.clock.tick,
+            aircraft_states=aircraft_states,
+        )
 
         return SimulationStepResult(
             tick=self.clock.tick,
             events=processed_events,
             command_results=self.last_command_results.copy(),
-            aircraft_states=self._create_aircraft_state_snapshot(),
+            aircraft_states=aircraft_states,
+            observation=observation,
         )
 
     def _update_scenario(self) -> None:
