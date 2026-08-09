@@ -163,3 +163,78 @@ def test_runner_runs_multiple_controllers() -> None:
     assert second.ground_speed == 250.0
 
     assert command_queue.empty()
+    
+
+def test_runner_skips_disabled_controller() -> None:
+    aircraft_id = uuid4()
+
+    observation = Observation(
+        tick=1,
+        aircraft_states={
+            aircraft_id: AircraftState(
+                heading=90.0,
+            ),
+        },
+    )
+
+    controller = HeadingController(
+        target_heading=270.0,
+        enabled=False,
+    )
+
+    command_queue = CommandQueue()
+
+    runner = ControllerRunner(
+        controllers=[controller],
+        command_queue=command_queue,
+    )
+
+    runner.run(observation)
+
+    assert command_queue.empty()
+    
+
+def test_runner_runs_only_enabled_controllers() -> None:
+    aircraft_id = uuid4()
+
+    observation = Observation(
+        tick=1,
+        aircraft_states={
+            aircraft_id: AircraftState(
+                heading=90.0,
+                ground_speed=200.0,
+            ),
+        },
+    )
+
+    heading_controller = HeadingController(
+        target_heading=270.0,
+        enabled=True,
+    )
+
+    speed_controller = SpeedController(
+        target_speed=250.0,
+        enabled=False,
+    )
+
+    command_queue = CommandQueue()
+
+    runner = ControllerRunner(
+        controllers=[
+            heading_controller,
+            speed_controller,
+        ],
+        command_queue=command_queue,
+    )
+
+    runner.run(observation)
+
+    assert not command_queue.empty()
+
+    command = command_queue.pop()
+
+    assert isinstance(command, HeadingCommand)
+    assert command.aircraft_id == aircraft_id
+    assert command.heading == 270.0
+
+    assert command_queue.empty()

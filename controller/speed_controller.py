@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 from commands.speed_command import SpeedCommand
 from controller.base_controller import BaseController
 from runtime.observation import Observation
@@ -14,7 +16,15 @@ class SpeedController(BaseController):
         self,
         target_speed: float,
         tolerance: float = 0.0,
+        *,
+        enabled: bool = True,
+        controlled_aircraft_ids: set[UUID] | None = None,
     ) -> None:
+        super().__init__(
+            enabled=enabled,
+            controlled_aircraft_ids=controlled_aircraft_ids,
+        )
+
         self.target_speed = target_speed
         self.tolerance = tolerance
 
@@ -25,6 +35,9 @@ class SpeedController(BaseController):
         commands: list[SpeedCommand] = []
 
         for aircraft_id, state in observation.aircraft_states.items():
+            if not self.controls_aircraft(aircraft_id):
+                continue
+
             current_speed = state.ground_speed
             error = self.target_speed - current_speed
 

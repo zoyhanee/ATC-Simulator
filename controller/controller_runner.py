@@ -24,6 +24,9 @@ class ControllerRunner:
         observation: Observation,
     ) -> None:
         for controller in self.controllers:
+            if not controller.enabled:
+                continue
+            
             commands: list[BaseCommand] = (
                 controller.decide(observation)
             )

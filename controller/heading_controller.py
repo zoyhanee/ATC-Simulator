@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 from commands.base_command import BaseCommand
 from commands.heading_command import HeadingCommand
 from controller.base_controller import BaseController
-from runtime.observation import Observation
 from navigation.heading_math import heading_error
+from runtime.observation import Observation
 
 
 class HeadingController(BaseController):
     """
-    Simple controller that commands all observed aircraft
+    Simple controller that commands observed aircraft
     to a target heading.
     """
 
@@ -17,7 +19,15 @@ class HeadingController(BaseController):
         self,
         target_heading: float,
         tolerance: float = 5.0,
+        *,
+        enabled: bool = True,
+        controlled_aircraft_ids: set[UUID] | None = None,
     ) -> None:
+        super().__init__(
+            enabled=enabled,
+            controlled_aircraft_ids=controlled_aircraft_ids,
+        )
+
         self.target_heading = target_heading
         self.tolerance = tolerance
 
@@ -28,6 +38,9 @@ class HeadingController(BaseController):
         commands: list[BaseCommand] = []
 
         for aircraft_id, state in observation.aircraft_states.items():
+            if not self.controls_aircraft(aircraft_id):
+                continue
+
             error = heading_error(
                 current=state.heading,
                 target=self.target_heading,

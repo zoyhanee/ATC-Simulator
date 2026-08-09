@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 from commands.altitude_command import AltitudeCommand
 from controller.base_controller import BaseController
 from runtime.observation import Observation
@@ -14,7 +16,15 @@ class AltitudeController(BaseController):
         self,
         target_altitude: float,
         tolerance: float = 0.0,
+        *,
+        enabled: bool = True,
+        controlled_aircraft_ids: set[UUID] | None = None,
     ) -> None:
+        super().__init__(
+            enabled=enabled,
+            controlled_aircraft_ids=controlled_aircraft_ids,
+        )
+
         self.target_altitude = target_altitude
         self.tolerance = tolerance
 
@@ -25,6 +35,9 @@ class AltitudeController(BaseController):
         commands: list[AltitudeCommand] = []
 
         for aircraft_id, state in observation.aircraft_states.items():
+            if not self.controls_aircraft(aircraft_id):
+                continue
+
             current_altitude = state.location.altitude
             error = self.target_altitude - current_altitude
 

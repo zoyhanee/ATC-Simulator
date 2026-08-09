@@ -205,3 +205,34 @@ def test_heading_controller_ignores_error_equal_to_tolerance() -> None:
     commands = controller.decide(observation)
 
     assert commands == []
+    
+
+def test_heading_controller_only_controls_assigned_aircraft() -> None:
+    first_id = uuid4()
+    second_id = uuid4()
+
+    observation = Observation(
+        tick=1,
+        aircraft_states={
+            first_id: AircraftState(
+                heading=90.0,
+            ),
+            second_id: AircraftState(
+                heading=180.0,
+            ),
+        },
+    )
+
+    controller = HeadingController(
+        target_heading=270.0,
+        controlled_aircraft_ids={first_id},
+    )
+
+    commands = controller.decide(observation)
+
+    assert len(commands) == 1
+
+    command = commands[0]
+
+    assert command.aircraft_id == first_id
+    assert command.heading == 270.0
