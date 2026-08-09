@@ -8,6 +8,7 @@ from knowledge.route import Route
 from knowledge.route_leg import RouteLeg
 from knowledge.route_navigation import RouteNavigation
 from knowledge.waypoint import Waypoint
+from knowledge.flight_rules import FlightRules
 
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
@@ -657,3 +658,83 @@ def test_engine_runs_controller_and_processes_commands() -> None:
     assert aircraft.state.heading == 270.0
     assert len(result.command_results) == 1
     assert result.command_results[0].success is True
+    
+
+def test_engine_detects_conflict() -> None:
+    world = World()
+
+    first = Aircraft(
+        flight_rules=FlightRules.IFR,
+        state=AircraftState(
+            location=Location(
+                latitude=0.0,
+                longitude=0.0,
+                altitude=10000.0,
+            ),
+            heading=90.0,
+        ),
+    )
+
+    second = Aircraft(
+        flight_rules=FlightRules.IFR,
+        state=AircraftState(
+            location=Location(
+                latitude=0.0,
+                longitude=0.01,
+                altitude=10500.0,
+            ),
+            heading=270.0,
+        ),
+    )
+
+    world.add_entity(first)
+    world.add_entity(second)
+
+    engine = SimulationEngine(world)
+
+    result = engine.tick()
+
+    assert len(result.conflicts) == 1
+
+    conflict = result.conflicts[0]
+
+    assert conflict.first_aircraft_id == first.id
+    assert conflict.second_aircraft_id == second.id
+    assert conflict.separation.is_separated is False
+    
+
+def test_engine_returns_no_conflicts_when_aircraft_are_separated() -> None:
+    world = World()
+
+    first = Aircraft(
+        flight_rules=FlightRules.IFR,
+        state=AircraftState(
+            location=Location(
+                latitude=0.0,
+                longitude=0.0,
+                altitude=10000.0,
+            ),
+            heading=90.0,
+        ),
+    )
+
+    second = Aircraft(
+        flight_rules=FlightRules.IFR,
+        state=AircraftState(
+            location=Location(
+                latitude=0.0,
+                longitude=0.1,
+                altitude=12000.0,
+            ),
+            heading=270.0,
+        ),
+    )
+
+    world.add_entity(first)
+    world.add_entity(second)
+
+    engine = SimulationEngine(world)
+
+    result = engine.tick()
+
+    assert result.conflicts == []

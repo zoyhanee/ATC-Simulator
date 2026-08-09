@@ -1,4 +1,3 @@
-import pytest
 from uuid import uuid4
 
 from controller.base_controller import BaseController

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 from commands.command_result import CommandResult
+from conflict.conflict_result import ConflictResult
 from knowledge.aircraft_state import AircraftState
 from runtime.event import BaseEvent
 from runtime.observation import Observation
@@ -25,8 +26,12 @@ class SimulationStepResult:
         default_factory=list,
     )
 
+    conflicts: list[ConflictResult] = field(
+        default_factory=list,
+    )
+
     aircraft_states: dict[UUID, AircraftState] = field(
         default_factory=dict,
     )
-    
+
     observation: Observation | None = None

@@ -6,28 +6,24 @@
 
 # Overview
 
-ATC Simulator는 현실의 항공교통관제(Air Traffic Control)를
-디지털 세계(Digital World)로 모델링하는
-Ontology-driven Event Simulation Framework이다.
+ATC Simulator는 현실의 항공교통관제(Air Traffic Control)를 디지털 세계(Digital World)로 모델링하는 **Ontology-driven Event Simulation Framework**이다.
 
 프로젝트의 첫 번째 목표는
 
-**플레이어가 항공교통관제사(Air Traffic Controller)가 되어
-여러 항공기를 안전하게 분리(Separation)하고,
-효율적으로 공역을 운영하는 현실 기반 ATC Simulation Game을 개발하는 것**이다.
+**플레이어가 항공교통관제사(Air Traffic Controller)가 되어 여러 항공기를 안전하게 분리(Separation)하고, 효율적으로 공역을 운영하는 현실 기반 ATC Simulation Game을 개발하는 것**이다.
 
 동일한 Simulation Engine 위에서
 
-- Human Controller
-- Rule-based Controller
-- AI Controller
+* Human Controller
+* Rule-based Controller
+* AI Controller
 
 가 동일한 Command Interface를 사용하도록 설계하여,
 
-- Replay Engine
-- Offline Reinforcement Learning
-- Human-AI Collaboration
-- Digital Twin Airspace
+* Replay Engine
+* Offline Reinforcement Learning
+* Human-AI Collaboration
+* Digital Twin Airspace
 
 연구를 위한 공통 플랫폼으로 확장하는 것을 목표로 한다.
 
@@ -39,21 +35,21 @@ Ontology-driven Event Simulation Framework이다.
 
 게임의 목표는
 
-- 항공기를 안전하게 분리(Separation)하고
-- 충돌을 방지하며
-- 효율적으로 공역을 운영하는 것이다.
+* 항공기를 안전하게 분리(Separation)하고
+* 충돌을 방지하며
+* 효율적으로 공역을 운영하는 것이다.
 
 플레이어는 다음과 같은 관제 명령을 사용할 수 있다.
 
-- Heading Vector
-- Direct-To
-- Altitude Assignment
-- Speed Assignment
-- Holding
-- Approach Clearance
+* Heading Vector
+* Direct-To
+* Altitude Assignment
+* Speed Assignment
+* Vertical Speed Assignment
+* Holding
+* Approach Clearance
 
-항공기는 Flight Plan과 Navigation System을 기반으로 비행하며,
-플레이어의 명령에 따라 실시간으로 비행 경로를 변경한다.
+항공기는 Flight Plan과 Navigation System을 기반으로 비행하며, 플레이어의 명령에 따라 실시간으로 비행 경로를 변경한다.
 
 ---
 
@@ -66,48 +62,41 @@ Aircraft Spawn
  Radar Display
         │
         ▼
-Controller Observation
+ Controller Observation
         │
         ▼
-Controller Decision
+ Controller Assignment
+        │
+        ▼
+ Controller Decision
         │
         ▼
  ATC Command
         │
         ▼
-Navigation Update
+ Command Queue
         │
         ▼
-Aircraft Dynamics
+ Command Processor
+        │
+        ▼
+ Navigation / Aircraft State
+        │
+        ▼
+ Aircraft Dynamics
         │
         ▼
  Updated World
         │
         ▼
-Conflict Detection
+ Conflict Detection
         │
         ▼
  Score Update
         │
         ▼
-Scenario Complete
+ Scenario Complete
 ```
-
----
-
-# Goals
-
-본 프로젝트의 목표는 다음과 같다.
-
-- 현실 기반 ATC World Ontology 구축
-- 플레이 가능한 ATC Simulation Game 개발
-- Event-Driven Simulation Engine 개발
-- Physics 기반 Aircraft Dynamics 구현
-- Controller Command System 구현
-- Conflict Detection System 구현
-- AI Controller Framework 구축
-- Replay Engine 구축
-- Offline RL Dataset 자동 생성
 
 ---
 
@@ -115,13 +104,13 @@ Scenario Complete
 
 프로젝트는 다음 원칙을 따른다.
 
-- Reality First
-- Ontology Driven
-- Event Driven
-- State Driven
-- Observation Driven
-- AI Native
-- Replay First
+* **Reality First**
+* **Ontology Driven**
+* **Event Driven**
+* **State Driven**
+* **Observation Driven**
+* **AI Native**
+* **Replay First**
 
 ---
 
@@ -136,64 +125,148 @@ Ground Truth State
 Observation
         │
         ▼
+Controller Assignment
+        │
+        ▼
 Decision
         │
         ▼
 Command
         │
         ▼
-Event
+Command Processor
         │
         ▼
 Ground Truth State
 ```
+
+Controller는 Observation을 직접 수정하지 않으며, Command를 생성하여 Command Queue를 통해 Simulation World에 반영한다.
 
 ---
 
 # Runtime Architecture
 
 ```text
-                     Scenario
-                         │
-                         ▼
-                Simulation Engine
-                         │
-                         ▼
-                      World
-                         │
-                         ▼
-                    Scheduler
-                         │
-                         ▼
-                 Event Processor
-                         │
-                         ▼
-                  Scenario Update
-                         │
-                         ▼
-                 Controller Command
-                         │
-                         ▼
-                    Navigation
-                         │
-                         ▼
-                Aircraft Dynamics
-                         │
-                         ▼
-                Ground Truth State
-                         │
-                         ▼
-                Conflict Detection
-                         │
-                         ▼
-                      Scoring
-                         │
-                         ▼
-                      Replay
-                         │
-                         ▼
-                      Dataset
+                       Scenario
+                          │
+                          ▼
+                  Simulation Engine
+                          │
+          ┌───────────────┴────────────────┐
+          │                                │
+          ▼                                ▼
+       Scheduler                         World
+          │                                │
+          ▼                                │
+    Event Processor                       │
+                                           │
+          Observation ◀────────────────────┘
+                │
+                ▼
+       Controller Runner
+                │
+        ┌───────┴────────┐
+        │                │
+        ▼                ▼
+ Heading Controller   Altitude Controller
+ Speed Controller     Vertical Speed Controller
+        │                │
+        └───────┬────────┘
+                ▼
+          Command Queue
+                │
+                ▼
+        Command Processor
+                │
+        Control Authority
+                │
+                ▼
+          Updated World
+                │
+       ┌────────┴────────┐
+       ▼                 ▼
+  Navigation          Physics
+       │                 │
+       └────────┬────────┘
+                ▼
+         Ground Truth State
+                │
+                ▼
+       Conflict Detection
+                │
+                ▼
+             Scoring
+                │
+                ▼
+             Replay
+                │
+                ▼
+            Dataset
 ```
+
+---
+
+# Controller Architecture
+
+Controller는 Simulation Engine과 독립적인 의사결정 계층으로 설계한다.
+
+```text
+BaseController
+      │
+      ├── HeadingController
+      ├── AltitudeController
+      ├── SpeedController
+      └── VerticalSpeedController
+```
+
+각 Controller는 다음 구조를 가진다.
+
+```text
+Observation
+     │
+     ▼
+Controller
+     │
+     ├── Enabled?
+     │
+     ├── Assigned Aircraft?
+     │
+     └── Target / Tolerance Check
+     │
+     ▼
+BaseCommand
+     │
+     ▼
+CommandQueue
+```
+
+현재 Controller가 지원하는 기능:
+
+* Enable / Disable
+* Multiple Controllers
+* Multiple Aircraft
+* Target-based control
+* Tolerance-based command suppression
+* Controller Assignment
+* Observation 기반 의사결정
+
+Controller가 생성한 Command는 직접 Aircraft State를 변경하지 않는다.
+
+모든 Command는 다음 경로를 통해 실행된다.
+
+```text
+Controller
+    ↓
+CommandQueue
+    ↓
+CommandProcessor
+    ↓
+ControlAuthority
+    ↓
+Aircraft State
+```
+
+이를 통해 Human Controller와 Rule-based / AI Controller가 동일한 Command Interface를 사용할 수 있도록 설계한다.
 
 ---
 
@@ -209,20 +282,27 @@ knowledge/
 ├── waypoint.py
 ├── flight_plan.py
 ├── aircraft_state.py
+├── location.py
 ├── route.py
+├── route_leg.py
 ├── route_navigation.py
 └── ...
 
 runtime/
 │
 ├── simulation_engine.py
+├── simulation_step_result.py
 ├── world.py
-├── scheduler.py
+├── observation.py
+├── clock.py
+├── event.py
 ├── event_processor.py
-└── ...
+├── event_queue.py
+└── scheduler.py
 
 navigation/
 │
+├── heading_math.py
 ├── navigation_math.py
 ├── navigation_follower.py
 ├── waypoint_arrival.py
@@ -236,22 +316,44 @@ physics/
 scenario/
 │
 ├── base_scenario.py
-└── ...
+├── simple_arrival_scenario.py
+├── aircraft_factory.py
+├── spawn_manager.py
+├── spawn_schedule.py
+└── spawn_schedule_factory.py
+
+commands/
+│
+├── base_command.py
+├── heading_command.py
+├── altitude_command.py
+├── speed_command.py
+├── vertical_speed_command.py
+├── command_queue.py
+├── command_processor.py
+├── command_result.py
+└── authority.py
 
 controller/
 │
-├── command_processor.py
-└── ...
-
-commands/
-
-rules/
+├── base_controller.py
+├── controller_runner.py
+├── heading_controller.py
+├── altitude_controller.py
+├── speed_controller.py
+└── vertical_speed_controller.py
 
 ui/
+│
+└── ...
 
 replay/
+│
+└── ...
 
 dataset/
+│
+└── ...
 ```
 
 ---
@@ -260,18 +362,20 @@ dataset/
 
 ## Phase 1 · Runtime Foundation
 
-- ✅ Simulation Clock
-- ✅ Event Queue
-- ✅ Scheduler
+* ✅ Simulation Clock
+* ✅ Event
+* ✅ Event Queue
+* ✅ Scheduler
 
 ---
 
 ## Phase 2 · Runtime Core
 
-- ✅ Base Event
-- ✅ World
-- ✅ Event Processor
-- ✅ Simulation Engine
+* ✅ World
+* ✅ Event Processor
+* ✅ Observation
+* ✅ Simulation Step Result
+* ✅ Simulation Engine
 
 ---
 
@@ -279,29 +383,29 @@ dataset/
 
 ### Core
 
-- ✅ BaseEntity
-- ✅ SpatialEntity
-- ✅ Location
-- ✅ AircraftState
+* ✅ BaseEntity
+* ✅ SpatialEntity
+* ✅ Location
+* ✅ AircraftState
 
 ### Flight
 
-- ✅ FlightRules
-- ✅ FlightPlan
+* ✅ FlightRules
+* ✅ FlightPlan
 
 ### Navigation
 
-- ✅ BaseNavigation
-- ✅ NavigationTarget
-- ✅ Route
-- ✅ RouteLeg
-- ✅ RouteNavigation
+* ✅ BaseNavigation
+* ✅ NavigationTarget
+* ✅ Route
+* ✅ RouteLeg
+* ✅ RouteNavigation
 
 ### Entities
 
-- ✅ Aircraft
-- ✅ Airport
-- ✅ Waypoint
+* ✅ Aircraft
+* ✅ Airport
+* ✅ Waypoint
 
 ---
 
@@ -309,56 +413,129 @@ dataset/
 
 ### Navigation
 
-- ✅ Navigation Math
-- ✅ Navigation Follower
-- ✅ Waypoint Arrival
-- ✅ Route Tracker
+* ✅ Heading Math
+* ✅ Navigation Math
+* ✅ Navigation Follower
+* ✅ Waypoint Arrival
+* ✅ Route Tracker
 
 ### Physics
 
-- ✅ Kinematics
-- ✅ Aircraft Dynamics
+* ✅ Kinematics
+* ✅ Aircraft Dynamics
 
 ### Runtime Integration
 
-- ✅ Navigation Update Loop
-- ✅ Physics Update Loop
-- ✅ End-to-End Simulation Test
+* ✅ Navigation Update Loop
+* ✅ Physics Update Loop
+* ✅ End-to-End Simulation Tests
 
 ---
 
-## Current Test Status
+## Phase 5 · Scenario System
+
+* ✅ Base Scenario
+* ✅ Aircraft Factory
+* ✅ Spawn Manager
+* ✅ Spawn Schedule
+* ✅ Spawn Schedule Factory
+* ✅ Simple Arrival Scenario
+* ✅ Scenario Update Loop
+* ⬜ Mission System
+* ⬜ Scenario Completion / Evaluation
+
+---
+
+## Phase 6 · Conflict Detection
+
+### Distance
+
+* ✅ Horizontal Distance
+* ✅ Vertical Distance
+
+### Relative Motion
+
+* ✅ Same Direction Classification
+* ✅ Different Direction Classification
+
+### Separation Standard
+
+* ✅ IFR Separation Standard
+* ✅ VFR Separation Standard
+* ✅ Mixed IFR / VFR Separation Standard
+* ✅ Separation Standard Immutability
+
+### Conflict Detection
+
+* ✅ Separation Checker
+* ✅ Conflict Detector
+* ✅ Conflict Result
+* ✅ Multiple Aircraft Pair Detection
+* ✅ Same Direction Vertical Separation Rule
+* ✅ Conflict Detection Integration
+
+---
+
+## Phase 7 · Command System
+
+* ✅ Base Command
+* ✅ Heading Command
+* ✅ Altitude Command
+* ✅ Speed Command
+* ✅ Vertical Speed Command
+* ✅ Command Queue
+* ✅ Command Processor
+* ✅ Command Result
+* ✅ Control Authority
+* ✅ Command Validation
+* ✅ Command Execution
+
+---
+
+## Phase 8 · Controller System
+
+### Controller Foundation
+
+* ✅ Base Controller
+* ✅ Controller Runner
+* ✅ Multiple Controller Support
+* ✅ Multiple Aircraft Support
+* ✅ Controller Enable / Disable
+* ✅ Controller Assignment
+
+### Controllers
+
+* ✅ Heading Controller
+* ✅ Altitude Controller
+* ✅ Speed Controller
+* ✅ Vertical Speed Controller
+
+### Simulation Integration
+
+* ✅ Controller → Observation
+* ✅ Controller → Command Queue
+* ✅ Command Queue → Command Processor
+* ✅ Command Processor → World
+* ✅ Controller Authority Validation
+* ✅ Controller Integration Tests
+
+---
+
+# Current Test Status
+
+Current test suite:
 
 ```text
-Knowledge      : 37 tests
-Runtime        : 38 tests
-Navigation     : 9 tests
-Physics        : 7 tests
-
---------------------------------
-
-Total          : 91 Passing Tests
+Total           : 270 Passing Tests
 ```
 
----
+All current tests pass.
 
-# Technology Stack
+```text
+270 passed
+```
 
-## Current
-
-- Python 3.12
-- Dataclasses
-- Pytest
-- Event-Driven Architecture
-- Domain Driven Design (DDD)
-
-## Planned
-
-- NumPy
-- Shapely
-- NetworkX
-- Pygame
-- FastAPI
+The project follows a test-driven development approach for the simulation core.
 
 ---
 
@@ -366,95 +543,169 @@ Total          : 91 Passing Tests
 
 ## Phase 1 · Runtime Foundation
 
-- ✅ Complete
+* ✅ Complete
 
 ## Phase 2 · Runtime Core
 
-- ✅ Complete
+* ✅ Complete
 
 ## Phase 3 · Knowledge Model
 
-- ✅ Complete
+* ✅ Complete
 
 ## Phase 4 · Navigation & Physics
 
-- ✅ Complete
-
----
+* ✅ Complete
 
 ## Phase 5 · Scenario System
 
-- Scenario Framework
-- Aircraft Spawn
-- Spawn Schedule
-- Mission System
-- Scenario Completion
+* 🔨 In Progress
+* Scenario completion
+* Mission system
+* Scenario evaluation
+
+## Phase 6 · Conflict Detection
+
+* ✅ Complete
+* Horizontal / Vertical Distance
+* Relative Motion Classification
+* IFR / VFR Separation Standards
+* Separation Checker
+* Conflict Detector
+* Conflict Result
+* Simulation Engine Integration
+
+## Phase 7 · Command System
+
+* ✅ Core command system complete
+* ⬜ Additional ATC commands
+
+Planned commands:
+
+* Heading Vector
+* Altitude Assignment
+* Speed Assignment
+* Vertical Speed Assignment
+* Direct-To
+* Holding
+* Approach Clearance
+
+## Phase 8 · Controller System
+
+* 🔨 Controller lifecycle refinement
+* ⬜ Scenario ↔ Controller integration
+* ⬜ Advanced controller policies
+
+## Phase 9 · ATC Gameplay
+
+* ⬜ Radar Display
+* ⬜ Aircraft Selection
+* ⬜ Flight Strip
+* ⬜ ATC Command Interface
+* ⬜ Scoring
+* ⬜ Scenario Evaluation
+
+## Phase 10 · Visualization
+
+* ⬜ Radar Display
+* ⬜ Flight Strip
+* ⬜ Timeline
+* ⬜ Aircraft Labels
+* ⬜ Controller UI
+* ⬜ Pygame-based Game Interface
+
+## Phase 11 · AI Platform
+
+* ⬜ Rule-based Controller
+* ⬜ AI Controller
+* ⬜ Replay Engine
+* ⬜ Dataset Generator
+* ⬜ Human-AI Collaboration
+
+## Phase 12 · Research Platform
+
+* ⬜ Offline Reinforcement Learning
+* ⬜ Safe Decision Making
+* ⬜ Robust Controller
+* ⬜ Digital Twin Airspace
+* ⬜ Human-AI Collaboration
 
 ---
 
-## Phase 6 · ATC Gameplay
+# Development Strategy
 
-- Controller Commands
-- Heading Vector
-- Altitude Assignment
-- Speed Assignment
-- Direct-To
-- Holding
-- Approach Clearance
-- Conflict Detection
-- Separation Rules
-- Scoring
+The project separates the **Simulation Core** from the **Game / Visualization Layer**.
 
----
+```text
+                Simulation Core
+                      │
+        ┌─────────────┴─────────────┐
+        │                           │
+        ▼                           ▼
+   Human Controller           AI Controller
+        │                           │
+        └─────────────┬─────────────┘
+                      ▼
+                Command Interface
+                      │
+                      ▼
+                Simulation Engine
+                      │
+                      ▼
+                    World
+                      │
+                      ▼
+              Ground Truth State
+```
 
-## Phase 7 · Visualization
+The GUI must not directly manipulate internal simulation state.
 
-- Radar Display
-- Flight Strip
-- Timeline
-- Controller UI
+Instead, the intended interaction model is:
 
----
+```text
+GUI Input
+    ↓
+Controller / Command
+    ↓
+Simulation Engine
+    ↓
+SimulationStepResult
+    ↓
+GUI Rendering
+```
 
-## Phase 8 · AI Platform
+This separation allows the same Simulation Core to support:
 
-- Rule-based Controller
-- AI Controller
-- Replay Engine
-- Dataset Generator
-
----
-
-## Phase 9 · Research Platform
-
-- Offline Reinforcement Learning
-- Human-AI Collaboration
-- Digital Twin Airspace
+* Game
+* Automated Simulation
+* Replay
+* AI Training
+* Offline RL Dataset Generation
+* Human-AI Evaluation
 
 ---
 
 # Long-term Vision
 
-ATC Simulator는 현실의 항공교통관제 절차를 충실히 재현하는
-Air Traffic Control Simulation Game을 목표로 한다.
+ATC Simulator는 현실의 항공교통관제 절차를 충실히 재현하는 Air Traffic Control Simulation Game을 목표로 한다.
 
 플레이어는 관제사가 되어
 
-- 항공기를 안전하게 분리하고
-- 충돌을 방지하며
-- 효율적으로 공역을 운영한다.
+* 항공기를 안전하게 분리하고
+* 충돌을 방지하며
+* 효율적으로 공역을 운영한다.
 
 동일한 Simulation Engine 위에서
 
-- Human Controller
-- Rule-based Controller
-- AI Controller
+* Human Controller
+* Rule-based Controller
+* AI Controller
 
 가 동일한 Command Interface를 사용하도록 설계하여,
 
-- Controller Training
-- AI Research
-- Human-AI Collaboration
-- Digital Twin Airspace
+* Controller Training
+* AI Research
+* Human-AI Collaboration
+* Digital Twin Airspace
 
-를 위한 공통 연구 플랫폼(Common Research Platform)을 구축하는 것을 목표로 한다.
+를 위한 **Common Research Platform**을 구축하는 것을 목표로 한다.

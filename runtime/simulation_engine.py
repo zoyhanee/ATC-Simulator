@@ -1,27 +1,29 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from copy import deepcopy
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from commands.authority import ControlAuthority
 from commands.command_processor import CommandProcessor
 from commands.command_queue import CommandQueue
 from commands.command_result import CommandResult
+from conflict.conflict_detector import ConflictDetector
+from conflict.conflict_result import ConflictResult
+from controller.base_controller import BaseController
+from controller.controller_runner import ControllerRunner
+from knowledge.aircraft_state import AircraftState
 from navigation.navigation_follower import NavigationFollower
 from navigation.route_tracker import RouteTracker
 from physics.aircraft_dynamics import AircraftDynamics
 from runtime.clock import SimulationClock
 from runtime.event import BaseEvent
 from runtime.event_processor import EventProcessor
-from runtime.scheduler import Scheduler
-from runtime.world import World
-from runtime.simulation_step_result import SimulationStepResult
 from runtime.observation import Observation
-from knowledge.aircraft_state import AircraftState
+from runtime.scheduler import Scheduler
+from runtime.simulation_step_result import SimulationStepResult
+from runtime.world import World
 from scenario.base_scenario import BaseScenario
-from controller.base_controller import BaseController
-from controller.controller_runner import ControllerRunner
 
 
 @dataclass(slots=True)
@@ -39,6 +41,10 @@ class SimulationEngine:
 
     clock: SimulationClock = field(
         default_factory=SimulationClock,
+    )
+
+    conflict_detector: ConflictDetector = field(
+        default_factory=ConflictDetector,
     )
 
     scheduler: Scheduler = field(
@@ -61,7 +67,7 @@ class SimulationEngine:
         default_factory=list,
         init=False,
     )
-    
+
     controllers: list[BaseController] = field(
         default_factory=list,
     )
@@ -91,7 +97,7 @@ class SimulationEngine:
             self.scenario.initialize(
                 self.world,
             )
-            
+
         if self.controllers:
             self.controller_runner = ControllerRunner(
                 controllers=self.controllers,
@@ -101,17 +107,12 @@ class SimulationEngine:
     def tick(self) -> SimulationStepResult:
         """
         Advance the simulation by one tick.
-
-        Returns
-        -------
-        list[BaseEvent]
-            Events processed during this tick.
         """
 
         self.clock.advance()
 
         self._update_scenario()
-        
+
         self._run_controller()
 
         self._process_commands()
@@ -121,15 +122,20 @@ class SimulationEngine:
         self._update_navigation()
 
         self._update_physics()
-        
-        aircraft_states = self._create_aircraft_state_snapshot()
-        
+
+        conflicts = self._detect_conflicts()
+
+        aircraft_states = (
+            self._create_aircraft_state_snapshot()
+        )
+
         observation = self._create_observation()
 
         return SimulationStepResult(
             tick=self.clock.tick,
             events=processed_events,
             command_results=self.last_command_results.copy(),
+            conflicts=conflicts,
             aircraft_states=aircraft_states,
             observation=observation,
         )
@@ -224,6 +230,15 @@ class SimulationEngine:
             dt=1.0,
         )
 
+    def _detect_conflicts(self) -> list[ConflictResult]:
+        """
+        Detect separation conflicts in the current world state.
+        """
+
+        return self.conflict_detector.detect(
+            self.world,
+        )
+
     def reset(self) -> None:
         """
         Reset the simulation runtime.
@@ -233,9 +248,10 @@ class SimulationEngine:
         self.scheduler.clear()
         self.command_queue.clear()
         self.last_command_results.clear()
-        
-    
-    def _create_aircraft_state_snapshot(self) -> dict[UUID, AircraftState]:
+
+    def _create_aircraft_state_snapshot(
+        self,
+    ) -> dict[UUID, AircraftState]:
         """
         Create a snapshot of all aircraft states.
         """
@@ -244,17 +260,19 @@ class SimulationEngine:
             aircraft.id: deepcopy(aircraft.state)
             for aircraft in self.world.aircraft()
         }
-        
+
     def _create_observation(self) -> Observation:
         """
         Create an observation from the current simulation state.
         """
-        
+
         return Observation(
             tick=self.clock.tick,
-            aircraft_states=self._create_aircraft_state_snapshot(),
+            aircraft_states=(
+                self._create_aircraft_state_snapshot()
+            ),
         )
-        
+
     def _run_controller(self) -> None:
         """
         Run the active controllers against the current observation.
