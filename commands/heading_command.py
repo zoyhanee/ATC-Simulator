@@ -30,17 +30,8 @@ class HeadingCommand(BaseCommand):
                 "Heading must be in the range [0, 360)."
             )
 
-        entity = world.get_entity(self.aircraft_id)
+        self.require_aircraft(world)
 
-        if entity is None:
-            raise ValueError(
-                "Aircraft does not exist."
-            )
-
-        if not isinstance(entity, Aircraft):
-            raise ValueError(
-                "Command target is not an aircraft."
-            )
 
     def execute(
         self,
@@ -50,9 +41,9 @@ class HeadingCommand(BaseCommand):
         Apply the heading command to the aircraft.
         """
 
-        aircraft = world.get_entity(self.aircraft_id)
+        aircraft = self.get_aircraft(world)
 
-        if not isinstance(aircraft, Aircraft):
+        if aircraft is None:
             return
-
+        
         aircraft.state.heading = self.heading

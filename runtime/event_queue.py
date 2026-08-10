@@ -3,7 +3,7 @@ from __future__ import annotations
 import heapq
 from dataclasses import dataclass, field
 from itertools import count
-from typing import Any
+from runtime.event import BaseEvent
 
 
 _sequence = count()
@@ -16,7 +16,7 @@ class ScheduledEvent:
     """
 
     tick: int
-    event: Any
+    event: BaseEvent
     priority: int = 0
 
     sequence: int = field(init=False)

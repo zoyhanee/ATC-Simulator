@@ -29,6 +29,12 @@ class DummyScenario(BaseScenario):
         world: World,
     ) -> bool:
         return True
+    
+    def reset(
+        self,
+        world: World,
+    ) -> None:
+        pass
 
 
 def test_create_scenario() -> None:
@@ -57,3 +63,15 @@ def test_scenario_result_reports_completion() -> None:
     assert result.completed is True
     assert result.success is True
     assert result.reason is None
+    
+    
+def test_scenario_result_uses_evaluation() -> None:
+    scenario = DummyScenario()
+    world = World()
+
+    scenario.initialize(world)
+
+    result = scenario.result(world)
+
+    assert result.completed is True
+    assert result.success is True

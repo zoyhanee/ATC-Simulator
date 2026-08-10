@@ -14,7 +14,7 @@ class RouteTracker:
     @staticmethod
     def update(
         aircraft: Aircraft,
-        tolerance: float = 0.001,
+        tolerance: float = 0.002,
     ) -> None:
         """
         Advance the active route leg when the current waypoint

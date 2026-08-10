@@ -25,17 +25,8 @@ class VerticalSpeedCommand(BaseCommand):
         Validate the vertical speed command.
         """
 
-        entity = world.get_entity(self.aircraft_id)
+        self.require_aircraft(world)
 
-        if entity is None:
-            raise ValueError(
-                "Aircraft does not exist."
-            )
-
-        if not isinstance(entity, Aircraft):
-            raise ValueError(
-                "Command target is not an aircraft."
-            )
 
     def execute(
         self,
@@ -45,9 +36,9 @@ class VerticalSpeedCommand(BaseCommand):
         Apply the vertical speed command to the aircraft.
         """
 
-        aircraft = world.get_entity(self.aircraft_id)
-
-        if not isinstance(aircraft, Aircraft):
+        aircraft = self.get_aircraft(world)
+        
+        if aircraft is None:
             return
 
         aircraft.state.vertical_speed = self.vertical_speed

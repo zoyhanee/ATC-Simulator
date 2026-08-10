@@ -212,3 +212,42 @@ def test_simple_arrival_scenario_result_is_successful_after_arrival() -> None:
 
     assert result.completed is True
     assert result.success is True
+    
+
+def test_simple_arrival_scenario_result_is_unsuccessful_before_arrival() -> None:
+    scenario = SimpleArrivalScenario()
+    world = World()
+
+    scenario.initialize(world)
+
+    result = scenario.result(world)
+
+    assert result.completed is False
+    assert result.success is False
+    assert result.reason is not None
+    
+
+def test_simple_arrival_scenario_result_is_successful_after_arrival() -> None:
+    scenario = SimpleArrivalScenario()
+    world = World()
+
+    scenario.initialize(world)
+
+    scenario.update(
+        world,
+        simulation_time=0.0,
+    )
+
+    aircraft = next(world.aircraft())
+
+    assert aircraft.navigation is not None
+
+    aircraft.navigation.current_leg_index = (
+        len(aircraft.navigation.route)
+    )
+
+    result = scenario.result(world)
+
+    assert result.completed is True
+    assert result.success is True
+    assert result.reason is None

@@ -345,7 +345,8 @@ controller/
 
 ui/
 │
-└── ...
+├── __init__.py
+└── main.py
 
 replay/
 │
@@ -521,12 +522,57 @@ dataset/
 
 ---
 
+## Current Demo UI
+
+The current demonstration interface is implemented using Pygame.
+
+The MVP visualization provides:
+
+* Radar-style airspace display
+* Aircraft position visualization
+* Aircraft callsign labels
+* Route and waypoint visualization
+* Aircraft heading visualization
+* Aircraft status panel
+* Simulation tick display
+* Step-by-step simulation control
+* Simulation reset
+
+The current UI is intentionally lightweight and focuses on demonstrating
+the interaction between the Simulation Engine and the visualization layer.
+
+### Demo Architecture
+
+```text
+Pygame UI
+    │
+    ▼
+SimulationEngine
+    │
+    ▼
+Simulation Tick
+    │
+    ├── Navigation
+    ├── Physics
+    ├── Conflict Detection
+    ├── Scoring
+    │
+    ▼
+Updated World
+    │
+    ▼
+Pygame Rendering
+```
+
+---
+
+
 # Current Test Status
 
 Current test suite:
 
 ```text
-Total           : 270 Passing Tests
+Total           : 304 Passing Tests
 ```
 
 All current tests pass.
@@ -559,10 +605,15 @@ The project follows a test-driven development approach for the simulation core.
 
 ## Phase 5 · Scenario System
 
-* 🔨 In Progress
-* Scenario completion
-* Mission system
-* Scenario evaluation
+* ✅ Base Scenario
+* ✅ Aircraft Factory
+* ✅ Spawn Manager
+* ✅ Spawn Schedule
+* ✅ Spawn Schedule Factory
+* ✅ Simple Arrival Scenario
+* ✅ Scenario Update Loop
+* ✅ Scenario Completion / Evaluation
+* ⬜ Mission System
 
 ## Phase 6 · Conflict Detection
 
@@ -598,21 +649,21 @@ Planned commands:
 
 ## Phase 9 · ATC Gameplay
 
-* ⬜ Radar Display
+* 🔨 Radar Display
 * ⬜ Aircraft Selection
 * ⬜ Flight Strip
 * ⬜ ATC Command Interface
 * ⬜ Scoring
-* ⬜ Scenario Evaluation
+* ✅ Scenario Evaluation
 
 ## Phase 10 · Visualization
 
-* ⬜ Radar Display
+* 🔨 Radar Display
 * ⬜ Flight Strip
 * ⬜ Timeline
-* ⬜ Aircraft Labels
+* 🔨 Aircraft Labels
 * ⬜ Controller UI
-* ⬜ Pygame-based Game Interface
+* 🔨 Pygame-based Game Interface
 
 ## Phase 11 · AI Platform
 

@@ -31,17 +31,8 @@ class AltitudeCommand(BaseCommand):
                 "Altitude must be non-negative."
             )
 
-        entity = world.get_entity(self.aircraft_id)
+        self.require_aircraft(world)
 
-        if entity is None:
-            raise ValueError(
-                "Aircraft does not exist."
-            )
-
-        if not isinstance(entity, Aircraft):
-            raise ValueError(
-                "Command target is not an aircraft."
-            )
 
     def execute(
         self,
@@ -51,11 +42,11 @@ class AltitudeCommand(BaseCommand):
         Apply the altitude command to the aircraft.
         """
 
-        aircraft = world.get_entity(self.aircraft_id)
+        aircraft = self.get_aircraft(world)
 
-        if not isinstance(aircraft, Aircraft):
-            return
-
+        if aircraft is None:
+            return 
+        
         location = aircraft.state.location
 
         aircraft.state.location = Location(

@@ -187,18 +187,6 @@ def test_engine_updates_navigation_and_physics() -> None:
     assert aircraft.state.location != initial_location
 
 
-def test_engine_accepts_scenario() -> None:
-    world = World()
-    scenario = SimpleArrivalScenario()
-
-    engine = SimulationEngine(
-        world=world,
-        scenario=scenario,
-    )
-
-    assert engine.scenario is scenario
-
-
 def test_engine_initializes_scenario() -> None:
     world = World()
     scenario = SimpleArrivalScenario()
@@ -780,3 +768,223 @@ def test_simulation_engine_returns_completed_scenario_result() -> None:
     assert result.scenario_result is not None
     assert result.scenario_result.completed is True
     assert result.scenario_result.success is True
+      
+
+def test_tick_has_no_scenario_result_without_scenario() -> None:
+    world = World()
+
+    engine = SimulationEngine(
+        world=world,
+    )
+
+    result = engine.tick()
+
+    assert result.scenario_result is None
+    
+
+def test_simulation_engine_returns_score_result() -> None:
+    world = World()
+
+    engine = SimulationEngine(world)
+
+    result = engine.tick()
+
+    assert result.score_result is not None
+    assert result.score_result.previous_score == 1000.0
+    assert result.score_result.current_score == 1000.0
+    assert result.score_result.score_delta == 0.0
+    assert result.score_result.conflict_count == 0
+    assert result.score_result.conflict_penalty == 0.0
+    
+
+def test_simulation_engine_score_result_reflects_conflicts() -> None:
+    world = World()
+
+    first = Aircraft(
+        flight_rules=FlightRules.IFR,
+        state=AircraftState(
+            location=Location(
+                latitude=0.0,
+                longitude=0.0,
+                altitude=10000.0,
+            ),
+            heading=90.0,
+        ),
+    )
+
+    second = Aircraft(
+        flight_rules=FlightRules.IFR,
+        state=AircraftState(
+            location=Location(
+                latitude=0.0,
+                longitude=0.01,
+                altitude=10500.0,
+            ),
+            heading=270.0,
+        ),
+    )
+
+    world.add_entity(first)
+    world.add_entity(second)
+
+    engine = SimulationEngine(world)
+
+    result = engine.tick()
+
+    assert result.score_result is not None
+    assert result.score_result.conflict_count == 1
+    assert result.score_result.previous_score == 1000.0
+    assert result.score_result.score_delta == -10.0
+    assert result.score_result.current_score == 990.0
+    assert result.score_result.conflict_penalty == 10.0
+    
+
+def test_simulation_engine_result_is_incomplete_without_scenario() -> None:
+    world = World()
+
+    engine = SimulationEngine(world)
+
+    result = engine.result()
+
+    assert result.completed is False
+    assert result.success is False
+    assert result.final_score == 1000.0
+    assert result.scenario_result is None
+    
+
+def test_simulation_engine_result_contains_scenario_result() -> None:
+    world = World()
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    result = engine.result()
+
+    assert result.completed is False
+    assert result.success is False
+    assert result.final_score == 1000.0
+    assert result.scenario_result is not None
+    
+
+def test_simulation_engine_is_not_finished_without_completed_scenario() -> None:
+    world = World()
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    assert engine.is_finished() is False
+    
+
+def test_simulation_engine_is_finished_after_scenario_completion() -> None:
+    world = World()
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    engine.tick()
+
+    aircraft = next(world.aircraft())
+
+    assert aircraft.navigation is not None
+
+    aircraft.navigation.current_leg_index = (
+        len(aircraft.navigation.route)
+    )
+
+    assert engine.is_finished() is True
+    
+
+def test_simulation_engine_without_scenario_is_not_finished() -> None:
+    world = World()
+
+    engine = SimulationEngine(world)
+
+    assert engine.is_finished() is False
+    
+def test_simulation_engine_reset_resets_scenario_state() -> None:
+    world = World()
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    engine.tick()
+
+    aircraft = next(world.aircraft())
+
+    assert aircraft.navigation is not None
+
+    aircraft.navigation.current_leg_index = (
+        len(aircraft.navigation.route)
+    )
+
+    assert engine.is_finished() is True
+
+    engine.reset()
+
+    assert engine.clock.tick == 0
+    assert engine.is_finished() is False
+    assert len(world) == 0
+    assert scenario.spawn_manager.completed() is False
+    assert scenario.spawned_aircraft_ids == set()  
+
+def test_simulation_engine_can_restart_scenario_after_reset() -> None:
+    world = World()
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    engine.tick()
+
+    aircraft = next(world.aircraft())
+
+    assert aircraft.navigation is not None
+
+    aircraft.navigation.current_leg_index = (
+        len(aircraft.navigation.route)
+    )
+
+    assert engine.is_finished() is True
+
+    engine.reset()
+
+    assert engine.clock.tick == 0
+    assert engine.is_finished() is False
+    assert len(world) == 0
+
+    engine.tick()
+
+    assert len(world) == 1
+
+    new_aircraft = next(world.aircraft())
+
+    assert new_aircraft.callsign == "KAL123"
+    
+
+def test_simulation_engine_is_finished_matches_result() -> None:
+    world = World()
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    engine.tick()
+
+    assert engine.is_finished() is False
+    assert engine.is_finished() == engine.result().completed

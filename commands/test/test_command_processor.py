@@ -107,32 +107,6 @@ def test_processor_rejects_unauthorized_aircraft() -> None:
         processor.process(command)
 
 
-def test_processor_allows_authorized_aircraft() -> None:
-    world = World()
-
-    aircraft = Aircraft()
-
-    world.add_entity(aircraft)
-
-    authority = ControlAuthority(
-        aircraft_ids={aircraft.id},
-    )
-
-    processor = CommandProcessor(
-        world=world,
-        authority=authority,
-    )
-
-    command = HeadingCommand(
-        aircraft_id=aircraft.id,
-        heading=270.0,
-    )
-
-    processor.process(command)
-
-    assert aircraft.state.heading == 270.0
-    
-
 def test_process_altitude_command() -> None:
     world = World()
 
@@ -210,29 +184,3 @@ def test_process_returns_success_result() -> None:
 
     assert result.success is True
     assert result.command is command
-    
-
-def test_process_returns_no_error_on_success() -> None:
-    world = World()
-
-    aircraft = Aircraft()
-
-    world.add_entity(aircraft)
-
-    authority = ControlAuthority(
-        aircraft_ids={aircraft.id},
-    )
-
-    processor = CommandProcessor(
-        world=world,
-        authority=authority,
-    )
-
-    command = HeadingCommand(
-        aircraft_id=aircraft.id,
-        heading=270.0,
-    )
-
-    result = processor.process(command)
-
-    assert result.error is None

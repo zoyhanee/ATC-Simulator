@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from uuid import UUID
 
 from runtime.world import World
 from scenario.spawn_schedule import SpawnSchedule
@@ -30,20 +31,38 @@ class SpawnManager:
         self,
         world: World,
         simulation_time: float,
-    ) -> None:
+    ) -> set[UUID]:
         """
         Spawn all aircraft whose scheduled time has arrived.
+
+        Returns
+        -------
+        set[UUID]
+            Identifiers of aircraft spawned during this update.
         """
 
         remaining: list[SpawnSchedule] = []
+        spawned_aircraft_ids: set[UUID] = set()
 
         for schedule in self.schedules:
-            if self._ready(schedule, simulation_time):
-                self._spawn(world, schedule)
+            if self._ready(
+                schedule,
+                simulation_time,
+            ):
+                self._spawn(
+                    world,
+                    schedule,
+                )
+
+                spawned_aircraft_ids.add(
+                    schedule.aircraft.id,
+                )
             else:
                 remaining.append(schedule)
 
         self.schedules = remaining
+
+        return spawned_aircraft_ids
 
     def completed(self) -> bool:
         """
@@ -72,4 +91,6 @@ class SpawnManager:
         Spawn an aircraft into the world.
         """
 
-        world.add_entity(schedule.aircraft)
+        world.add_entity(
+            schedule.aircraft,
+        )

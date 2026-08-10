@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
-
 from runtime.clock import SimulationClock
 from runtime.event_queue import EventQueue, ScheduledEvent
+from runtime.event import BaseEvent
 
 
 @dataclass(slots=True)
@@ -18,7 +17,7 @@ class Scheduler:
 
     def schedule(
         self,
-        event: Any,
+        event: BaseEvent,
         *,
         delay: int | None = None,
         execute_tick: int | None = None,

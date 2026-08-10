@@ -9,9 +9,6 @@ from scenario.scenario_result import ScenarioResult
 class BaseScenario(ABC):
     """
     Base class for simulation scenarios.
-
-    A scenario defines how the world is initialized,
-    updated, and evaluated.
     """
 
     @abstractmethod
@@ -20,7 +17,7 @@ class BaseScenario(ABC):
         world: World,
     ) -> None:
         """
-        Initialize the scenario.
+        Initialize the scenario before simulation starts.
         """
         raise NotImplementedError
 
@@ -31,7 +28,7 @@ class BaseScenario(ABC):
         simulation_time: float,
     ) -> None:
         """
-        Update the scenario.
+        Update the scenario for one simulation tick.
         """
         raise NotImplementedError
 
@@ -41,7 +38,17 @@ class BaseScenario(ABC):
         world: World,
     ) -> bool:
         """
-        Return True when the scenario has completed.
+        Return True when the scenario is completed.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def reset(
+        self,
+        world: World,
+    ) -> None:
+        """
+        Reset the scenario to its initial state.
         """
         raise NotImplementedError
 
@@ -51,9 +58,6 @@ class BaseScenario(ABC):
     ) -> ScenarioResult:
         """
         Return the current scenario result.
-
-        The default implementation considers a completed
-        scenario successful.
         """
 
         completed = self.completed(world)
@@ -61,4 +65,18 @@ class BaseScenario(ABC):
         return ScenarioResult(
             completed=completed,
             success=completed,
+            reason=self.failure_reason(world),
         )
+
+    def failure_reason(
+        self,
+        world: World,
+    ) -> str | None:
+        """
+        Return the current failure reason.
+        """
+
+        if self.completed(world):
+            return None
+
+        return "Aircraft has not arrived."

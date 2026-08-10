@@ -25,17 +25,57 @@ class CommandProcessor:
         Validate, authorize, and execute a command.
         """
 
+        self._validate(command)
+        self._authorize(command)
+        self._execute(command)
+
+        return self._success_result(command)
+
+    def _validate(
+        self,
+        command: BaseCommand,
+    ) -> None:
+        """
+        Validate the command against the current world.
+        """
+
         command.validate(self.world)
 
-        if not self.authority.has_control(
+    def _authorize(
+        self,
+        command: BaseCommand,
+    ) -> None:
+        """
+        Verify controller authority over the target aircraft.
+        """
+
+        if self.authority.has_control(
             command.aircraft_id,
         ):
-            raise PermissionError(
-                "Controller does not have authority "
-                "over the target aircraft."
-            )
+            return
+
+        raise PermissionError(
+            "Controller does not have authority "
+            "over the target aircraft."
+        )
+
+    def _execute(
+        self,
+        command: BaseCommand,
+    ) -> None:
+        """
+        Execute the validated and authorized command.
+        """
 
         command.execute(self.world)
+
+    def _success_result(
+        self,
+        command: BaseCommand,
+    ) -> CommandResult:
+        """
+        Create a successful command result.
+        """
 
         return CommandResult(
             success=True,

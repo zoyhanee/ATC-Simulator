@@ -37,7 +37,7 @@ class SimulationStepResult:
     )
 
     observation: Observation | None = None
-    
+
     score_result: ScoreResult | None = None
-    
+
     scenario_result: ScenarioResult | None = None

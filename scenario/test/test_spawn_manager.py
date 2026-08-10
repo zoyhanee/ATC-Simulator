@@ -73,3 +73,26 @@ def test_update_removes_spawned_schedule() -> None:
     )
 
     assert manager.completed()
+    
+
+def test_update_returns_spawned_aircraft_ids() -> None:
+    manager = SpawnManager()
+    world = World()
+
+    schedule = SpawnSchedule(
+        spawn_time=0.0,
+        aircraft=AircraftFactory.create_arrival(
+            callsign="KAL123",
+        ),
+    )
+
+    manager.add(schedule)
+
+    spawned_ids = manager.update(
+        world=world,
+        simulation_time=0.0,
+    )
+
+    assert spawned_ids == {
+        schedule.aircraft.id,
+    }

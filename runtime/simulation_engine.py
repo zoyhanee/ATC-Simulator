@@ -21,6 +21,7 @@ from runtime.event import BaseEvent
 from runtime.event_processor import EventProcessor
 from runtime.observation import Observation
 from runtime.scheduler import Scheduler
+from runtime.simulation_result import SimulationResult
 from runtime.simulation_step_result import SimulationStepResult
 from runtime.world import World
 from scenario.base_scenario import BaseScenario
@@ -85,6 +86,10 @@ class SimulationEngine:
     )
 
     def __post_init__(self) -> None:
+        """
+        Initialize runtime subsystems.
+        """
+
         self.scheduler = Scheduler(
             self.clock,
         )
@@ -102,16 +107,8 @@ class SimulationEngine:
 
         self.command_queue = CommandQueue()
 
-        if self.scenario is not None:
-            self.scenario.initialize(
-                self.world,
-            )
-
-        if self.controllers:
-            self.controller_runner = ControllerRunner(
-                controllers=self.controllers,
-                command_queue=self.command_queue,
-            )
+        self._initialize_scenario()
+        self._initialize_controller()
 
     def tick(self) -> SimulationStepResult:
         """
@@ -122,14 +119,13 @@ class SimulationEngine:
 
         self._update_scenario()
 
-        self._run_controller()
+        observation = self._run_controller()
 
         self._process_commands()
 
         processed_events = self._process_events()
 
         self._update_navigation()
-
         self._update_physics()
 
         conflicts = self._detect_conflicts()
@@ -140,21 +136,37 @@ class SimulationEngine:
 
         scenario_result = self._get_scenario_result()
 
-        aircraft_states = (
-            self._create_aircraft_state_snapshot()
-        )
-
-        observation = self._create_observation()
-
-        return SimulationStepResult(
-            tick=self.clock.tick,
-            events=processed_events,
-            command_results=self.last_command_results.copy(),
+        return self._build_step_result(
+            processed_events=processed_events,
             conflicts=conflicts,
-            aircraft_states=aircraft_states,
             score_result=score_result,
             scenario_result=scenario_result,
             observation=observation,
+        )
+
+    def _initialize_scenario(self) -> None:
+        """
+        Initialize the active scenario.
+        """
+
+        if self.scenario is None:
+            return
+
+        self.scenario.initialize(
+            self.world,
+        )
+
+    def _initialize_controller(self) -> None:
+        """
+        Initialize the controller runner.
+        """
+
+        if not self.controllers:
+            return
+
+        self.controller_runner = ControllerRunner(
+            controllers=self.controllers,
+            command_queue=self.command_queue,
         )
 
     def _update_scenario(self) -> None:
@@ -171,6 +183,26 @@ class SimulationEngine:
                 self.clock.tick,
             ),
         )
+
+    def _run_controller(self) -> Observation:
+        """
+        Create the current observation and run the active controllers.
+        """
+
+        aircraft_states = (
+            self._create_aircraft_state_snapshot()
+        )
+
+        observation = self._create_observation(
+            aircraft_states,
+        )
+
+        if self.controller_runner is not None:
+            self.controller_runner.run(
+                observation,
+            )
+
+        return observation
 
     def _process_commands(self) -> None:
         """
@@ -289,6 +321,57 @@ class SimulationEngine:
             self.world,
         )
 
+    def _build_step_result(
+        self,
+        processed_events: list[BaseEvent],
+        conflicts: list[ConflictResult],
+        score_result: ScoreResult,
+        scenario_result: ScenarioResult | None,
+        observation: Observation | None,
+    ) -> SimulationStepResult:
+        """
+        Build the result produced by the current simulation tick.
+        """
+
+        aircraft_states = (
+            self._create_aircraft_state_snapshot()
+        )
+
+        return SimulationStepResult(
+            tick=self.clock.tick,
+            events=processed_events,
+            command_results=self.last_command_results.copy(),
+            conflicts=conflicts,
+            aircraft_states=aircraft_states,
+            score_result=score_result,
+            scenario_result=scenario_result,
+            observation=observation,
+        )
+
+    def result(self) -> SimulationResult:
+        """
+        Create the current simulation result.
+        """
+
+        scenario_result = self._get_scenario_result()
+
+        if scenario_result is None:
+            return SimulationResult(
+                final_score=self.scoring_engine.score,
+            )
+
+        return SimulationResult(
+            final_score=self.scoring_engine.score,
+            scenario_result=scenario_result,
+        )
+
+    def is_finished(self) -> bool:
+        """
+        Return True when the simulation has finished.
+        """
+
+        return self.result().completed
+
     def reset(self) -> None:
         """
         Reset the simulation runtime.
@@ -299,6 +382,13 @@ class SimulationEngine:
         self.command_queue.clear()
         self.last_command_results.clear()
         self.scoring_engine.reset()
+        
+        self.world.clear()
+
+        if self.scenario is not None:
+            self.scenario.reset(
+                self.world,
+            )
 
     def _create_aircraft_state_snapshot(
         self,
@@ -312,28 +402,15 @@ class SimulationEngine:
             for aircraft in self.world.aircraft()
         }
 
-    def _create_observation(self) -> Observation:
+    def _create_observation(
+        self,
+        aircraft_states: dict[UUID, AircraftState],
+    ) -> Observation:
         """
         Create an observation from the current simulation state.
         """
 
         return Observation(
             tick=self.clock.tick,
-            aircraft_states=(
-                self._create_aircraft_state_snapshot()
-            ),
-        )
-
-    def _run_controller(self) -> None:
-        """
-        Run the active controllers against the current observation.
-        """
-
-        if self.controller_runner is None:
-            return
-
-        observation = self._create_observation()
-
-        self.controller_runner.run(
-            observation,
+            aircraft_states=aircraft_states,
         )

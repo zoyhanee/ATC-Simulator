@@ -31,11 +31,10 @@ class SimpleArrivalScenario(BaseScenario):
         world: World,
     ) -> None:
         """
-        Register aircraft spawn schedules.
+        Initialize the scenario.
         """
 
-        self.spawned_aircraft_ids.clear()
-        self._register_spawns()
+        self._reset_state()
 
     def update(
         self,
@@ -46,12 +45,16 @@ class SimpleArrivalScenario(BaseScenario):
         Update scheduled aircraft spawns.
         """
 
-        self.spawn_manager.update(
-            world=world,
-            simulation_time=simulation_time,
+        spawned_aircraft_ids = (
+            self.spawn_manager.update(
+                world=world,
+                simulation_time=simulation_time,
+            )
         )
 
-        self._update_spawned_aircraft_ids(world)
+        self.spawned_aircraft_ids.update(
+            spawned_aircraft_ids,
+        )
 
     def completed(
         self,
@@ -68,35 +71,45 @@ class SimpleArrivalScenario(BaseScenario):
         if not self.spawned_aircraft_ids:
             return False
 
-        for aircraft_id in self.spawned_aircraft_ids:
-            aircraft = world.get_entity(aircraft_id)
+        return all(
+            self._aircraft_completed(
+                world,
+                aircraft_id,
+            )
+            for aircraft_id in self.spawned_aircraft_ids
+        )
+        
+    def failure_reason(
+        self,
+        world: World,
+    ) -> str | None:
+        """
+        Return the reason when the aircraft has not arrived.
+        """
 
-            if not isinstance(aircraft, Aircraft):
-                return False
+        if self.completed(world):
+            return None
 
-            navigation = aircraft.navigation
+        return "Aircraft has not arrived."
 
-            if not isinstance(navigation, RouteNavigation):
-                return False
-
-            if not navigation.completed():
-                return False
-
-        return True
-
-    def _update_spawned_aircraft_ids(
+    def reset(
         self,
         world: World,
     ) -> None:
         """
-        Track aircraft spawned by this scenario.
+        Reset scenario state.
         """
 
-        for aircraft in world.aircraft():
-            if aircraft.callsign == "KAL123":
-                self.spawned_aircraft_ids.add(
-                    aircraft.id,
-                )
+        self._reset_state()
+
+    def _reset_state(self) -> None:
+        """
+        Reset scenario-specific runtime state.
+        """
+
+        self.spawn_manager = SpawnManager()
+        self.spawned_aircraft_ids.clear()
+        self._register_spawns()
 
     def _register_spawns(self) -> None:
         """
@@ -111,3 +124,30 @@ class SimpleArrivalScenario(BaseScenario):
                 ),
             )
         )
+
+    def _aircraft_completed(
+        self,
+        world: World,
+        aircraft_id: UUID,
+    ) -> bool:
+        """
+        Return True when the specified aircraft
+        has completed its route.
+        """
+
+        aircraft = world.get_entity(
+            aircraft_id,
+        )
+
+        if not isinstance(aircraft, Aircraft):
+            return False
+
+        navigation = aircraft.navigation
+
+        if not isinstance(
+            navigation,
+            RouteNavigation,
+        ):
+            return False
+
+        return navigation.completed()

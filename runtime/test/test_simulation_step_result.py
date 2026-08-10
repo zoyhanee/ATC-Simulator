@@ -218,3 +218,53 @@ def test_step_result_preserves_previous_location_after_aircraft_moves() -> None:
     assert snapshot.location.latitude == 37.5
     assert snapshot.location.longitude == 126.5
     assert snapshot.location.altitude == 10000.0
+    
+
+def test_step_result_contains_observation() -> None:
+    world = World()
+
+    aircraft = Aircraft()
+
+    aircraft.state.heading = 90.0
+    aircraft.state.ground_speed = 250.0
+
+    world.add_entity(aircraft)
+
+    engine = SimulationEngine(world)
+
+    result = engine.tick()
+
+    assert result.observation is not None
+    assert result.observation.tick == result.tick
+    assert aircraft.id in result.observation.aircraft_states
+
+    observation_state = (
+        result.observation.aircraft_states[aircraft.id]
+    )
+
+    assert observation_state.heading == 90.0
+    assert observation_state.ground_speed == 250.0
+    
+
+def test_step_result_observation_is_snapshot() -> None:
+    world = World()
+
+    aircraft = Aircraft()
+
+    aircraft.state.heading = 90.0
+
+    world.add_entity(aircraft)
+
+    engine = SimulationEngine(world)
+
+    result = engine.tick()
+
+    assert result.observation is not None
+
+    snapshot = result.observation.aircraft_states[
+        aircraft.id
+    ]
+
+    aircraft.state.heading = 180.0
+
+    assert snapshot.heading == 90.0
