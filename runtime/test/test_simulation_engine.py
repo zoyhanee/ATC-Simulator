@@ -738,3 +738,45 @@ def test_engine_returns_no_conflicts_when_aircraft_are_separated() -> None:
     result = engine.tick()
 
     assert result.conflicts == []
+    
+    
+def test_simulation_engine_returns_incomplete_scenario_result() -> None:
+    world = World()
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    result = engine.tick()
+
+    assert result.scenario_result is not None
+    assert result.scenario_result.completed is False
+    assert result.scenario_result.success is False
+    
+
+def test_simulation_engine_returns_completed_scenario_result() -> None:
+    world = World()
+    scenario = SimpleArrivalScenario()
+
+    engine = SimulationEngine(
+        world=world,
+        scenario=scenario,
+    )
+
+    engine.tick()
+
+    aircraft = next(world.aircraft())
+
+    assert aircraft.navigation is not None
+
+    aircraft.navigation.current_leg_index = (
+        len(aircraft.navigation.route)
+    )
+
+    result = engine.tick()
+
+    assert result.scenario_result is not None
+    assert result.scenario_result.completed is True
+    assert result.scenario_result.success is True
