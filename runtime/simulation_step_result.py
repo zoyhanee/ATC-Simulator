@@ -8,6 +8,8 @@ from conflict.conflict_result import ConflictResult
 from knowledge.aircraft_state import AircraftState
 from runtime.event import BaseEvent
 from runtime.observation import Observation
+from scenario.scenario_result import ScenarioResult
+from scoring.score_result import ScoreResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,3 +37,7 @@ class SimulationStepResult:
     )
 
     observation: Observation | None = None
+    
+    score_result: ScoreResult | None = None
+    
+    scenario_result: ScenarioResult | None = None

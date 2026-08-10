@@ -24,6 +24,9 @@ from runtime.scheduler import Scheduler
 from runtime.simulation_step_result import SimulationStepResult
 from runtime.world import World
 from scenario.base_scenario import BaseScenario
+from scenario.scenario_result import ScenarioResult
+from scoring.score_result import ScoreResult
+from scoring.scoring_engine import ScoringEngine
 
 
 @dataclass(slots=True)
@@ -47,6 +50,14 @@ class SimulationEngine:
         default_factory=ConflictDetector,
     )
 
+    scoring_engine: ScoringEngine = field(
+        default_factory=ScoringEngine,
+    )
+
+    controllers: list[BaseController] = field(
+        default_factory=list,
+    )
+
     scheduler: Scheduler = field(
         init=False,
     )
@@ -68,17 +79,15 @@ class SimulationEngine:
         init=False,
     )
 
-    controllers: list[BaseController] = field(
-        default_factory=list,
-    )
-
     controller_runner: ControllerRunner | None = field(
         default=None,
         init=False,
     )
 
     def __post_init__(self) -> None:
-        self.scheduler = Scheduler(self.clock)
+        self.scheduler = Scheduler(
+            self.clock,
+        )
 
         self.event_processor = EventProcessor(
             self.world,
@@ -125,6 +134,12 @@ class SimulationEngine:
 
         conflicts = self._detect_conflicts()
 
+        score_result = self._update_score(
+            conflicts,
+        )
+
+        scenario_result = self._get_scenario_result()
+
         aircraft_states = (
             self._create_aircraft_state_snapshot()
         )
@@ -137,6 +152,8 @@ class SimulationEngine:
             command_results=self.last_command_results.copy(),
             conflicts=conflicts,
             aircraft_states=aircraft_states,
+            score_result=score_result,
+            scenario_result=scenario_result,
             observation=observation,
         )
 
@@ -183,7 +200,9 @@ class SimulationEngine:
                 )
                 raise
 
-            self.last_command_results.append(result)
+            self.last_command_results.append(
+                result,
+            )
 
     def _process_events(self) -> list[BaseEvent]:
         """
@@ -230,12 +249,43 @@ class SimulationEngine:
             dt=1.0,
         )
 
-    def _detect_conflicts(self) -> list[ConflictResult]:
+    def _detect_conflicts(
+        self,
+    ) -> list[ConflictResult]:
         """
         Detect separation conflicts in the current world state.
         """
 
         return self.conflict_detector.detect(
+            self.world,
+        )
+
+    def _update_score(
+        self,
+        conflicts: list[ConflictResult],
+    ) -> ScoreResult:
+        """
+        Update the simulation score using conflicts
+        detected during the current tick.
+        """
+
+        return self.scoring_engine.evaluate(
+            conflicts,
+        )
+
+    def _get_scenario_result(
+        self,
+    ) -> ScenarioResult | None:
+        """
+        Return the current scenario result.
+
+        Returns None when no scenario is active.
+        """
+
+        if self.scenario is None:
+            return None
+
+        return self.scenario.result(
             self.world,
         )
 
@@ -248,6 +298,7 @@ class SimulationEngine:
         self.scheduler.clear()
         self.command_queue.clear()
         self.last_command_results.clear()
+        self.scoring_engine.reset()
 
     def _create_aircraft_state_snapshot(
         self,
@@ -283,4 +334,6 @@ class SimulationEngine:
 
         observation = self._create_observation()
 
-        self.controller_runner.run(observation)
+        self.controller_runner.run(
+            observation,
+        )

@@ -2,6 +2,7 @@ from pytest import raises
 
 from runtime.world import World
 from scenario.base_scenario import BaseScenario
+from scenario.scenario_result import ScenarioResult
 
 
 def test_base_scenario_is_abstract() -> None:
@@ -32,7 +33,6 @@ class DummyScenario(BaseScenario):
 
 def test_create_scenario() -> None:
     scenario = DummyScenario()
-
     world = World()
 
     scenario.initialize(world)
@@ -43,3 +43,17 @@ def test_create_scenario() -> None:
     )
 
     assert scenario.completed(world) is True
+
+
+def test_scenario_result_reports_completion() -> None:
+    scenario = DummyScenario()
+    world = World()
+
+    scenario.initialize(world)
+
+    result = scenario.result(world)
+
+    assert isinstance(result, ScenarioResult)
+    assert result.completed is True
+    assert result.success is True
+    assert result.reason is None

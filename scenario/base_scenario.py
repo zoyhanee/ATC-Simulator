@@ -3,15 +3,15 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 from runtime.world import World
+from scenario.scenario_result import ScenarioResult
 
 
 class BaseScenario(ABC):
     """
-    Defines the lifecycle of a simulation scenario.
+    Base class for simulation scenarios.
 
-    A scenario is responsible for configuring the simulation world,
-    spawning aircraft, managing mission progress, and determining
-    when the simulation has completed.
+    A scenario defines how the world is initialized,
+    updated, and evaluated.
     """
 
     @abstractmethod
@@ -20,8 +20,9 @@ class BaseScenario(ABC):
         world: World,
     ) -> None:
         """
-        Initialize the scenario before the simulation starts.
+        Initialize the scenario.
         """
+        raise NotImplementedError
 
     @abstractmethod
     def update(
@@ -30,8 +31,9 @@ class BaseScenario(ABC):
         simulation_time: float,
     ) -> None:
         """
-        Update the scenario during each simulation tick.
+        Update the scenario.
         """
+        raise NotImplementedError
 
     @abstractmethod
     def completed(
@@ -39,5 +41,24 @@ class BaseScenario(ABC):
         world: World,
     ) -> bool:
         """
-        Return True when the scenario has finished.
+        Return True when the scenario has completed.
         """
+        raise NotImplementedError
+
+    def result(
+        self,
+        world: World,
+    ) -> ScenarioResult:
+        """
+        Return the current scenario result.
+
+        The default implementation considers a completed
+        scenario successful.
+        """
+
+        completed = self.completed(world)
+
+        return ScenarioResult(
+            completed=completed,
+            success=completed,
+        )
