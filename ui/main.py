@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import sys
+import math
 
 import pygame
 
+from knowledge.aircraft import Aircraft
 from runtime.simulation_engine import SimulationEngine
 from runtime.simulation_step_result import SimulationStepResult
 from runtime.world import World
+from commands.heading_command import HeadingCommand
 from scenario.simple_arrival_scenario import SimpleArrivalScenario
 
 
@@ -54,6 +57,8 @@ class ATCSimulatorUI:
         self.last_result: SimulationStepResult | None = None
 
         self.running = True
+        
+        self.selected_aircraft_id = None
 
     def _create_engine(self) -> SimulationEngine:
         """Create a fresh simulation engine."""
@@ -73,6 +78,8 @@ class ATCSimulatorUI:
         self.engine.reset()
 
         self.last_result = None
+        
+        self.selected_aircraft_id = None
 
     def step(self) -> None:
         """Advance the simulation by one tick."""
@@ -113,13 +120,17 @@ class ATCSimulatorUI:
         self,
         event: pygame.event.Event,
     ) -> None:
-        """Handle keyboard input."""
-
         if event.key == pygame.K_SPACE:
             self.step()
 
         elif event.key == pygame.K_r:
             self.reset()
+
+        elif event.key == pygame.K_LEFT:
+            self._change_heading(-10.0)
+
+        elif event.key == pygame.K_RIGHT:
+            self._change_heading(10.0)
 
         elif event.key == pygame.K_ESCAPE:
             self.running = False
@@ -137,9 +148,48 @@ class ATCSimulatorUI:
 
         if self._step_button_rect().collidepoint(x, y):
             self.step()
+            return
 
-        elif self._reset_button_rect().collidepoint(x, y):
+        if self._reset_button_rect().collidepoint(x, y):
             self.reset()
+            return
+        
+        if self._heading_minus_button_rect().collidepoint(x, y):
+            self._change_heading(-10.0)
+            return
+
+        if self._heading_plus_button_rect().collidepoint(x, y):
+            self._change_heading(10.0)
+            return
+        
+        self._select_aircraft(x, y)
+        
+    def _select_aircraft(
+        self,
+        x: int,
+        y: int,
+    ) -> None:
+        """Select an aircraft by clicking its radar position."""
+
+        for aircraft in self.engine.world.aircraft():
+            aircraft_x, aircraft_y = self._world_to_screen(
+                aircraft.state.location.latitude,
+                aircraft.state.location.longitude,
+            )
+
+            distance = (
+                (x - aircraft_x) ** 2
+                + (y - aircraft_y) ** 2
+            ) ** 0.5
+
+            if distance <= 15:
+                self.selected_aircraft_id = aircraft.id
+                
+                self.engine.command_processor.authority.grant(
+                    aircraft.id,
+                )
+                
+                return
 
     def _draw(self) -> None:
         """Render the complete UI."""
@@ -168,7 +218,9 @@ class ATCSimulatorUI:
 
         self._draw_radar_grid()
         self._draw_route()
-        self._draw_aircraft()
+        
+        for aircraft in self.engine.world.aircraft():
+            self._draw_aircraft(aircraft)
 
     def _draw_radar_grid(self) -> None:
         """Draw a simple radar grid."""
@@ -192,10 +244,21 @@ class ATCSimulatorUI:
     def _draw_route(self) -> None:
         """Draw scenario route."""
 
-        aircraft = next(
-            self.engine.world.aircraft(),
-            None,
-        )
+        aircraft = None
+
+        if self.selected_aircraft_id is not None:
+            entity = self.engine.world.get_entity(
+                self.selected_aircraft_id,
+            )
+
+            if isinstance(entity, Aircraft):
+                aircraft = entity
+
+        if aircraft is None:
+            aircraft = next(
+                self.engine.world.aircraft(),
+                None,
+            )
 
         if aircraft is None:
             return
@@ -255,57 +318,98 @@ class ATCSimulatorUI:
                 ),
             )
 
-    def _draw_aircraft(self) -> None:
-        """Draw all aircraft."""
+    def _draw_aircraft(
+        self,
+        aircraft: Aircraft,
+    ) -> None:
+        """Draw a single aircraft."""
 
-        for aircraft in self.engine.world.aircraft():
-            x, y = self._world_to_screen(
-                aircraft.state.location.latitude,
-                aircraft.state.location.longitude,
-            )
+        x, y = self._world_to_screen(
+            aircraft.state.location.latitude,
+            aircraft.state.location.longitude,
+        )
 
+        is_selected = (
+            aircraft.id == self.selected_aircraft_id
+        )
+
+        if is_selected:
             pygame.draw.circle(
                 self.screen,
-                (255, 220, 80),
-                (x, y),
-                9,
-            )
-
-            label = self.font.render(
-                aircraft.callsign,
-                True,
                 (255, 255, 255),
-            )
-
-            self.screen.blit(
-                label,
-                (
-                    x + 14,
-                    y - 12,
-                ),
-            )
-
-            heading = aircraft.state.heading
-
-            import math
-
-            heading_rad = math.radians(heading)
-
-            end_x = x + int(
-                30 * math.sin(heading_rad)
-            )
-
-            end_y = y - int(
-                30 * math.cos(heading_rad)
-            )
-
-            pygame.draw.line(
-                self.screen,
-                (255, 220, 80),
                 (x, y),
-                (end_x, end_y),
-                3,
+                16,
+                2,
             )
+
+        pygame.draw.circle(
+            self.screen,
+            (255, 220, 80),
+            (x, y),
+            9,
+        )
+
+        self._draw_aircraft_label(
+            aircraft,
+            x,
+            y,
+        )
+
+        self._draw_aircraft_heading(
+            aircraft,
+            x,
+            y,
+        )
+        
+    def _draw_aircraft_label(
+        self,
+        aircraft: Aircraft,
+        x: int,
+        y: int,
+    ) -> None:
+        """Draw the aircraft callsign."""
+
+        label = self.font.render(
+            aircraft.callsign,
+            True,
+            (255, 255, 255),
+        )
+
+        self.screen.blit(
+            label,
+            (
+                x + 14,
+                y - 12,
+            ),
+        )
+        
+    def _draw_aircraft_heading(
+        self,
+        aircraft: Aircraft,
+        x: int,
+        y: int,
+    ) -> None:
+        """Draw the aircraft heading indicator."""
+
+        heading_rad = math.radians(
+            aircraft.state.heading,
+        )
+
+        end_x = x + int(
+            30 * math.sin(heading_rad)
+        )
+
+        end_y = y - int(
+            30 * math.cos(heading_rad)
+        )
+
+        pygame.draw.line(
+            self.screen,
+            (255, 220, 80),
+            (x, y),
+            (end_x, end_y),
+            3,
+        )
 
     def _draw_side_panel(self) -> None:
         """Draw aircraft information panel."""
@@ -402,6 +506,18 @@ class ATCSimulatorUI:
                 x,
                 y,
             )
+        
+        y += 50
+
+        self._draw_button(
+            self._heading_minus_button_rect(),
+            "HDG -10°",
+        )
+
+        self._draw_button(
+            self._heading_plus_button_rect(),
+            "HDG +10°",
+        )
 
     def _draw_bottom_bar(self) -> None:
         """Draw simulation controls and status."""
@@ -568,6 +684,52 @@ class ATCSimulatorUI:
             100,
             45,
         )
+        
+    @staticmethod
+    def _heading_minus_button_rect() -> pygame.Rect:
+        return pygame.Rect(
+            RADAR_WIDTH + 30,
+            330,
+            120,
+            40,
+        )
+
+
+    @staticmethod
+    def _heading_plus_button_rect() -> pygame.Rect:
+        return pygame.Rect(
+            RADAR_WIDTH + 165,
+            330,
+            120,
+            40,
+        )
+        
+    def _change_heading(
+        self,
+        delta: float,
+    ) -> None:
+        """Issue a heading command for the selected aircraft."""
+
+        if self.selected_aircraft_id is None:
+            return
+
+        aircraft = self.engine.world.get_entity(
+            self.selected_aircraft_id,
+        )
+
+        if not isinstance(aircraft, Aircraft):
+            return
+
+        new_heading = (
+            aircraft.state.heading + delta
+        ) % 360.0
+
+        command = HeadingCommand(
+            aircraft_id=self.selected_aircraft_id,
+            heading=new_heading,
+        )
+
+        self.engine.command_queue.push(command)
 
 
 def main() -> None:
