@@ -121,11 +121,12 @@ class SimulationEngine:
 
         observation = self._run_controller()
 
+        self._update_navigation()
+
         self._process_commands()
 
         processed_events = self._process_events()
 
-        self._update_navigation()
         self._update_physics()
 
         conflicts = self._detect_conflicts()

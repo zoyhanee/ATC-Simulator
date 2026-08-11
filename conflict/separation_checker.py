@@ -37,11 +37,6 @@ class SeparationChecker:
         second: AircraftState,
         second_rules: FlightRules,
     ) -> SeparationResult:
-        standard = get_separation_standard(
-            first_rules,
-            second_rules,
-        )
-
         horizontal_distance = horizontal_distance_nm(
             first.location,
             second.location,
@@ -56,22 +51,25 @@ class SeparationChecker:
             first_heading=first.heading,
             second_heading=second.heading,
         )
+        
+        standard = get_separation_standard(
+            first_rules,
+            second_rules,
+            relative_motion,
+        )
 
+        horizontal_seperated = (
+            horizontal_distance >= standard.horizontal_nm
+        )
+        
         vertical_separated = (
             vertical_distance >= standard.vertical_ft
         )
-
-        if relative_motion is RelativeMotion.SAME_DIRECTION:
-            is_separated = vertical_separated
-        else:
-            horizontal_separated = (
-                horizontal_distance >= standard.horizontal_nm
-            )
-
-            is_separated = (
-                horizontal_separated
-                and vertical_separated
-            )
+        
+        is_separated = (
+            horizontal_seperated
+            or vertical_separated
+        )
 
         return SeparationResult(
             is_separated=is_separated,

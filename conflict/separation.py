@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from conflict.relative_motion import RelativeMotion
 from knowledge.flight_rules import FlightRules
 
 
@@ -13,16 +14,16 @@ class SeparationStandard:
 
 HORIZONTAL_SEPARATION_NM = 5.0
 
-IFR_VERTICAL_SEPARATION_FT = 1000.0
+IFR_SAME_DIRECTION_VERTICAL_SEPARATION_FT = 1000.0
 VFR_VERTICAL_SEPARATION_FT = 2000.0
 
 
-IFR_SEPARATION = SeparationStandard(
+IFR_SAME_DIRECTION_SEPARATION = SeparationStandard(
     horizontal_nm=HORIZONTAL_SEPARATION_NM,
-    vertical_ft=IFR_VERTICAL_SEPARATION_FT,
+    vertical_ft=IFR_SAME_DIRECTION_VERTICAL_SEPARATION_FT,
 )
 
-VFR_SEPARATION = SeparationStandard(
+STANDARD_SEPARATION = SeparationStandard(
     horizontal_nm=HORIZONTAL_SEPARATION_NM,
     vertical_ft=VFR_VERTICAL_SEPARATION_FT,
 )
@@ -31,11 +32,13 @@ VFR_SEPARATION = SeparationStandard(
 def get_separation_standard(
     first_rules: FlightRules,
     second_rules: FlightRules,
+    relative_motion: RelativeMotion,
 ) -> SeparationStandard:
     if (
         first_rules is FlightRules.IFR
         and second_rules is FlightRules.IFR
+        and relative_motion is RelativeMotion.SAME_DIRECTION
     ):
-        return IFR_SEPARATION
+        return IFR_SAME_DIRECTION_SEPARATION
 
-    return VFR_SEPARATION
+    return STANDARD_SEPARATION

@@ -45,7 +45,7 @@ def test_aircraft_are_separated_when_horizontal_and_vertical_distance_are_safe()
     assert result.horizontal_distance_nm > 5.0
     assert result.vertical_distance_ft == 2000.0
     assert result.required_horizontal_nm == 5.0
-    assert result.required_vertical_ft == 1000.0
+    assert result.required_vertical_ft == 2000.0
     assert result.relative_motion is RelativeMotion.DIFFERENT_DIRECTION
 
 
@@ -68,15 +68,15 @@ def test_aircraft_are_not_separated_when_horizontal_distance_is_insufficient() -
         second_rules=FlightRules.IFR,
     )
 
-    assert result.is_separated is False
+    assert result.is_separated is True
     assert result.horizontal_distance_nm < 5.0
     assert result.vertical_distance_ft == 2000.0
     assert result.required_horizontal_nm == 5.0
-    assert result.required_vertical_ft == 1000.0
+    assert result.required_vertical_ft == 2000.0
     assert result.relative_motion is RelativeMotion.DIFFERENT_DIRECTION
 
 
-def test_aircraft_are_not_separated_when_vertical_distance_is_insufficient() -> None:
+def test_aircraft_are_not_separated_when_vertical_distance_is_sufficient() -> None:
     first = make_aircraft_state(
         longitude=0.0,
         altitude=10000.0,
@@ -95,11 +95,11 @@ def test_aircraft_are_not_separated_when_vertical_distance_is_insufficient() -> 
         second_rules=FlightRules.IFR,
     )
 
-    assert result.is_separated is False
+    assert result.is_separated is True
     assert result.horizontal_distance_nm > 5.0
     assert result.vertical_distance_ft == 500.0
     assert result.required_horizontal_nm == 5.0
-    assert result.required_vertical_ft == 1000.0
+    assert result.required_vertical_ft == 2000.0
     assert result.relative_motion is RelativeMotion.DIFFERENT_DIRECTION
 
 
@@ -248,3 +248,28 @@ def test_separation_check_is_symmetric() -> None:
         second_result.required_vertical_ft
         == first_result.required_vertical_ft
     )
+    
+def test_different_direction_ifr_are_not_separated_when_both_limits_are_insufficient() -> None:
+    first = make_aircraft_state(
+        longitude=0.0,
+        altitude=10000.0,
+        heading=90.0,
+    )
+
+    second = make_aircraft_state(
+        longitude=0.05,
+        altitude=11500.0,
+        heading=270.0,
+    )
+
+    result = SeparationChecker().check(
+        first=first,
+        first_rules=FlightRules.IFR,
+        second=second,
+        second_rules=FlightRules.IFR,
+    )
+
+    assert result.is_separated is False
+    assert result.horizontal_distance_nm < 5.0
+    assert result.vertical_distance_ft == 1500.0
+    assert result.required_vertical_ft == 2000.0
