@@ -29,6 +29,161 @@ ATC Simulator는 현실의 항공교통관제(Air Traffic Control)를 디지털 
 
 ---
 
+## 초기 환경 설정
+
+### 1. 저장소 클론
+
+```bash
+git clone <repository-url>
+cd ATC-Simulator
+```
+
+### 2. Python 가상환경 생성
+
+Python 3.12 환경을 기준으로 개발한다.
+
+```bash
+python3.12 -m venv .venv
+```
+
+가상환경을 활성화한다.
+
+**macOS / Linux**
+
+```bash
+source .venv/bin/activate
+```
+
+**Windows**
+
+```powershell
+.venv\Scripts\activate
+```
+
+### 3. 의존성 설치
+
+가상환경이 활성화된 상태에서 프로젝트에 필요한 패키지를 설치한다.
+
+```bash
+pip install -r requirements.txt
+```
+
+현재 주요 의존성은 다음과 같다.
+
+* `pygame` : ATC Simulator UI
+* `pytest` : 테스트 실행
+
+### 4. 설치 확인
+
+```bash
+python --version
+pygame
+pytest --version
+```
+
+Python 및 주요 패키지가 정상적으로 설치되었는지 확인한다.
+
+---
+
+## 시뮬레이터 실행
+
+가상환경이 활성화된 상태에서 다음 명령으로 시뮬레이터를 실행한다.
+
+```bash
+python -m ui.main
+```
+
+정상적으로 실행되면 Pygame 기반의 ATC Simulator 화면이 표시된다.
+
+### 시나리오
+
+현재 시뮬레이터에서는 다음 시나리오를 지원한다.
+
+#### Arrival Scenario
+
+단일 항공기의 도착 과정을 시뮬레이션한다.
+
+* 항공기 생성
+* 항로를 따라 이동
+* Waypoint 도착
+* 시나리오 완료 여부 확인
+
+#### Conflict Scenario
+
+두 항공기가 서로 접근하는 상황을 시뮬레이션한다.
+
+* KAL123 / AAR456 생성
+* 약 20 NM 간격에서 시작
+* 서로 반대 방향으로 비행
+* 항공기 간 수평거리가 5 NM 미만으로 감소하면 Conflict 발생
+* Conflict 발생 시 두 항공기 사이에 거리선 표시
+* 관제 명령을 통해 Heading 또는 Altitude 변경 가능
+* 분리 기준을 만족하면 Conflict 해소 및 거리선 제거
+
+### 기본 조작
+
+| 조작            | 기능                        |
+| ------------- | ------------------------- |
+| `ARRIVAL`     | Arrival Scenario 선택       |
+| `CONFLICT`    | Conflict Scenario 선택      |
+| `STEP`        | 시뮬레이션을 1 tick 진행          |
+| `RESET`       | 현재 시나리오 초기화               |
+| 항공기 클릭        | 항공기 선택 및 Command Popup 표시 |
+| Command Popup | Heading / Altitude 명령 입력  |
+| `CLOSE`       | Command Popup 닫기          |
+
+### 시뮬레이션 자동 진행
+
+시뮬레이션이 Running 상태인 경우 시간 흐름에 따라 tick이 자동으로 증가한다.
+
+하단 상태 표시를 통해 현재 상태를 확인할 수 있다.
+
+```text
+TICK: <current tick>
+STATUS: RUNNING
+```
+
+시뮬레이션이 일시 정지된 경우 `PAUSED`, 시나리오가 완료된 경우 `COMPLETED`로 표시된다.
+
+---
+
+## 테스트 실행
+
+전체 테스트를 실행하려면:
+
+```bash
+pytest
+```
+
+특정 영역의 테스트만 실행하려면:
+
+```bash
+pytest conflict/test
+```
+
+특정 테스트 파일을 실행하려면:
+
+```bash
+pytest scenario/test/test_conflict_scenario.py -v
+```
+
+모든 테스트가 정상적으로 통과하면 다음과 같이 표시된다.
+
+```text
+============================== test session starts ==============================
+...
+============================== ... passed ==============================
+```
+
+## 개발 환경
+
+* Python 3.12
+* Pygame 2.6.1
+* Pytest 9.1.1
+* macOS / Linux 개발 환경 기준
+
+---
+
 # Gameplay
 
 플레이어는 **항공교통관제사(Air Traffic Controller)** 역할을 수행한다.
