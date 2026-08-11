@@ -30,8 +30,8 @@ class AircraftFactory:
             ),
             state=AircraftState(
                 location=Location(
-                    latitude=37.0000,
-                    longitude=126.0000,
+                    latitude=37.8000,
+                    longitude=126.3945,
                     altitude=10000.0,
                 ),
                 heading=0.0,
