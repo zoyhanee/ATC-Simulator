@@ -1,0 +1,226 @@
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+
+from knowledge.location import Location
+from knowledge.waypoint import Waypoint
+from operations.data.korea_mcrc import build_airspace
+from operations.runway import SurfaceWind
+from operations.operations import CivilFlight, DelayInjection, Operations
+from operations.sortie import Sortie, SortieStatus
+from runtime.world import World
+from scenario.base_scenario import BaseScenario
+from scenario.scenario_result import ScenarioResult
+
+
+def route_waypoints(chart, route_id: str, start: str, end: str) -> list[Waypoint]:
+    """
+    Waypoints of a published ATS route between two points (either
+    direction).
+    """
+
+    route = chart.route(route_id)
+    if route is None:
+        raise ValueError(f"Unknown route {route_id}")
+    points = route.segments[0]
+    ids = [p.identifier for p in points]
+    i, j = ids.index(start), ids.index(end)
+    selected = points[i:j + 1] if i <= j else list(reversed(points[j:i + 1]))
+    return [
+        Waypoint(identifier=p.identifier, location=Location(p.latitude, p.longitude))
+        for p in selected
+    ]
+
+
+# MOAs (eAIP ENR 5.2) the WAO1 board works with in this scenario
+WAO1_MOAS = [
+    "MOA 1", "MOA 88", "MOA 80", "MOA 16", "MOA 17", "MOA 18", "MOA 19H", "MOA 2H",
+]
+
+
+@dataclass(slots=True)
+class WAOScenario(BaseScenario):
+    """
+    WAO 1 (서북부: 서산 / 수원) transit-control training scenario on
+    the published Korean airspace (eAIP MOAs, TCAs, ATS routes).
+
+    Situations exercised
+    --------------------
+    * EAGLE11 : planned MOA occupied, short delay -> hold, then enter
+    * FALCON01: planned MOA delayed > 10 min -> reassign to the
+                nearest available MOA
+    * SABER21 : nominal transit and hand-off
+    * TIGER31 : late sortie, hold for the delayed occupant
+    * Civil traffic on Y711 / Y722 / B576 / G597 crossing the
+      fighters' transit
+    * Surface wind per base -> active runway -> TCA exit hand-off
+
+    The `seed` jitters take-off times, delay amounts and winds.
+    """
+
+    position: str = "WAO1"
+    seed: int = 7
+    time_limit_s: float = 3600.0
+    # operations.live_traffic.LiveTrafficManager: real civil ADS-B
+    # traffic replaces the scripted civil flights when given.
+    live_traffic: object | None = None
+    grants_authority_on_spawn = False
+    _world_time: float = field(default=0.0, init=False)
+
+    def build_operations(self) -> Operations:
+        rng = random.Random(self.seed)
+        jitter = lambda spread: rng.uniform(-spread, spread)  # noqa: E731
+
+        airspace = build_airspace(WAO1_MOAS)
+        chart = airspace.chart
+
+        sorties = [
+            # Background occupants already working in their MOA
+            Sortie(
+                callsign="VIPER11", base_id="SEOSAN", aircraft_type="KF16",
+                formation_size=2, planned_moa="MOA 1", takeoff_time=-1800.0,
+                mission_duration_s=2700.0, initial_moa_occupant=True,
+                occupant_release_time=650.0,
+            ),
+            Sortie(
+                callsign="COBRA21", base_id="SUWON", aircraft_type="F15K",
+                formation_size=2, planned_moa="MOA 88", takeoff_time=-1800.0,
+                mission_duration_s=2700.0, initial_moa_occupant=True,
+                occupant_release_time=700.0,
+            ),
+            # WAO1 sorties
+            Sortie(
+                callsign="FALCON01", base_id="SUWON", aircraft_type="KF16",
+                formation_size=2, planned_moa="MOA 1",
+                takeoff_time=120.0 + jitter(20), mission_duration_s=2700.0,
+            ),
+            Sortie(
+                callsign="EAGLE11", base_id="SEOSAN", aircraft_type="KF16",
+                formation_size=4, planned_moa="MOA 88",
+                takeoff_time=300.0 + jitter(20), mission_duration_s=2400.0,
+            ),
+            Sortie(
+                callsign="SABER21", base_id="SEOSAN", aircraft_type="FA50",
+                formation_size=2, planned_moa="MOA 80",
+                takeoff_time=900.0 + jitter(30), mission_duration_s=2400.0,
+            ),
+            Sortie(
+                callsign="TIGER31", base_id="SUWON", aircraft_type="F15K",
+                formation_size=2, planned_moa="MOA 1",
+                takeoff_time=1900.0 + jitter(30), mission_duration_s=2400.0,
+            ),
+        ]
+
+        delays = [
+            # VIPER11 extends: MOA 1 free only at ~2400 s
+            DelayInjection(
+                report_time=300.0,
+                moa_id="MOA 1",
+                new_release_time=2400.0 + jitter(60),
+            ),
+            # COBRA21 short extension: MOA 88 free at ~850 s
+            DelayInjection(
+                report_time=600.0,
+                moa_id="MOA 88",
+                new_release_time=850.0 + jitter(30),
+            ),
+        ]
+
+        civil = [
+            CivilFlight(
+                callsign="AAR321", aircraft_type="A320", spawn_time=60.0,
+                route=route_waypoints(chart, "Y711", "MONSI", "ELPOS"),
+                origin="RKSS", destination="RKPC",
+                altitude_ft=23000.0, speed_kt=420.0,
+            ),
+            CivilFlight(
+                callsign="KAL851", aircraft_type="B77W", spawn_time=150.0,
+                route=route_waypoints(chart, "G597", "AGAVO", "GOGET"),
+                origin="ZBAA", destination="RKSI",
+                altitude_ft=31000.0, speed_kt=470.0,
+            ),
+            CivilFlight(
+                callsign="JJA1301", aircraft_type="B738", spawn_time=240.0,
+                route=route_waypoints(chart, "B576", "RINBO", "SOT"),
+                origin="RKPC", destination="RKSS",
+                altitude_ft=14000.0, speed_kt=330.0,
+            ),
+            CivilFlight(
+                callsign="CES581", aircraft_type="A320", spawn_time=900.0,
+                route=route_waypoints(chart, "Y722", "ATASO", "SOT"),
+                origin="ZSPD", destination="RKSI",
+                altitude_ft=28000.0, speed_kt=440.0,
+            ),
+        ]
+
+        if self.live_traffic is not None:
+            civil = []
+
+        winds = {
+            "SEOSAN": SurfaceWind(320.0 + jitter(20), 12.0 + jitter(4)),
+            "SUWON": SurfaceWind(330.0 + jitter(20), 10.0 + jitter(4)),
+        }
+        for base_id in airspace.bases:
+            winds.setdefault(
+                base_id, SurfaceWind(300.0 + jitter(40), 8.0 + rng.uniform(0, 10))
+            )
+
+        return Operations(
+            airspace=airspace,
+            sorties=sorties,
+            trainee_position=self.position,
+            civil_flights=civil,
+            delays=delays,
+            seed=self.seed,
+            winds=winds,
+            live_traffic=self.live_traffic,
+        )
+
+    # ------------------------------------------------------------------
+
+    def initialize(self, world: World) -> None:
+        if self.live_traffic is not None:
+            self.live_traffic.reset()
+        operations = self.build_operations()
+        world.operations = operations
+        operations.initialize(world)
+
+    def update(self, world: World, simulation_time: float) -> None:
+        self._world_time = simulation_time
+
+    def reset(self, world: World) -> None:
+        self._world_time = 0.0
+        world.operations = None
+
+    def completed(self, world: World) -> bool:
+        operations = world.operations
+        if operations is None:
+            return False
+        if self._world_time >= self.time_limit_s:
+            return True
+        return operations.all_sorties_done()
+
+    def result(self, world: World) -> ScenarioResult:
+        operations = world.operations
+        completed = self.completed(world)
+
+        if operations is None:
+            return ScenarioResult(completed=False, success=False, reason="not loaded")
+
+        mine = [
+            s for s in operations.sorties.values()
+            if not s.initial_moa_occupant
+            and operations.airspace.position_for_base(s.base_id) == self.position
+        ]
+        handed = sum(
+            1 for s in mine
+            if s.status in (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE)
+        )
+        reason = f"{handed}/{len(mine)} sorties handed to weapons control"
+
+        return ScenarioResult(
+            completed=completed,
+            success=completed and handed == len(mine),
+            reason=reason,
+        )

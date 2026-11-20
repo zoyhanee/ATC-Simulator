@@ -33,7 +33,7 @@ def test_process_heading_command() -> None:
 
     processor.process(command)
 
-    assert aircraft.state.heading == 270.0
+    assert aircraft.state.target_heading == 270.0
 
 
 def test_process_unknown_aircraft() -> None:
@@ -130,7 +130,7 @@ def test_process_altitude_command() -> None:
 
     processor.process(command)
 
-    assert aircraft.state.location.altitude == 8000.0
+    assert aircraft.state.target_altitude == 8000.0
     
 
 def test_process_speed_command() -> None:
@@ -156,7 +156,7 @@ def test_process_speed_command() -> None:
 
     processor.process(command)
 
-    assert aircraft.state.ground_speed == 250.0
+    assert aircraft.state.target_speed == 250.0
     
 
 def test_process_returns_success_result() -> None:

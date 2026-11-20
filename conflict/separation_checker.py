@@ -56,9 +56,11 @@ class SeparationChecker:
             first_rules,
             second_rules,
             relative_motion,
+            first_altitude_ft=first.location.altitude,
+            second_altitude_ft=second.location.altitude,
         )
 
-        horizontal_seperated = (
+        horizontal_separated = (
             horizontal_distance >= standard.horizontal_nm
         )
         
@@ -67,7 +69,7 @@ class SeparationChecker:
         )
         
         is_separated = (
-            horizontal_seperated
+            horizontal_separated
             or vertical_separated
         )
 

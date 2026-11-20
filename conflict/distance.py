@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import math
-
+from knowledge.geodesy import EARTH_RADIUS_NM, distance_nm
 from knowledge.location import Location
 
-
-EARTH_RADIUS_NM = 3440.065
+__all__ = ["EARTH_RADIUS_NM", "horizontal_distance_nm"]
 
 
 def horizontal_distance_nm(
@@ -13,30 +11,7 @@ def horizontal_distance_nm(
     second: Location,
 ) -> float:
     """
-    Calculate the great-circle horizontal distance
-    between two locations in nautical miles.
+    Great-circle horizontal distance in nautical miles.
     """
 
-    latitude_1 = math.radians(first.latitude)
-    latitude_2 = math.radians(second.latitude)
-
-    delta_latitude = math.radians(
-        second.latitude - first.latitude,
-    )
-    delta_longitude = math.radians(
-        second.longitude - first.longitude,
-    )
-
-    a = (
-        math.sin(delta_latitude / 2) ** 2
-        + math.cos(latitude_1)
-        * math.cos(latitude_2)
-        * math.sin(delta_longitude / 2) ** 2
-    )
-
-    c = 2.0 * math.atan2(
-        math.sqrt(a),
-        math.sqrt(1.0 - a),
-    )
-
-    return EARTH_RADIUS_NM * c
+    return distance_nm(first, second)

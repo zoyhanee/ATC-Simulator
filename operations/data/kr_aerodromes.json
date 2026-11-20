@@ -1,0 +1,617 @@
+{
+ "source": "OurAirports (public domain) https://ourairports.com/data/ - airports.csv / runways.csv, runways >= 5000 ft",
+ "aerodromes": [
+  {
+   "icao": "RKJB",
+   "name": "Muan International Airport",
+   "lat": 34.99141,
+   "lon": 126.38281,
+   "elevation_ft": 35,
+   "runways": [
+    {
+     "le": "01",
+     "he": "19",
+     "length_ft": 9186,
+     "le_lat": 34.97882,
+     "le_lon": 126.38291,
+     "he_lat": 35.00401,
+     "he_lon": 126.38271
+    }
+   ]
+  },
+  {
+   "icao": "RKJJ",
+   "name": "Gwangju Airport",
+   "lat": 35.12317,
+   "lon": 126.80544,
+   "elevation_ft": 39,
+   "runways": [
+    {
+     "le": "04L",
+     "he": "22R",
+     "length_ft": 9300,
+     "le_lat": 35.1157,
+     "le_lon": 126.8,
+     "he_lat": 35.1373,
+     "he_lon": 126.817
+    },
+    {
+     "le": "04R",
+     "he": "22L",
+     "length_ft": 9300,
+     "le_lat": 35.1148,
+     "le_lon": 126.802,
+     "he_lat": 35.1369,
+     "he_lon": 126.818
+    }
+   ]
+  },
+  {
+   "icao": "RKJK",
+   "name": "Gunsan Airport / Gunsan Air Base",
+   "lat": 35.9038,
+   "lon": 126.616,
+   "elevation_ft": 29,
+   "runways": [
+    {
+     "le": "18",
+     "he": "36",
+     "length_ft": 9000,
+     "le_lat": 35.9159,
+     "le_lon": 126.613,
+     "he_lat": 35.8916,
+     "he_lon": 126.619
+    }
+   ]
+  },
+  {
+   "icao": "RKJM",
+   "name": "Mokpo Air Base",
+   "lat": 34.75898,
+   "lon": 126.38032,
+   "elevation_ft": 23,
+   "runways": [
+    {
+     "le": "06",
+     "he": "24",
+     "length_ft": 5249,
+     "le_lat": 34.7543,
+     "le_lon": 126.373,
+     "he_lat": 34.7635,
+     "he_lon": 126.387
+    }
+   ]
+  },
+  {
+   "icao": "RKJY",
+   "name": "Yeosu Airport",
+   "lat": 34.8423,
+   "lon": 127.617,
+   "elevation_ft": 53,
+   "runways": [
+    {
+     "le": "17",
+     "he": "35",
+     "length_ft": 6890,
+     "le_lat": 34.8511,
+     "le_lon": 127.613,
+     "he_lat": 34.8336,
+     "he_lon": 127.621
+    }
+   ]
+  },
+  {
+   "icao": "RKNN",
+   "name": "Gangneung Airport (K-18)",
+   "lat": 37.7536,
+   "lon": 128.94392,
+   "elevation_ft": 35,
+   "runways": [
+    {
+     "le": "08",
+     "he": "26",
+     "length_ft": 9000,
+     "le_lat": 37.749,
+     "le_lon": 128.929,
+     "he_lat": 37.7581,
+     "he_lon": 128.95799
+    }
+   ]
+  },
+  {
+   "icao": "RKNW",
+   "name": "Wonju Airport / Hoengseong Air Base (K-38/K-46)",
+   "lat": 37.43711,
+   "lon": 127.96005,
+   "elevation_ft": 329,
+   "runways": [
+    {
+     "le": "03",
+     "he": "21",
+     "length_ft": 9000,
+     "le_lat": 37.427,
+     "le_lon": 127.954,
+     "he_lat": 37.4491,
+     "he_lon": 127.967
+    }
+   ]
+  },
+  {
+   "icao": "RKNY",
+   "name": "Yangyang International Airport",
+   "lat": 38.06048,
+   "lon": 128.66982,
+   "elevation_ft": 241,
+   "runways": [
+    {
+     "le": "15",
+     "he": "33",
+     "length_ft": 8202,
+     "le_lat": 38.0701,
+     "le_lon": 128.66,
+     "he_lat": 38.0526,
+     "he_lon": 128.67799
+    }
+   ]
+  },
+  {
+   "icao": "RKPC",
+   "name": "Jeju International Airport",
+   "lat": 33.51206,
+   "lon": 126.49255,
+   "elevation_ft": 118,
+   "runways": [
+    {
+     "le": "07",
+     "he": "25",
+     "length_ft": 10433,
+     "le_lat": 33.5004,
+     "le_lon": 126.469,
+     "he_lat": 33.5145,
+     "he_lon": 126.497
+    },
+    {
+     "le": "13",
+     "he": "31",
+     "length_ft": 6268,
+     "le_lat": 33.5155,
+     "le_lon": 126.487,
+     "he_lat": 33.5055,
+     "he_lon": 126.504
+    }
+   ]
+  },
+  {
+   "icao": "RKPD",
+   "name": "Jeongseok Airport",
+   "lat": 33.3996,
+   "lon": 126.712,
+   "elevation_ft": 1171,
+   "runways": [
+    {
+     "le": "01",
+     "he": "19",
+     "length_ft": 7589,
+     "le_lat": 33.3829,
+     "le_lon": 126.712,
+     "he_lat": 33.4037,
+     "he_lon": 126.712
+    }
+   ]
+  },
+  {
+   "icao": "RKPK",
+   "name": "Gimhae International Airport",
+   "lat": 35.1795,
+   "lon": 128.938,
+   "elevation_ft": 6,
+   "runways": [
+    {
+     "le": "18L",
+     "he": "36R",
+     "length_ft": 9007,
+     "le_lat": 35.1941,
+     "le_lon": 128.937,
+     "he_lat": 35.1695,
+     "he_lon": 128.94099
+    },
+    {
+     "le": "18R",
+     "he": "36L",
+     "length_ft": 10499,
+     "le_lat": 35.1939,
+     "le_lon": 128.935,
+     "he_lat": 35.1652,
+     "he_lon": 128.939
+    }
+   ]
+  },
+  {
+   "icao": "RKPS",
+   "name": "Sacheon Airport / Sacheon Air Base",
+   "lat": 35.08859,
+   "lon": 128.07175,
+   "elevation_ft": 25,
+   "runways": [
+    {
+     "le": "06L",
+     "he": "24R",
+     "length_ft": 9000,
+     "le_lat": 35.0822,
+     "le_lon": 128.05701,
+     "he_lat": 35.0962,
+     "he_lon": 128.082
+    },
+    {
+     "le": "06R",
+     "he": "24L",
+     "length_ft": 9000,
+     "le_lat": 35.0813,
+     "le_lon": 128.06,
+     "he_lat": 35.0952,
+     "he_lon": 128.08501
+    }
+   ]
+  },
+  {
+   "icao": "RKPU",
+   "name": "Ulsan Airport",
+   "lat": 35.5935,
+   "lon": 129.35201,
+   "elevation_ft": 45,
+   "runways": [
+    {
+     "le": "18",
+     "he": "36",
+     "length_ft": 6561,
+     "le_lat": 35.6025,
+     "le_lon": 129.351,
+     "he_lat": 35.5845,
+     "he_lon": 129.35201
+    }
+   ]
+  },
+  {
+   "icao": "RKRN",
+   "name": "Icheon (G-510) Airfield",
+   "lat": 37.20072,
+   "lon": 127.46922,
+   "elevation_ft": 255,
+   "runways": [
+    {
+     "le": "10L",
+     "he": "28R",
+     "length_ft": 5314,
+     "le_lat": 37.1974,
+     "le_lon": 127.466,
+     "he_lat": 37.1975,
+     "he_lon": 127.484
+    }
+   ]
+  },
+  {
+   "icao": "RKSG",
+   "name": "Camp Humphreys (A-511) Desiderio Army Airfield",
+   "lat": 36.96236,
+   "lon": 127.03113,
+   "elevation_ft": 51,
+   "runways": [
+    {
+     "le": "14",
+     "he": "32",
+     "length_ft": 8217,
+     "le_lat": 36.9697,
+     "le_lon": 127.021,
+     "he_lat": 36.9548,
+     "he_lon": 127.042
+    }
+   ]
+  },
+  {
+   "icao": "RKSI",
+   "name": "Incheon International Airport",
+   "lat": 37.4691,
+   "lon": 126.451,
+   "elevation_ft": 23,
+   "runways": [
+    {
+     "le": "15L",
+     "he": "33R",
+     "length_ft": 12303,
+     "le_lat": 37.4839,
+     "le_lon": 126.44,
+     "he_lat": 37.4564,
+     "he_lon": 126.465
+    },
+    {
+     "le": "15R",
+     "he": "33L",
+     "length_ft": 12303,
+     "le_lat": 37.4818,
+     "le_lon": 126.436,
+     "he_lat": 37.4542,
+     "he_lon": 126.461
+    },
+    {
+     "le": "16L",
+     "he": "34R",
+     "length_ft": 13123,
+     "le_lat": 37.47274,
+     "le_lon": 126.41563,
+     "he_lat": 37.44343,
+     "he_lon": 126.4417
+    },
+    {
+     "le": "16R",
+     "he": "34L",
+     "length_ft": 12303,
+     "le_lat": 37.46875,
+     "le_lon": 126.41345,
+     "he_lat": 37.44127,
+     "he_lon": 126.43788
+    }
+   ]
+  },
+  {
+   "icao": "RKSM",
+   "name": "Seoul Air Base (K-16)",
+   "lat": 37.44474,
+   "lon": 127.11272,
+   "elevation_ft": 92,
+   "runways": [
+    {
+     "le": "01",
+     "he": "19",
+     "length_ft": 9000,
+     "le_lat": 37.4339,
+     "le_lon": 127.116,
+     "he_lat": 37.4588,
+     "he_lon": 127.116
+    },
+    {
+     "le": "02",
+     "he": "20",
+     "length_ft": 9700,
+     "le_lat": 37.4325,
+     "le_lon": 127.111,
+     "he_lat": 37.4588,
+     "he_lon": 127.115
+    }
+   ]
+  },
+  {
+   "icao": "RKSO",
+   "name": "Osan Air Base",
+   "lat": 37.09146,
+   "lon": 127.02945,
+   "elevation_ft": 38,
+   "runways": [
+    {
+     "le": "09L",
+     "he": "27R",
+     "length_ft": 9004,
+     "le_lat": 37.09124,
+     "le_lon": 127.014,
+     "he_lat": 37.0938,
+     "he_lon": 127.04466
+    },
+    {
+     "le": "09R",
+     "he": "27L",
+     "length_ft": 9004,
+     "le_lat": 37.08933,
+     "le_lon": 127.01424,
+     "he_lat": 37.09189,
+     "he_lon": 127.04491
+    }
+   ]
+  },
+  {
+   "icao": "RKSS",
+   "name": "Seoul Gimpo International Airport",
+   "lat": 37.5583,
+   "lon": 126.791,
+   "elevation_ft": 59,
+   "runways": [
+    {
+     "le": "14L",
+     "he": "32R",
+     "length_ft": 11811,
+     "le_lat": 37.5703,
+     "le_lon": 126.778,
+     "he_lat": 37.5474,
+     "he_lon": 126.807
+    },
+    {
+     "le": "14R",
+     "he": "32L",
+     "length_ft": 10499,
+     "le_lat": 37.568,
+     "le_lon": 126.776,
+     "he_lat": 37.5476,
+     "he_lon": 126.801
+    }
+   ]
+  },
+  {
+   "icao": "RKSW",
+   "name": "Suwon Airport",
+   "lat": 37.2394,
+   "lon": 127.007,
+   "elevation_ft": 88,
+   "runways": [
+    {
+     "le": "15L",
+     "he": "33R",
+     "length_ft": 9000,
+     "le_lat": 37.2496,
+     "le_lon": 126.998,
+     "he_lat": 37.2301,
+     "he_lon": 127.017
+    },
+    {
+     "le": "15R",
+     "he": "33L",
+     "length_ft": 9000,
+     "le_lat": 37.2487,
+     "le_lon": 126.997,
+     "he_lat": 37.2292,
+     "he_lon": 127.016
+    },
+    {
+     "le": "16",
+     "he": "34",
+     "length_ft": 7535,
+     "le_lat": 37.2371,
+     "le_lon": 127.02,
+     "he_lat": 37.2179,
+     "he_lon": 127.029
+    }
+   ]
+  },
+  {
+   "icao": "RKTH",
+   "name": "Pohang Airport (G-815/K-3)",
+   "lat": 35.98795,
+   "lon": 129.42038,
+   "elevation_ft": 70,
+   "runways": [
+    {
+     "le": "10",
+     "he": "28",
+     "length_ft": 7000,
+     "le_lat": 35.9877,
+     "le_lon": 129.409,
+     "he_lat": 35.988,
+     "he_lon": 129.43201
+    }
+   ]
+  },
+  {
+   "icao": "RKTI",
+   "name": "Jungwon Air Base/Chungju Airport",
+   "lat": 37.03024,
+   "lon": 127.88635,
+   "elevation_ft": 281,
+   "runways": [
+    {
+     "le": "18L",
+     "he": "36R",
+     "length_ft": 9021,
+     "le_lat": 37.0424,
+     "le_lon": 127.885,
+     "he_lat": 37.0177,
+     "he_lon": 127.888
+    },
+    {
+     "le": "18R",
+     "he": "36L",
+     "length_ft": 9330,
+     "le_lat": 37.0427,
+     "le_lon": 127.883,
+     "he_lat": 37.0172,
+     "he_lon": 127.885
+    }
+   ]
+  },
+  {
+   "icao": "RKTN",
+   "name": "Daegu International Airport",
+   "lat": 35.89439,
+   "lon": 128.65699,
+   "elevation_ft": 116,
+   "runways": [
+    {
+     "le": "13L",
+     "he": "31R",
+     "length_ft": 9000,
+     "le_lat": 35.9016,
+     "le_lon": 128.647,
+     "he_lat": 35.8876,
+     "he_lon": 128.672
+    },
+    {
+     "le": "13R",
+     "he": "31L",
+     "length_ft": 9039,
+     "le_lat": 35.9006,
+     "le_lon": 128.646,
+     "he_lat": 35.8867,
+     "he_lon": 128.67101
+    }
+   ]
+  },
+  {
+   "icao": "RKTP",
+   "name": "Seosan Air Base",
+   "lat": 36.704,
+   "lon": 126.486,
+   "elevation_ft": 39,
+   "runways": [
+    {
+     "le": "03L",
+     "he": "21R",
+     "length_ft": 9000,
+     "le_lat": 36.694,
+     "le_lon": 126.479,
+     "he_lat": 36.7163,
+     "he_lon": 126.491
+    },
+    {
+     "le": "03R",
+     "he": "21L",
+     "length_ft": 9000,
+     "le_lat": 36.6932,
+     "le_lon": 126.481,
+     "he_lat": 36.7156,
+     "he_lon": 126.494
+    }
+   ]
+  },
+  {
+   "icao": "RKTU",
+   "name": "Cheongju International Airport",
+   "lat": 36.71556,
+   "lon": 127.50029,
+   "elevation_ft": 191,
+   "runways": [
+    {
+     "le": "06L",
+     "he": "24R",
+     "length_ft": 9000,
+     "le_lat": 36.7101,
+     "le_lon": 127.487,
+     "he_lat": 36.7253,
+     "he_lon": 127.511
+    },
+    {
+     "le": "06R",
+     "he": "24L",
+     "length_ft": 9000,
+     "le_lat": 36.7079,
+     "le_lon": 127.488,
+     "he_lat": 36.7229,
+     "he_lon": 127.511
+    }
+   ]
+  },
+  {
+   "icao": "RKTY",
+   "name": "Yecheon Airbase",
+   "lat": 36.63037,
+   "lon": 128.34971,
+   "elevation_ft": 354,
+   "runways": [
+    {
+     "le": "10",
+     "he": "28",
+     "length_ft": 9000,
+     "le_lat": 36.6317,
+     "le_lon": 128.34,
+     "he_lat": 36.6322,
+     "he_lon": 128.37
+    }
+   ]
+  }
+ ]
+}

@@ -44,6 +44,12 @@ class AltitudeController(BaseController):
             if abs(error) <= self.tolerance:
                 continue
 
+            # Already cleared to the target level: do not repeat.
+            if state.target_altitude is not None and abs(
+                state.target_altitude - self.target_altitude
+            ) <= self.tolerance:
+                continue
+
             commands.append(
                 AltitudeCommand(
                     aircraft_id=aircraft_id,

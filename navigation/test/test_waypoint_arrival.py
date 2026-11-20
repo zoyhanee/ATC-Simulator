@@ -24,10 +24,11 @@ def test_reached_waypoint() -> None:
         ),
     )
 
+    # 0.0001 deg ~ 0.008 NM
     assert WaypointArrival.reached(
         aircraft,
         waypoint,
-        tolerance=0.001,
+        tolerance=0.01,
     )
 
 

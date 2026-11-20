@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import fields, is_dataclass
+from enum import Enum
+from typing import Any, ClassVar
 from uuid import UUID
 
 from knowledge.aircraft import Aircraft
@@ -10,18 +13,44 @@ from runtime.world import World
 class BaseCommand(ABC):
     """
     Base class for all controller commands.
+
+    A command expresses controller intent. Executing a command
+    changes cleared/selected targets (or ownership); it never
+    teleports the aircraft state.
     """
 
     aircraft_id: UUID
+
+    issuer: str | None = None
+
+    # Whether the issuer must own the aircraft (control authority).
+    requires_authority: ClassVar[bool] = True
+
+    @property
+    def command_type(self) -> str:
+        return self.__class__.__name__
+
+    def parameters(self) -> dict[str, Any]:
+        """
+        Return serialisable command parameters (for logs/datasets).
+        """
+
+        if not is_dataclass(self):
+            return {}
+
+        params: dict[str, Any] = {}
+
+        for item in fields(self):
+            if item.name in ("aircraft_id", "issuer"):
+                continue
+            params[item.name] = _serialise(getattr(self, item.name))
+
+        return params
 
     def get_aircraft(
         self,
         world: World,
     ) -> Aircraft | None:
-        """
-        Return the target aircraft when it exists.
-        """
-
         entity = world.get_entity(
             self.aircraft_id,
         )
@@ -35,15 +64,6 @@ class BaseCommand(ABC):
         self,
         world: World,
     ) -> Aircraft:
-        """
-        Return the target aircraft.
-
-        Raises
-        ------
-        ValueError
-            If the target does not exist or is not an aircraft.
-        """
-
         entity = world.get_entity(
             self.aircraft_id,
         )
@@ -77,3 +97,16 @@ class BaseCommand(ABC):
         """
         Execute the command against the world.
         """
+
+
+def _serialise(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, UUID):
+        return str(value)
+    identifier = getattr(value, "identifier", None)
+    if identifier:
+        return identifier
+    return str(value)

@@ -22,7 +22,9 @@ def test_altitude_command_updates_aircraft_altitude() -> None:
     command.validate(world)
     command.execute(world)
 
-    assert aircraft.state.location.altitude == 8000.0
+    # Commands set the cleared level; dynamics fly the aircraft there.
+    assert aircraft.state.target_altitude == 8000.0
+    assert aircraft.state.location.altitude == 0.0
 
 
 def test_altitude_command_preserves_horizontal_position() -> None:
@@ -50,7 +52,7 @@ def test_altitude_command_preserves_horizontal_position() -> None:
 
     assert aircraft.state.location.latitude == 37.5
     assert aircraft.state.location.longitude == 127.0
-    assert aircraft.state.location.altitude == 8000.0
+    assert aircraft.state.target_altitude == 8000.0
 
 
 def test_altitude_command_rejects_negative_altitude() -> None:

@@ -243,7 +243,7 @@ def test_engine_processes_heading_command() -> None:
         )
     )
 
-    assert aircraft.state.heading == 270.0
+    assert aircraft.state.target_heading == 270.0
 
 
 def test_engine_creates_command_queue() -> None:
@@ -266,7 +266,9 @@ def test_engine_processes_queued_command() -> None:
 
     engine.tick()
 
-    assert aircraft.state.heading == 270.0
+    # The aircraft starts turning (left, shortest way) at its turn rate.
+    assert aircraft.state.target_heading == 270.0
+    assert aircraft.state.heading == pytest.approx(357.0)
 
 
 def test_engine_processes_multiple_commands_in_order() -> None:
@@ -297,11 +299,11 @@ def test_engine_processes_multiple_commands_in_order() -> None:
 
     engine.tick()
 
-    assert aircraft.state.heading == 270.0
+    assert aircraft.state.target_heading == 270.0
     assert engine.command_queue.empty()
 
 
-def test_engine_stops_command_processing_on_failure() -> None:
+def test_engine_continues_command_processing_after_failure() -> None:
     engine, aircraft = create_engine_with_aircraft()
 
     engine.command_queue.push(
@@ -325,11 +327,11 @@ def test_engine_stops_command_processing_on_failure() -> None:
         )
     )
 
-    with pytest.raises(ValueError):
-        engine.tick()
+    result = engine.tick()
 
-    assert aircraft.state.heading == 90.0
-    assert not engine.command_queue.empty()
+    assert aircraft.state.target_heading == 270.0
+    assert engine.command_queue.empty()
+    assert [r.success for r in result.command_results] == [True, False, True]
 
 
 def test_engine_stores_command_results() -> None:
@@ -499,50 +501,7 @@ def test_reset_clears_runtime_state() -> None:
     assert engine.scheduler.empty()
     
 
-def test_engine_discards_failed_command() -> None:
-    world = World()
-
-    aircraft = Aircraft()
-    world.add_entity(aircraft)
-
-    engine = SimulationEngine(world)
-
-    engine.command_processor.authority.grant(
-        aircraft.id,
-    )
-
-    valid = HeadingCommand(
-        aircraft_id=aircraft.id,
-        heading=90.0,
-    )
-
-    invalid = HeadingCommand(
-        aircraft_id=aircraft.id,
-        heading=360.0,
-    )
-
-    remaining = HeadingCommand(
-        aircraft_id=aircraft.id,
-        heading=270.0,
-    )
-
-    engine.command_queue.push(valid)
-    engine.command_queue.push(invalid)
-    engine.command_queue.push(remaining)
-
-    with pytest.raises(ValueError):
-        engine.tick()
-
-    assert aircraft.state.heading == 90.0
-
-    assert not engine.command_queue.empty()
-
-    queued_command = engine.command_queue.pop()
-
-    assert queued_command is remaining
-    
-
-def test_engine_processes_remaining_command_on_next_tick() -> None:
+def test_engine_records_failed_command_and_executes_remaining() -> None:
     world = World()
 
     aircraft = Aircraft()
@@ -566,17 +525,32 @@ def test_engine_processes_remaining_command_on_next_tick() -> None:
 
     engine.command_queue.push(invalid)
     engine.command_queue.push(remaining)
-
-    with pytest.raises(ValueError):
-        engine.tick()
-
-    assert aircraft.state.heading == 0.0
 
     engine.tick()
 
-    assert aircraft.state.heading == 270.0
+    assert aircraft.state.target_heading == 270.0
     assert engine.command_queue.empty()
-    
+
+
+def test_engine_rejects_command_without_authority() -> None:
+    world = World()
+
+    aircraft = Aircraft()
+    world.add_entity(aircraft)
+
+    engine = SimulationEngine(world)
+
+    command = HeadingCommand(
+        aircraft_id=aircraft.id,
+        heading=270.0,
+    )
+    engine.command_queue.push(command)
+
+    result = engine.tick()
+
+    assert result.command_results[0].success is False
+    assert aircraft.state.target_heading is None
+
 
 def test_engine_stores_failed_command_result() -> None:
     engine, aircraft = create_engine_with_aircraft()
@@ -588,8 +562,7 @@ def test_engine_stores_failed_command_result() -> None:
 
     engine.command_queue.push(command)
 
-    with pytest.raises(ValueError):
-        engine.tick()
+    engine.tick()
 
     assert len(engine.last_command_results) == 1
 
@@ -598,7 +571,7 @@ def test_engine_stores_failed_command_result() -> None:
     assert result.success is False
     assert result.command is command
     assert result.error == "Heading must be in the range [0, 360)."
-    
+
 
 def test_engine_tick_result_contains_observation() -> None:
     world = World()
@@ -643,7 +616,7 @@ def test_engine_runs_controller_and_processes_commands() -> None:
 
     result = engine.tick()
 
-    assert aircraft.state.heading == 270.0
+    assert aircraft.state.target_heading == 270.0
     assert len(result.command_results) == 1
     assert result.command_results[0].success is True
     

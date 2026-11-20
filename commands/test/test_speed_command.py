@@ -20,7 +20,7 @@ def test_speed_command_updates_ground_speed() -> None:
     command.validate(world)
     command.execute(world)
 
-    assert aircraft.state.ground_speed == 250.0
+    assert aircraft.state.target_speed == 250.0
 
 
 def test_speed_command_rejects_negative_speed() -> None:

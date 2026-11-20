@@ -8,9 +8,15 @@ from knowledge.location import Location
 @dataclass(slots=True)
 class AircraftState:
     """
-    Represents the dynamic state of an aircraft.
+    Dynamic state of an aircraft.
 
-    This object changes continuously during the simulation.
+    Actual values (location, heading, ground_speed, vertical_speed)
+    are changed only by AircraftDynamics. Commands set the target_*
+    values; the dynamics move the actual values toward the targets
+    within the aircraft performance limits.
+
+    Units: altitude ft, heading deg true, speed kt,
+    vertical speed ft/min, fuel minutes.
     """
 
     location: Location = field(default_factory=Location)
@@ -20,3 +26,16 @@ class AircraftState:
     ground_speed: float = 0.0
 
     vertical_speed: float = 0.0
+
+    # Cleared / selected targets (None = maintain current value)
+    target_heading: float | None = None
+
+    target_altitude: float | None = None
+
+    target_speed: float | None = None
+
+    # "L" / "R" forces the turn direction, None = shortest turn
+    turn_direction: str | None = None
+
+    # Remaining endurance in minutes (None = not modelled)
+    fuel_minutes: float | None = None

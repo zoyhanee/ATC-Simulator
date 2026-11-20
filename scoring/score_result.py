@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,3 +14,4 @@ class ScoreResult:
     current_score: float
     conflict_count: int
     conflict_penalty: float
+    breakdown: dict[str, float] = field(default_factory=dict)

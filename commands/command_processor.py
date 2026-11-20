@@ -49,6 +49,9 @@ class CommandProcessor:
         Verify controller authority over the target aircraft.
         """
 
+        if not getattr(command, "requires_authority", True):
+            return
+
         if self.authority.has_control(
             command.aircraft_id,
         ):

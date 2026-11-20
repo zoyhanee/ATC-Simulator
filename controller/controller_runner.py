@@ -32,4 +32,9 @@ class ControllerRunner:
             )
 
             for command in commands:
+                if getattr(command, "origin", None) is None:
+                    try:
+                        command.origin = type(controller).__name__
+                    except AttributeError:
+                        pass
                 self.command_queue.push(command)

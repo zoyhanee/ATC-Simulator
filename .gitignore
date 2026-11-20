@@ -61,3 +61,10 @@ dist/
 # =========================
 .coverage*
 coverage.xml
+# =========================
+# Session logs (training data)
+# =========================
+logs/
+
+# Raw eAIP source bundle (rebuild with tools/build_airspace_data.py)
+operations/data/source/

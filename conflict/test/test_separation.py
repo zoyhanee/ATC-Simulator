@@ -2,113 +2,83 @@ import pytest
 
 from conflict.relative_motion import RelativeMotion
 from conflict.separation import (
-    IFR_SAME_DIRECTION_SEPARATION,
+    HIGH_LEVEL_SEPARATION,
     STANDARD_SEPARATION,
+    SeparationRules,
     get_separation_standard,
 )
 from knowledge.flight_rules import FlightRules
 
 
-def test_vfr_separation_standard() -> None:
+def test_radar_standard_is_5nm_1000ft() -> None:
     standard = get_separation_standard(
-        FlightRules.VFR,
-        FlightRules.VFR,
+        FlightRules.IFR,
+        FlightRules.IFR,
         RelativeMotion.SAME_DIRECTION,
+        first_altitude_ft=31000.0,
+        second_altitude_ft=32000.0,
     )
 
     assert standard == STANDARD_SEPARATION
-    assert standard.horizontal_nm == 5.0
-    assert standard.vertical_ft == 2000.0
-
-
-def test_ifr_same_direction_separation_standard() -> None:
-    standard = get_separation_standard(
-        FlightRules.IFR,
-        FlightRules.IFR,
-        RelativeMotion.SAME_DIRECTION,
-    )
-
-    assert standard == IFR_SAME_DIRECTION_SEPARATION
     assert standard.horizontal_nm == 5.0
     assert standard.vertical_ft == 1000.0
 
 
-def test_ifr_different_direction_requires_2000_ft() -> None:
+def test_direction_does_not_change_vertical_minimum() -> None:
+    same = get_separation_standard(
+        FlightRules.IFR, FlightRules.IFR, RelativeMotion.SAME_DIRECTION,
+    )
+    different = get_separation_standard(
+        FlightRules.IFR, FlightRules.IFR, RelativeMotion.DIFFERENT_DIRECTION,
+    )
+
+    assert same == different
+    assert different.vertical_ft == 1000.0
+
+
+def test_above_fl410_requires_2000ft() -> None:
     standard = get_separation_standard(
         FlightRules.IFR,
         FlightRules.IFR,
-        RelativeMotion.DIFFERENT_DIRECTION,
+        first_altitude_ft=43000.0,
+        second_altitude_ft=41000.0,
     )
 
-    assert standard == STANDARD_SEPARATION
-    assert standard.horizontal_nm == 5.0
+    assert standard == HIGH_LEVEL_SEPARATION
     assert standard.vertical_ft == 2000.0
 
 
-def test_ifr_same_direction_requires_less_vertical_separation() -> None:
-    same_direction = get_separation_standard(
+def test_fl410_is_still_rvsm() -> None:
+    standard = get_separation_standard(
         FlightRules.IFR,
         FlightRules.IFR,
-        RelativeMotion.SAME_DIRECTION,
+        first_altitude_ft=41000.0,
+        second_altitude_ft=40000.0,
     )
 
-    different_direction = get_separation_standard(
-        FlightRules.IFR,
-        FlightRules.IFR,
-        RelativeMotion.DIFFERENT_DIRECTION,
+    assert standard.vertical_ft == 1000.0
+
+
+def test_custom_rule_set() -> None:
+    rules = SeparationRules(horizontal_nm=3.0, vertical_ft=1000.0)
+    standard = get_separation_standard(
+        FlightRules.IFR, FlightRules.VFR, rules=rules,
     )
 
-    assert same_direction.horizontal_nm == 5.0
-    assert different_direction.horizontal_nm == 5.0
-
-    assert same_direction.vertical_ft == 1000.0
-    assert different_direction.vertical_ft == 2000.0
+    assert standard.horizontal_nm == 3.0
 
 
 def test_separation_standard_is_immutable() -> None:
     standard = get_separation_standard(
-        FlightRules.IFR,
-        FlightRules.IFR,
-        RelativeMotion.SAME_DIRECTION,
+        FlightRules.IFR, FlightRules.IFR,
     )
 
-    with pytest.raises(AttributeError):
+    with pytest.raises(Exception):
         standard.vertical_ft = 2000.0
 
 
-def test_vfr_aircraft_require_2000_ft_vertical_separation() -> None:
-    standard = get_separation_standard(
-        FlightRules.VFR,
-        FlightRules.VFR,
-        RelativeMotion.SAME_DIRECTION,
-    )
-
-    assert standard.horizontal_nm == 5.0
-    assert standard.vertical_ft == 2000.0
-
-
-def test_mixed_ifr_and_vfr_requires_2000_ft_vertical_separation() -> None:
-    standard = get_separation_standard(
-        FlightRules.IFR,
-        FlightRules.VFR,
-        RelativeMotion.SAME_DIRECTION,
-    )
-
-    assert standard.horizontal_nm == 5.0
-    assert standard.vertical_ft == 2000.0
-
-
-def test_mixed_vfr_and_ifr_is_symmetric() -> None:
-    first = get_separation_standard(
-        FlightRules.IFR,
-        FlightRules.VFR,
-        RelativeMotion.SAME_DIRECTION,
-    )
-
-    second = get_separation_standard(
-        FlightRules.VFR,
-        FlightRules.IFR,
-        RelativeMotion.SAME_DIRECTION,
-    )
+def test_mixed_rules_are_symmetric() -> None:
+    first = get_separation_standard(FlightRules.IFR, FlightRules.VFR)
+    second = get_separation_standard(FlightRules.VFR, FlightRules.IFR)
 
     assert first == second

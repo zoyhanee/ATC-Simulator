@@ -1,0 +1,130 @@
+"""
+Configurable WAO training session (WAO 1 / 2 / 3 / 5 / 6).
+
+The position decides the bases, the MOA board (WAO_MOA_POOLS) and
+the area shown on the scope; the setup screen decides difficulty,
+per-base daily sorties (time-of-day profile), start time and duration
+(scenario.sortie_plan.WAOSessionConfig).
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+
+from knowledge.location import Location
+from operations.data.korea_mcrc import WAO_MOA_POOLS, build_airspace, wao_view
+from operations.operations import Operations, OperationsConfig
+from operations.runway import SurfaceWind
+from operations.sortie import SortieStatus
+from runtime.world import World
+from scenario.base_scenario import BaseScenario
+from scenario.scenario_result import ScenarioResult
+from scenario.sortie_generator import generate_schedule
+from scenario.sortie_plan import DIFFICULTIES, WAOSessionConfig
+from scenario.traffic_generator import generate_civil
+
+RESERVATION_LEAD_S = 1800.0
+
+
+@dataclass(slots=True)
+class WAOTrainingScenario(BaseScenario):
+    config: WAOSessionConfig = field(default_factory=WAOSessionConfig)
+    # operations.live_traffic.LiveTrafficManager (real civil traffic)
+    live_traffic: object | None = None
+    grants_authority_on_spawn = False
+    _world_time: float = field(default=0.0, init=False)
+
+    @property
+    def position(self) -> str:
+        return self.config.position
+
+    @property
+    def time_limit_s(self) -> float:
+        return self.config.duration_s
+
+    def build_operations(self) -> Operations:
+        cfg = self.config
+        rng = random.Random(f"{cfg.position}/{cfg.difficulty}/{cfg.seed}")
+        airspace = build_airspace(WAO_MOA_POOLS[cfg.position])
+        wao = airspace.wao_positions[cfg.position]
+        daily = cfg.resolved_daily(wao.base_ids)
+        schedule = generate_schedule(
+            airspace, cfg.position, daily, cfg.difficulty,
+            cfg.start_clock_s, cfg.duration_s, rng,
+        )
+
+        civil = []
+        if self.live_traffic is None:
+            lat, lon, _w, _h = wao_view(airspace, cfg.position)
+            civil = generate_civil(
+                airspace.chart, Location(lat, lon),
+                DIFFICULTIES[cfg.difficulty].civil_per_hour,
+                cfg.duration_s, rng,
+            )
+
+        winds = {}
+        prevailing = rng.uniform(280.0, 340.0)
+        for base_id in airspace.bases:
+            winds[base_id] = SurfaceWind(
+                (prevailing + rng.uniform(-25.0, 25.0)) % 360.0,
+                round(rng.uniform(4.0, 16.0)),
+            )
+
+        operations = Operations(
+            airspace=airspace,
+            sorties=schedule.sorties,
+            trainee_position=cfg.position,
+            civil_flights=civil,
+            seed=cfg.seed,
+            config=OperationsConfig(reservation_lead_s=RESERVATION_LEAD_S),
+            winds=winds,
+            live_traffic=self.live_traffic,
+        )
+        operations.clock_offset_s = cfg.start_clock_s
+        operations.session_config = cfg.to_record(wao.base_ids)
+        return operations
+
+    # ------------------------------------------------------------------
+
+    def initialize(self, world: World) -> None:
+        if self.live_traffic is not None:
+            self.live_traffic.reset()
+        operations = self.build_operations()
+        world.operations = operations
+        operations.initialize(world)
+
+    def update(self, world: World, simulation_time: float) -> None:
+        self._world_time = simulation_time
+
+    def reset(self, world: World) -> None:
+        self._world_time = 0.0
+        world.operations = None
+
+    def completed(self, world: World) -> bool:
+        operations = world.operations
+        if operations is None:
+            return False
+        return self._world_time >= self.config.duration_s
+
+    def result(self, world: World) -> ScenarioResult:
+        operations = world.operations
+        if operations is None:
+            return ScenarioResult(completed=False, success=False, reason="not loaded")
+        completed = self.completed(world)
+        mine = [
+            s for s in operations.sorties.values()
+            if not s.initial_moa_occupant and s.takeoff_time <= self._world_time
+        ]
+        done = (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE)
+        handed = sum(1 for s in mine if s.status in done)
+        # airborne for more than 30 min without reaching weapons control
+        overdue = sum(
+            1 for s in mine
+            if s.status not in done and self._world_time - s.takeoff_time > 1800.0
+        )
+        return ScenarioResult(
+            completed=completed,
+            success=completed and overdue == 0,
+            reason=f"{handed}/{len(mine)} airborne sorties handed to weapons control, {overdue} overdue",
+        )

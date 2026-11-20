@@ -49,6 +49,12 @@ class HeadingController(BaseController):
             if abs(error) <= self.tolerance:
                 continue
 
+            # Already cleared to the target heading: do not repeat.
+            if state.target_heading is not None and abs(
+                heading_error(state.target_heading, self.target_heading)
+            ) <= self.tolerance:
+                continue
+
             commands.append(
                 HeadingCommand(
                     aircraft_id=aircraft_id,

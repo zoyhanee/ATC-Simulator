@@ -26,6 +26,30 @@ class World:
 
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    # Operational context (operations.operations.Operations) used by
+    # mission scenarios: airspace, sorties, MOA board, handoffs.
+    operations: Any | None = None
+
+    # Domain events emitted during the current tick. Drained by the
+    # SimulationEngine into the SimulationStepResult.
+    pending_events: list[Any] = field(default_factory=list)
+
+    def emit(self, event: Any) -> None:
+        """
+        Emit a domain event for the current tick.
+        """
+
+        self.pending_events.append(event)
+
+    def drain_events(self) -> list[Any]:
+        """
+        Return and clear the events emitted during this tick.
+        """
+
+        events = list(self.pending_events)
+        self.pending_events.clear()
+        return events
+
     def add_entity(
         self,
         entity: BaseEntity,
@@ -81,6 +105,7 @@ class World:
         """
 
         self.entities.clear()
+        self.pending_events.clear()
 
     def __contains__(
         self,

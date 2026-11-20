@@ -20,7 +20,7 @@ def test_heading_command_updates_aircraft_heading() -> None:
 
     command.execute(world)
 
-    assert aircraft.state.heading == 270.0
+    assert aircraft.state.target_heading == 270.0
     
     
 def test_heading_command_ignores_unknown_aircraft() -> None:

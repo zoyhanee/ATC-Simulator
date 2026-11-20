@@ -1,41 +1,32 @@
-import math
+from __future__ import annotations
+
+from knowledge.geodesy import distance_nm, initial_bearing_deg
 from knowledge.location import Location
 
 
 class NavigationMath:
+    """
+    Navigation helpers (great-circle, nautical miles).
+    """
 
     @staticmethod
     def bearing(
-        origin,
-        destination,
+        origin: Location,
+        destination: Location,
     ) -> float:
+        """
+        Initial great-circle bearing in degrees true.
+        """
 
-        delta_lat = (
-            destination.latitude
-            - origin.latitude
-        )
+        return initial_bearing_deg(origin, destination)
 
-        delta_lon = (
-            destination.longitude
-            - origin.longitude
-        )
-
-        angle = math.degrees(
-            math.atan2(
-                delta_lon,
-                delta_lat,
-            )
-        )
-
-        return (angle + 360) % 360
-    
-    
+    @staticmethod
     def distance(
         origin: Location,
         destination: Location,
     ) -> float:
+        """
+        Great-circle distance in nautical miles.
+        """
 
-        return math.hypot(
-            destination.latitude - origin.latitude,
-            destination.longitude - origin.longitude,
-        )
+        return distance_nm(origin, destination)

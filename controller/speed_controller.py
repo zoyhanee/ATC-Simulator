@@ -44,6 +44,12 @@ class SpeedController(BaseController):
             if abs(error) <= self.tolerance:
                 continue
 
+            # Already assigned the target speed: do not repeat.
+            if state.target_speed is not None and abs(
+                state.target_speed - self.target_speed
+            ) <= self.tolerance:
+                continue
+
             commands.append(
                 SpeedCommand(
                     aircraft_id=aircraft_id,

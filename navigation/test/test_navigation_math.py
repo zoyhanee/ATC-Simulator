@@ -1,3 +1,5 @@
+import pytest
+
 from knowledge.location import Location
 from navigation.navigation_math import NavigationMath
 
@@ -23,7 +25,9 @@ def test_bearing_east() -> None:
         destination,
     )
 
-    assert bearing == 90.0
+    # Great-circle initial bearing along a parallel is slightly
+    # less than 090 in the northern hemisphere.
+    assert bearing == pytest.approx(89.70, abs=0.01)
     
 
 def test_distance_same_point() -> None:

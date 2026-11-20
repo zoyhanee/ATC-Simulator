@@ -4,53 +4,44 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from commands.base_command import BaseCommand
-from knowledge.aircraft import Aircraft
-from knowledge.location import Location
 from runtime.world import World
 
 
 @dataclass(slots=True)
 class AltitudeCommand(BaseCommand):
     """
-    Command that assigns a new altitude to an aircraft.
+    Climb / descend and maintain an altitude (cleared level, ft).
     """
 
     aircraft_id: UUID
     altitude: float
+    issuer: str | None = None
 
     def validate(
         self,
         world: World,
     ) -> None:
-        """
-        Validate the altitude command.
-        """
-
         if self.altitude < 0.0:
             raise ValueError(
                 "Altitude must be non-negative."
             )
 
-        self.require_aircraft(world)
+        aircraft = self.require_aircraft(world)
 
+        ceiling = aircraft.performance.service_ceiling_ft
+
+        if self.altitude > ceiling:
+            raise ValueError(
+                f"Altitude exceeds service ceiling ({ceiling:.0f} ft)."
+            )
 
     def execute(
         self,
         world: World,
     ) -> None:
-        """
-        Apply the altitude command to the aircraft.
-        """
-
         aircraft = self.get_aircraft(world)
 
         if aircraft is None:
-            return 
-        
-        location = aircraft.state.location
+            return
 
-        aircraft.state.location = Location(
-            latitude=location.latitude,
-            longitude=location.longitude,
-            altitude=self.altitude,
-        )
+        aircraft.state.target_altitude = self.altitude
