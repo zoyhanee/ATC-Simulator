@@ -7,6 +7,12 @@ Derived from the operational state only (no hidden information): the
 schedule, the MOA board, the hand-off state and the aircraft
 positions. Usable by the console, by agents and for datasets.
 
+ETAs of airborne sorties use the observed track (`observed`: the
+observation's aircraft states - radar position / ground speed) when
+given, as the console and the agents do; an airborne sortie without a
+radar track has no ETA. Without `observed` the true state is used
+(offline analysis).
+
 Times are simulation seconds.
 """
 
@@ -119,10 +125,16 @@ def _phase(operations, sortie: Sortie, aircraft: Aircraft | None) -> str:
     return "WAO"
 
 
-def estimate_eta(operations, sortie: Sortie, aircraft: Aircraft | None, now: float) -> float | None:
+def estimate_eta(operations, sortie: Sortie, aircraft: Aircraft | None, now: float,
+                 state=None) -> float | None:
     """
     MOA / area entry, or (transit) arrival at the destination base.
+    `state`: the aircraft state to use (observed track); default the
+    aircraft's true state.
     """
+
+    if aircraft is not None and state is None:
+        state = aircraft.state
 
     if sortie.kind == "TRANSIT":
         destination = operations.airspace.bases.get(sortie.destination_base or "")
@@ -131,8 +143,8 @@ def estimate_eta(operations, sortie: Sortie, aircraft: Aircraft | None, now: flo
         if aircraft is None:
             start = operations.airspace.bases[sortie.base_id].location
             return max(now, sortie.takeoff_time) + distance_nm(start, destination.location) / 200.0 * 3600.0
-        speed = max(aircraft.state.ground_speed, 90.0)
-        return now + distance_nm(aircraft.state.location, destination.location) / speed * 3600.0
+        speed = max(state.ground_speed, 90.0)
+        return now + distance_nm(state.location, destination.location) / speed * 3600.0
     moa = operations.airspace.moas.get(sortie.assigned_moa)
     if moa is None:
         return None
@@ -142,8 +154,8 @@ def estimate_eta(operations, sortie: Sortie, aircraft: Aircraft | None, now: flo
             return None
         distance = distance_nm(base.location, moa.entry.location)
         return max(now, sortie.takeoff_time) + DEPARTURE_ALLOWANCE_S + distance / PLANNING_SPEED_KT * 3600.0
-    distance = distance_nm(aircraft.state.location, moa.entry.location)
-    speed = max(aircraft.state.ground_speed, 150.0)
+    distance = distance_nm(state.location, moa.entry.location)
+    speed = max(state.ground_speed, 150.0)
     return now + distance / speed * 3600.0
 
 
@@ -152,7 +164,8 @@ def _occupant_end(operations, moa_id: str) -> tuple[str | None, float | None]:
     return status.occupant, status.expected_release_time
 
 
-def build_flight_plan(operations, world, now: float, include_done: bool = False) -> FlightPlanView:
+def build_flight_plan(operations, world, now: float, include_done: bool = False,
+                      observed: dict | None = None) -> FlightPlanView:
     view = FlightPlanView(now=now)
     position = operations.trainee_position
     airspace = operations.airspace
@@ -170,7 +183,11 @@ def build_flight_plan(operations, world, now: float, include_done: bool = False)
             continue
         eta = None
         if phase not in ("WC", "DONE", "HO"):
-            eta = estimate_eta(operations, sortie, aircraft, now)
+            if aircraft is not None and observed is not None:
+                state = observed.get(aircraft.id)
+                eta = None if state is None else estimate_eta(operations, sortie, aircraft, now, state)
+            else:
+                eta = estimate_eta(operations, sortie, aircraft, now)
         entries.append((eta if eta is not None else float("inf"), sortie, aircraft, phase))
     entries.sort(key=lambda e: e[0])
 

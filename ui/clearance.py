@@ -55,6 +55,16 @@ class ClearanceComposer:
     # objective of the clearance for the decision record (None: inferred)
     intent: str | None = None
     rects: dict = field(default_factory=dict)
+    # what the controller sees of an aircraft (console: App.seen - the
+    # observed track with the flight data); None: the aircraft's state
+    observe: object | None = field(default=None, repr=False)
+
+    def _state(self, aircraft):
+        if self.observe is not None:
+            state = self.observe(aircraft)
+            if state is not None:
+                return state
+        return aircraft.state
 
     # -- binding --------------------------------------------------------
 
@@ -78,20 +88,20 @@ class ClearanceComposer:
 
     # -- current values -------------------------------------------------
 
-    @staticmethod
-    def current_heading(aircraft) -> float:
-        state = aircraft.state
-        return state.target_heading if state.target_heading is not None else state.heading
+    # cleared values (target_*) are flight data the system holds as soon
+    # as they are issued; heading / altitude / speed are the radar track
 
-    @staticmethod
-    def current_altitude(aircraft) -> float:
-        state = aircraft.state
-        return state.target_altitude if state.target_altitude is not None else state.location.altitude
+    def current_heading(self, aircraft) -> float:
+        target = aircraft.state.target_heading
+        return target if target is not None else self._state(aircraft).heading
 
-    @staticmethod
-    def current_speed_kt(aircraft) -> float:
-        state = aircraft.state
-        return state.target_speed if state.target_speed is not None else state.ground_speed
+    def current_altitude(self, aircraft) -> float:
+        target = aircraft.state.target_altitude
+        return target if target is not None else self._state(aircraft).location.altitude
+
+    def current_speed_kt(self, aircraft) -> float:
+        target = aircraft.state.target_speed
+        return target if target is not None else self._state(aircraft).ground_speed
 
     def shown_heading(self, aircraft) -> float:
         return self.heading if self.heading is not None else self.current_heading(aircraft)
@@ -101,7 +111,7 @@ class ClearanceComposer:
 
     def shown_speed(self, aircraft) -> tuple[float, float]:
         """(knots, Mach) of the pending or current speed."""
-        altitude = aircraft.state.location.altitude
+        altitude = self._state(aircraft).location.altitude
         if self.mach is not None:
             return mach_to_kt(self.mach, altitude), self.mach
         if self.speed_kt is not None:
@@ -109,9 +119,9 @@ class ClearanceComposer:
         if self.cruise:
             kt = aircraft.performance.cruise_speed_at(altitude)
             return kt, kt_to_mach(kt, altitude)
-        state = aircraft.state
-        if state.target_mach is not None:
-            return mach_to_kt(state.target_mach, altitude), state.target_mach
+        target_mach = aircraft.state.target_mach
+        if target_mach is not None:
+            return mach_to_kt(target_mach, altitude), target_mach
         kt = self.current_speed_kt(aircraft)
         return kt, kt_to_mach(kt, altitude)
 
@@ -135,7 +145,7 @@ class ClearanceComposer:
     def nudge_speed(self, aircraft, steps: int) -> None:
         kt, mach = self.shown_speed(aircraft)
         perf = aircraft.performance
-        altitude = aircraft.state.location.altitude
+        altitude = self._state(aircraft).location.altitude
         self.cruise = False
         if self.unit == "M":
             value = round(mach * 100.0 + steps) / 100.0
@@ -162,7 +172,7 @@ class ClearanceComposer:
         """Heading from the aircraft (its observed position) to a point."""
         from knowledge.location import Location
 
-        start = origin if origin is not None else aircraft.state.location
+        start = origin if origin is not None else self._state(aircraft).location
         bearing = initial_bearing_deg(start, Location(latitude, longitude))
         self.heading = (round(bearing / 5.0) * 5.0) % 360.0 or 360.0
         self.picking = False
@@ -222,7 +232,7 @@ class ClearanceComposer:
     def phraseology(self, aircraft) -> str:
         """R/T text of the pending clearance (English, ICAO style)."""
         parts = []
-        state = aircraft.state
+        state = self._state(aircraft)
         if self.heading is not None:
             target = self.heading % 360.0
             direction = self.turn

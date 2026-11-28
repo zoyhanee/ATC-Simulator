@@ -4,6 +4,11 @@ Short-term conflict prediction (STCA-like).
 Linear extrapolation of both tracks over a look-ahead window. The
 vertical profile respects the cleared level (aircraft stop climbing
 or descending at their target altitude).
+
+The engine runs it on the system tracks (the observation: radar
+plots dead-reckoned to the current time, see `system_tracks`), like a
+real STCA - not on the ground truth. Loss of separation (the safety
+outcome) is still measured on the truth.
 """
 
 from __future__ import annotations
@@ -14,7 +19,8 @@ from uuid import UUID
 
 from conflict.separation import get_separation_standard
 from knowledge.aircraft import Aircraft
-from knowledge.geodesy import AzimuthalEquidistantProjection
+from knowledge.flight_rules import FlightRules
+from knowledge.geodesy import AzimuthalEquidistantProjection, destination
 from knowledge.location import Location
 
 
@@ -26,6 +32,48 @@ class PredictedConflict:
     cpa_distance_nm: float
     vertical_at_cpa_ft: float
     current_distance_nm: float
+
+
+@dataclass(frozen=True, slots=True)
+class SystemTrack:
+    """A track as the STCA sees it (duck-types Aircraft for prediction)."""
+
+    id: UUID
+    state: object
+    flight_rules: FlightRules = FlightRules.IFR
+
+
+def system_tracks(observation, aircraft: list[Aircraft], now: float) -> list[SystemTrack]:
+    """
+    System tracks from an observation: each perceived aircraft's last
+    radar plot extrapolated over its age (heading / ground speed /
+    vertical rate, stopping at the cleared level). Aircraft without a
+    radar track are not seen by the STCA.
+    """
+
+    tracks = []
+    states = observation.aircraft_states
+    quality = observation.quality or {}
+    for a in aircraft:
+        state = states.get(a.id)
+        if state is None:
+            continue
+        age = getattr(quality.get(a.id), "age_s", 0.0) + max(0.0, now - observation.time)
+        if age > 0.0:
+            loc = state.location
+            moved = destination(Location(loc.latitude, loc.longitude), state.heading,
+                                state.ground_speed * age / 3600.0)
+            altitude = loc.altitude + state.vertical_speed * age / 60.0
+            target = state.target_altitude
+            if target is not None and state.vertical_speed > 0:
+                altitude = min(altitude, max(target, loc.altitude))
+            elif target is not None and state.vertical_speed < 0:
+                altitude = max(altitude, min(target, loc.altitude))
+            from dataclasses import replace
+
+            state = replace(state, location=Location(moved.latitude, moved.longitude, altitude))
+        tracks.append(SystemTrack(a.id, state, a.flight_rules))
+    return tracks
 
 
 def _altitude_at(aircraft: Aircraft, t: float) -> float:

@@ -246,6 +246,11 @@ Flight follows Route
 - STCA
 - Terrain Warning
 
+시스템 경고는 GroundTruth가 아니라 시스템이 가진 Observation(시스템 항적)으로 계산된다.
+구현: STCA는 마지막 레이더 플롯을 플롯 경과 시간만큼 외삽한 시스템 항적으로 예측하고,
+레이더 항적이 없는 항공기는 경고 대상이 아니다.
+반면 Loss of Separation 같은 안전 결과(평가 기준)는 GroundTruth로 판정한다.
+
 ---
 
 ## 7. Observation Sources

@@ -67,7 +67,11 @@ class StripBay:
         app = self.app
         now = app.engine.time
         if self._view is None or self._view_time != now:
-            self._view = build_flight_plan(app.operations, app.engine.world, now)
+            observation = app.engine.last_observation
+            self._view = build_flight_plan(
+                app.operations, app.engine.world, now,
+                observed=observation.aircraft_states if observation is not None else None,
+            )
             self._view_time = now
         return self._view
 

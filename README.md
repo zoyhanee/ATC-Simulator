@@ -585,7 +585,11 @@ AI와 견습생의 모든 명령은 **의사결정(Decision)**에서 나오고, 
 * Observation에는 `observer`(포지션), `observation_id`, 항적별 품질(`quality`: 출처, 플롯 경과 시간, 정확도, 신뢰도), 모델명이 들어간다. 선택 항적 패널에 `RADAR plot 2s ago ±0.08NM` 표시
 * 콘솔의 항적 심볼·데이터블록·트레일·선택 패널·팝업·PICK·재배정 ETA는 모두 관측값으로 그린다. 레이더에 없는 항적은 `NO RADAR CONTACT`
 * 세션 로그의 `radar` 항적에는 실제값과 함께 `seen`(견습생이 본 값·플롯 경과 시간)이 기록되어, 학습 데이터에서 "본 것"과 "실제"를 모두 쓸 수 있다
-* 아직 실제값 기준: STCA(충돌 예측)와 스트립 ETA
+* **STCA(충돌 예측)도 관측 기준**: 실제 STCA처럼 시스템 항적(마지막 레이더 플롯을 플롯 경과 시간만큼 heading·대지속도·수직속도로 외삽, 허가 고도에서 정지)으로 예측한다. 레이더 항적이 없는 항공기는 경보 대상이 아니다. 레이더 잡음으로 경보가 깜빡이지 않게 마지막 예측 후 8초간 경보 유지(`engine.stca_hold_s`). `CONFLICT_PREDICTED`에 `source: OBSERVED` 기록 (`engine.stca_source = "TRUTH"`로 실제값 기준 비교 가능)
+* **분리 상실(LOSS_OF_SEPARATION)은 실제값 기준**: 안전 결과(평가·점수)이므로 GroundTruth로 판정한다
+* **스트립 ETA**: 비행 중인 쏘티의 MOA 진입·도착 ETA는 관측 항적의 위치·대지속도로 계산(레이더 항적이 없으면 `-`). 이륙 전 쏘티는 계획값
+* **관제 지시 패널**: 현재 heading·고도·속도는 관측 항적, 허가값(지정 heading·허가 고도·속도 지시)은 비행자료
+* 비교 (SURGE 90분, AI WAO, RADAR): 실제값 STCA 대비 경보 수 ±1, 분리 상실 전 경보 선행 시간 약 4초 짧음(레이더 지연)
 
 ### World / WorldState (온톨로지 03)
 
@@ -1082,7 +1086,7 @@ Pygame Rendering
 # Current Test Status
 
 ```text
-445 passed
+451 passed
 ```
 
 ---

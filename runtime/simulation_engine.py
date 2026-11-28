@@ -12,7 +12,7 @@ from commands.command_queue import CommandQueue
 from commands.command_result import CommandResult
 from conflict.conflict_detector import ConflictDetector
 from conflict.conflict_result import ConflictResult
-from conflict.prediction import ConflictPredictor, PredictedConflict
+from conflict.prediction import ConflictPredictor, PredictedConflict, system_tracks
 from controller.base_controller import BaseController
 from controller.controller_runner import ControllerRunner
 from knowledge.aircraft_state import AircraftState
@@ -126,6 +126,13 @@ class SimulationEngine:
         default_factory=set,
         init=False,
     )
+
+    # STCA input: "OBSERVED" (system tracks from the observation, like a
+    # real STCA) or "TRUTH"; an alert is held for stca_hold_s after the
+    # last prediction (hysteresis against radar noise)
+    stca_source: str = "OBSERVED"
+    stca_hold_s: float = 8.0
+    _alerts: dict = field(default_factory=dict, init=False)
 
     # what the agents perceive (runtime.observation_model); a scenario
     # may provide its own (`observation_model` attribute)
@@ -709,22 +716,36 @@ class SimulationEngine:
         return sorted(names)
 
     def _predict_conflicts(self) -> None:
+        """
+        STCA on the system tracks (ontology 05): the observation made at
+        the start of the tick holds the radar plots and the state before
+        this tick's motion, so the tracks are dead-reckoned over their
+        age plus the tick. Aircraft without a radar track get no alert.
+        """
+
         aircraft = list(self.world.aircraft())
+        present = {a.id for a in aircraft}
         excluded = self._excluded_pairs() | {
             frozenset((c.first_aircraft_id, c.second_aircraft_id))
             for c in self.last_conflicts
         }
-        predictions = self.conflict_predictor.predict(
-            aircraft,
-            exclude=excluded,
-        )
-        self.last_predictions = predictions
-
-        pairs = {
-            frozenset((p.first_aircraft_id, p.second_aircraft_id)): p
-            for p in predictions
+        tracks = aircraft
+        if self.stca_source == "OBSERVED" and self.last_observation is not None:
+            tracks = system_tracks(
+                self.last_observation, aircraft, self.clock.time + self.clock.delta_time,
+            )
+        now = self.clock.time
+        for prediction in self.conflict_predictor.predict(tracks, exclude=excluded):
+            pair = frozenset((prediction.first_aircraft_id, prediction.second_aircraft_id))
+            self._alerts[pair] = (now, prediction)
+        self._alerts = {
+            pair: (seen, prediction)
+            for pair, (seen, prediction) in self._alerts.items()
+            if now - seen <= self.stca_hold_s + 1e-9 and pair not in excluded and pair <= present
         }
-        for pair, prediction in pairs.items():
+        self.last_predictions = [prediction for _seen, prediction in self._alerts.values()]
+
+        for pair, (_seen, prediction) in self._alerts.items():
             if pair in self._predicted_pairs:
                 continue
             self.world.emit(
@@ -736,10 +757,11 @@ class SimulationEngine:
                         "callsigns": self._pair_callsigns(pair),
                         "time_to_los_s": round(prediction.time_to_los_s, 0),
                         "cpa_nm": round(prediction.cpa_distance_nm, 2),
+                        "source": self.stca_source,
                     },
                 )
             )
-        self._predicted_pairs = set(pairs)
+        self._predicted_pairs = set(self._alerts)
 
     def _update_score(
         self,
@@ -837,6 +859,7 @@ class SimulationEngine:
         self.last_conflicts = []
         self.last_predictions = []
         self._predicted_pairs = set()
+        self._alerts = {}
         self.state_events.reset()
         self.history.clear()
         self.observation_model.reset()

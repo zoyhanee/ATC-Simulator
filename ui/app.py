@@ -198,7 +198,7 @@ class ConsoleApp:
 
         self.selected_id = None
         self.input_mode: str | None = None
-        self.clearance = ClearanceComposer()
+        self.clearance = ClearanceComposer(observe=self.seen)
         self.input_buffer = ""
         self.show_reassign = False
         self.message = ""
