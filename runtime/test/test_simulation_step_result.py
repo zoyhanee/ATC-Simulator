@@ -187,7 +187,7 @@ def test_step_result_aircraft_location_is_snapshot() -> None:
     snapshot = result.aircraft_states[aircraft.id]
 
     assert snapshot.location == aircraft.state.location
-    assert snapshot.location is not aircraft.state.location
+    assert snapshot is not aircraft.state   # Location is immutable and may be shared
     
 
 def test_step_result_preserves_previous_location_after_aircraft_moves() -> None:

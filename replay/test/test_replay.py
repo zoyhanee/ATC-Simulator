@@ -1,0 +1,154 @@
+"""
+Event-driven session log: ids / causes, state-change and command
+lifecycle events, checkpoints, deterministic replay.
+"""
+
+import json
+
+from commands.altitude_command import AltitudeCommand
+from commands.heading_command import HeadingCommand
+from commands.identity_command import SetIdentityCommand
+from commands.mcrc_commands import AcceptHandoffCommand
+from commands.navigation_commands import DirectToCommand
+from commands.speed_command import SpeedCommand
+from controller.rule_based_wao import RuleBasedWAO
+from operations.runway import SurfaceWind
+from recording.session_recorder import SessionRecorder
+from replay.replay_session import ReplaySession
+from runtime.simulation_engine import SimulationEngine
+from runtime.world import World
+from scenario.sortie_plan import WAOSessionConfig
+from scenario.wao_scenario import WAOScenario
+from scenario.wao_training_scenario import WAOTrainingScenario
+
+H = 3600.0
+
+
+def record(path, scenario, *, ai=True, until=None, name="WAO1", script=None):
+    engine = SimulationEngine(world=World(), scenario=scenario)
+    ops = engine.world.operations
+    if ai:
+        engine.set_controllers([RuleBasedWAO(ops.airspace, ops.trainee_position)])
+    engine.recorder = SessionRecorder(
+        str(path), scenario=name, seed=getattr(scenario, "seed", None) or getattr(getattr(scenario, "config", None), "seed", None),
+        position=ops.trainee_position, controller="TEST", metadata={"session": ops.session_config},
+        checkpoint_interval_s=120.0,
+    )
+    end = until if until is not None else float("inf")
+    while not engine.is_finished() and engine.time < end:
+        if script is not None:
+            script(engine)
+        engine.tick()
+    engine.recorder.close(engine.result())
+    return engine
+
+
+def events(path):
+    return [json.loads(line) for line in open(path) if '"type": "event"' in line]
+
+
+def test_ai_session_replays_exactly(tmp_path) -> None:
+    path = tmp_path / "ai.jsonl"
+    cfg = WAOSessionConfig(position="WAO6", difficulty="HARD", start_clock_s=13 * H, duration_s=2400, seed=3)
+    record(path, WAOTrainingScenario(config=cfg), name="WAO6")
+    report = ReplaySession(str(path)).verify()
+    assert report.ok, report
+    assert report.radar_sweeps > 500 and report.checkpoints >= 15
+    assert report.events_replayed == report.events_recorded
+    ids = [e["id"] for e in events(path)]
+    assert len(ids) == len(set(ids)) and all("." in i for i in ids)
+
+
+def test_human_commands_and_instructor_inputs_replay(tmp_path) -> None:
+    path = tmp_path / "human.jsonl"
+    cfg = WAOSessionConfig(position="WAO1", start_clock_s=10 * H, duration_s=1500, seed=3)
+    state = {"done": set()}
+
+    def script(engine):
+        ops = engine.world.operations
+        t = engine.time
+        if t == 200 and "wind" not in state["done"]:
+            state["done"].add("wind")
+            ops.set_wind(engine.world, "SEOSAN", SurfaceWind(200.0, 15.0))
+            ops.set_active_runway(engine.world, "SUWON", "33L", source="INSTRUCTOR")
+        for aircraft in list(engine.world.aircraft()):
+            cs = aircraft.callsign
+            if ops.handoff.offered_to(aircraft.id) == "WAO1" and ("acc", cs) not in state["done"]:
+                state["done"].add(("acc", cs))
+                engine.submit_command(AcceptHandoffCommand(aircraft_id=aircraft.id, issuer="WAO1"))
+            elif ops.handoff.owner(aircraft.id) == "WAO1" and ("clr", cs) not in state["done"]:
+                state["done"].add(("clr", cs))
+                for command in (
+                    HeadingCommand(aircraft_id=aircraft.id, heading=(aircraft.state.heading + 60) % 360, turn_direction="L", issuer="WAO1"),
+                    AltitudeCommand(aircraft_id=aircraft.id, altitude=22000.0, issuer="WAO1"),
+                    SpeedCommand(aircraft_id=aircraft.id, mach=0.8, issuer="WAO1"),
+                    SetIdentityCommand(aircraft_id=aircraft.id, code="I", issuer="WAO1"),
+                ):
+                    command.origin = "HUMAN"
+                    engine.submit_command(command)
+            elif ("dct", cs) not in state["done"] and ("clr", cs) in state["done"] and t % 300 == 0:
+                state["done"].add(("dct", cs))
+                moa = ops.airspace.moas[ops.sortie_for(aircraft.id).assigned_moa]
+                engine.submit_command(DirectToCommand(aircraft_id=aircraft.id, fix=moa.entry, issuer="WAO1"))
+
+    record(path, WAOTrainingScenario(config=cfg), ai=False, script=script)
+    log = events(path)
+    assert any(e["kind"] == "WIND_CHANGED" and e["source"] == "INSTRUCTOR" for e in log)
+    report = ReplaySession(str(path)).verify()
+    assert report.ok, report
+    assert report.commands_replayed == sum(1 for e in log if e["kind"].startswith("COMMAND_") and e["kind"] in ("COMMAND_EXECUTED", "COMMAND_REJECTED"))
+
+
+def test_scripted_scenario_replays(tmp_path) -> None:
+    path = tmp_path / "script.jsonl"
+    record(path, WAOScenario(seed=7), name="WAO1-SCRIPT")
+    assert ReplaySession(str(path)).verify().ok
+
+
+def test_command_causes_turn_and_completion(tmp_path) -> None:
+    path = tmp_path / "cause.jsonl"
+    cfg = WAOSessionConfig(position="WAO1", start_clock_s=10 * H, duration_s=900, seed=3)
+    done = set()
+
+    def script(engine):
+        ops = engine.world.operations
+        for aircraft in list(engine.world.aircraft()):
+            if ops.handoff.offered_to(aircraft.id) == "WAO1" and aircraft.id not in done:
+                done.add(aircraft.id)
+                engine.submit_command(AcceptHandoffCommand(aircraft_id=aircraft.id, issuer="WAO1"))
+                heading = (aircraft.state.heading + 90) % 360
+                engine.submit_command(HeadingCommand(aircraft_id=aircraft.id, heading=heading, issuer="WAO1"))
+
+    record(path, WAOTrainingScenario(config=cfg), ai=False, script=script)
+    log = events(path)
+    heading_cmd = next(e for e in log if e["kind"] == "COMMAND_EXECUTED" and e["data"]["command"] == "HeadingCommand")
+    chain = [e["kind"] for e in log if e.get("cause") == heading_cmd["id"]]
+    assert chain[:3] == ["TURN_STARTED", "HEADING_CHANGED", "COMMAND_COMPLETED"]
+    turn = next(e for e in log if e.get("cause") == heading_cmd["id"] and e["kind"] == "TURN_STARTED")
+    assert turn["target"] == heading_cmd["target"]
+    kinds = {e["kind"] for e in log}
+    assert {"CLIMB_STARTED", "ALTITUDE_CHANGED", "SPEED_CHANGED"} <= kinds
+    checkpoints = [json.loads(line) for line in open(path) if '"type": "checkpoint"' in line]
+    assert checkpoints and checkpoints[0]["operations"]["trainee_position"] == "WAO1"
+    assert {"lat", "target_hdg", "nav_mode", "cruise_speed"} <= set(checkpoints[-1]["aircraft"][0])
+
+
+def test_superseded_command(tmp_path) -> None:
+    path = tmp_path / "sup.jsonl"
+    cfg = WAOSessionConfig(position="WAO1", start_clock_s=10 * H, duration_s=900, seed=3)
+    done = set()
+
+    def script(engine):
+        ops = engine.world.operations
+        for aircraft in list(engine.world.aircraft()):
+            if ops.handoff.offered_to(aircraft.id) == "WAO1" and aircraft.id not in done:
+                done.add(aircraft.id)
+                engine.submit_command(AcceptHandoffCommand(aircraft_id=aircraft.id, issuer="WAO1"))
+                engine.submit_command(AltitudeCommand(aircraft_id=aircraft.id, altitude=30000.0, issuer="WAO1"))
+                engine.submit_command(AltitudeCommand(aircraft_id=aircraft.id, altitude=20000.0, issuer="WAO1"))
+
+    record(path, WAOTrainingScenario(config=cfg), ai=False, script=script)
+    log = events(path)
+    first, second = [e for e in log if e["kind"] == "COMMAND_EXECUTED" and e["data"]["command"] == "AltitudeCommand"][:2]
+    superseded = next(e for e in log if e["kind"] == "COMMAND_SUPERSEDED")
+    assert superseded["cause"] == first["id"] and superseded["data"]["superseded_by"] == second["id"]

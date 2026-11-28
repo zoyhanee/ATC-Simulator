@@ -9,7 +9,7 @@ def test_create_world() -> None:
 
     assert len(world) == 0
     assert world.environment is None
-    assert world.state is None
+    assert world.state.entity_states == {} and world.state.tick == 0
 
 
 def test_add_entity() -> None:

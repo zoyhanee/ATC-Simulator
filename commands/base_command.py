@@ -107,6 +107,14 @@ def _serialise(value: Any) -> Any:
     if isinstance(value, UUID):
         return str(value)
     identifier = getattr(value, "identifier", None)
+    location = getattr(value, "location", None)
+    if identifier and location is not None:
+        # fix: enough to rebuild it (replay)
+        return {
+            "identifier": identifier,
+            "lat": round(location.latitude, 6),
+            "lon": round(location.longitude, 6),
+        }
     if identifier:
         return identifier
     return str(value)

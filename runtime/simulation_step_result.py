@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -37,6 +39,9 @@ class SimulationStepResult:
     )
 
     observation: Observation | None = None
+
+    # flight data of every aircraft (ground truth; recorder / analysis)
+    track_info: dict[UUID, Any] = field(default_factory=dict)
 
     score_result: ScoreResult | None = None
 

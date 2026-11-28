@@ -322,3 +322,57 @@ airspace.md
 
 weather.md
 ```
+
+---
+
+## 8. WAO Domain Entities
+
+MCRC WAO 훈련 시뮬레이터에서 각 Entity는 다음과 같이 구체화된다.
+모든 Entity는 `<Kind>:<key>` 형식의 Identity를 가진다.
+
+| 분류 | Entity | Identity 예 | 비고 |
+|---|---|---|---|
+| Physical | Aircraft | `Aircraft:<uuid>` | 레이더 항적. 편조(FALCON A)는 한 항적 |
+| Physical | Airport | `Airport:RKTN` | 공군 기지 + 차트의 비행장 (ICAO, 없으면 기지 id) |
+| Physical | Runway | `Runway:RKTN/13R-31L` | |
+| Physical | Waypoint | `Waypoint:<fix>` | MOA 진입점·대기점, 항로 지점 |
+| Agent | Controller | `Controller:WAO6`, `Controller:DEP-DAEGU`, `Controller:APP-SACHEON`, `Controller:WC-MOA 10`, `Controller:ACC` | 관제 포지션 (책임·권한) |
+| Agent | Agent | `Agent:HUMAN@WAO6`, `Agent:RuleBasedWAO@WAO6`, `Agent:SIM` | 포지션을 맡는 주체 (견습생 / AI 관제사 / 모의 관제 환경) |
+| Agent | Pilot | `Pilot:FALCON A` | 조종사 + 자동비행 (비행 모델이 모의) |
+| Logical | Flight | `Flight:FALCON A` | 운용 단위. 비행계획(쏘티)에서 생성 |
+| Logical | Airspace | `Airspace:MOA 10`, `Airspace:MOA 26H`, `Airspace:KADIZ` | MOA·시험공역·ADIZ |
+| Logical | Sector | `Sector:WAO6` | WAO 책임 구역 (기지 기준) |
+| Logical | Route | `Route:KAL123` | 민항 항로 |
+| Operational | Command | `<tick>.c<n>` | 07 Command Model |
+| Operational | Conflict | Flight conflictsWith Flight | Relationship로 표현 |
+| Environmental | Wind | `Wind:DAEGU` | 기지 지상풍 |
+
+### Flight와 Aircraft
+
+Flight는 관제사가 관제하는 운용 단위이고, Aircraft는 그 비행을 수행하는 물리적 항적이다.
+
+```
+Flight FALCON A ── operates ──> Aircraft (KF-16 ×2, 위치·고도·속도 State)
+```
+
+* Flight : 호출부호, 비행계획(쏘티 / 민항), 출발·도착 기지, 임무 공역, 진행 단계
+* Aircraft : 기종 성능, 편조 수, AircraftState
+* Flight 종류 : SORTIE(비행계획 쏘티), CIVIL(민항), LIVE(실시간 ADS-B)
+
+WAO 관점의 Flight Lifecycle:
+
+```
+SCHEDULED → DEPARTURE → ENROUTE (WAO 관제) [→ HOLDING]
+          → MISSION (항공통제사 이양 / 시험공역 도착)
+          | RECOVERY (TRANSIT: 다음 WAO·접근관제로 이양)
+          → COMPLETED
+```
+
+### Controller와 Agent
+
+Controller는 포지션(책임과 권한)이고 Agent는 그 포지션을 맡는 주체다.
+같은 WAO6 포지션을 견습생이 맡다가 AI가 맡을 수 있다 (`CONTROLLER_STAFFED` 이벤트).
+
+* HUMAN : 견습생
+* AI : AI 관제사 (RuleBasedWAO)
+* SIM : 모의 관제 환경 — 다른 WAO, 기지 출항·접근관제, 항공통제사, ACC

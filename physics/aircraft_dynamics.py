@@ -25,7 +25,8 @@ class AircraftDynamics:
         state = aircraft.state
         perf = aircraft.performance
 
-        AircraftDynamics._update_heading(state, perf.turn_rate_dps, dt)
+        AircraftDynamics._speed_target(state, perf)
+        AircraftDynamics._update_heading(state, perf.turn_rate_at(state.ground_speed), dt)
         AircraftDynamics._update_speed(state, perf.acceleration_kt_s, dt)
         delta_altitude = AircraftDynamics._update_vertical(
             state,
@@ -50,6 +51,21 @@ class AircraftDynamics:
 
         if state.fuel_minutes is not None:
             state.fuel_minutes = max(0.0, state.fuel_minutes - dt / 60.0)
+
+    @staticmethod
+    def _speed_target(state, perf) -> None:
+        """
+        Assigned Mach or normal cruise -> target speed (kt TAS) at
+        the current altitude.
+        """
+
+        altitude = state.location.altitude
+        if state.target_mach is not None:
+            from knowledge.atmosphere import mach_to_kt
+
+            state.target_speed = min(perf.max_speed_kt, max(perf.min_speed_kt, mach_to_kt(state.target_mach, altitude)))
+        elif state.cruise_speed:
+            state.target_speed = perf.cruise_speed_at(altitude)
 
     @staticmethod
     def _update_heading(state, turn_rate: float, dt: float) -> None:

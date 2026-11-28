@@ -17,11 +17,18 @@ each hour; other days scale it, e.g. 475 / day peaks at 66 / h):
     07  08  09  10  11 | 12 | 13  14  15  16  17 | 18 | 19  20  21(-21:30)
     25  65  95 100  65 |  5 | 55  95 100  60  20 |  5 | 15  10   5
 
-A base launches `daily_b * profile(h) / 720` sorties in hour h; the
-11 fighter bases share the national total:
+A base launches `daily_b * profile(h) / 720` sorties in hour h. The
+national total is shared by 10 fighter wings by weight: Daegu, Seosan
+and Jungwon (main fighter fleets) 1.4, the others 1.0
+(operations.data.korea_mcrc.BASE_SORTIE_WEIGHT). Sacheon is not
+counted: its KT-1 training stays in the 26 area; only its 52nd test
+group sorties and KT-1 VFR returns are managed (generated separately).
 
-    NORMAL 475 / day -> 43 per base, peak ~6 / h per base
-    SURGE  720 / day -> 65 per base, peak ~9 / h per base
+                 main-fleet base   other base   (sum)
+    TRAINING 240      30              21         237
+    NORMAL   475      59              42         471
+    HARD     600      75              54         603
+    SURGE    720      90              64         718
 
 A sortie is counted per aircraft (a 4-ship = 4 sorties); the
 formation mix below averages 2.5 aircraft.
@@ -36,7 +43,7 @@ DAILY_SORTIES = 720.0
 NORMAL_DAILY_RANGE = (450.0, 500.0)
 FLYING_DAY_START_S = 7 * 3600.0
 FLYING_DAY_END_S = 21.5 * 3600.0
-FIGHTER_BASES = 11
+FIGHTER_BASES = 10          # wings counted in the national daily sorties
 
 # national sorties launched per hour, by local hour (rate per hour;
 # the 21 h slot is only 30 min long: 10/h -> 5 sorties)
@@ -108,30 +115,66 @@ class Difficulty:
     name_en: str
     national_daily: float       # national fighter sorties per day
     overrun_probability: float  # a MOA occupant overruns its slot
-    background_factor: float    # other units in the shared MOAs
     civil_per_hour: float       # generated civil flights (SIM traffic)
 
 
 DIFFICULTIES: dict[str, Difficulty] = {
     d.key: d
     for d in (
-        Difficulty("EASY", "교육", "TRAINING", 240.0, 0.10, 0.25, 6.0),
-        Difficulty("NORMAL", "보통", "NORMAL", 475.0, 0.20, 0.40, 10.0),
-        Difficulty("HARD", "어려움", "HARD", 600.0, 0.30, 0.55, 16.0),
-        Difficulty("SURGE", "최대", "SURGE", 720.0, 0.40, 0.70, 22.0),
+        Difficulty("EASY", "교육", "TRAINING", 240.0, 0.10, 6.0),
+        Difficulty("NORMAL", "보통", "NORMAL", 475.0, 0.20, 10.0),
+        Difficulty("HARD", "어려움", "HARD", 600.0, 0.30, 16.0),
+        Difficulty("SURGE", "최대", "SURGE", 720.0, 0.40, 22.0),
     )
 }
 DIFFICULTY_ORDER = ["EASY", "NORMAL", "HARD", "SURGE"]
 
 
-def default_daily(base_ids: list[str], difficulty: str = "NORMAL") -> dict[str, float]:
+def national_allocation(difficulty: str = "NORMAL") -> dict[str, float]:
     """
-    Daily sorties of each base at a difficulty: the national daily
-    total shared by the 11 fighter bases (NORMAL 475 -> 43).
+    Daily sorties of every fighter base: the national total of the
+    difficulty split by BASE_SORTIE_WEIGHT, rounded half up per base
+    (bases of the same weight get the same number; the sum may differ
+    from the national total by a sortie or two).
     """
 
+    from operations.data.korea_mcrc import BASE_SORTIE_WEIGHT
+
     national = DIFFICULTIES[difficulty].national_daily
-    return {base: float(round(national / FIGHTER_BASES)) for base in base_ids}
+    total_weight = sum(BASE_SORTIE_WEIGHT.values())
+    return {
+        base: float(int(national * weight / total_weight + 0.5))
+        for base, weight in BASE_SORTIE_WEIGHT.items()
+    }
+
+
+def national_equivalent(daily: dict[str, float]) -> float:
+    """
+    National daily total implied by some bases' daily sorties.
+    """
+
+    from operations.data.korea_mcrc import BASE_SORTIE_WEIGHT
+
+    weight = sum(BASE_SORTIE_WEIGHT.get(b, 1.0) for b in daily)
+    if weight <= 0:
+        return 0.0
+    return sum(daily.values()) * sum(BASE_SORTIE_WEIGHT.values()) / weight
+
+
+def default_daily(base_ids: list[str], difficulty: str = "NORMAL") -> dict[str, float]:
+    """
+    Daily sorties of each base at a difficulty (see national_allocation;
+    a base outside the table gets an average share).
+    """
+
+    from operations.data.korea_mcrc import SACHEON
+
+    allocation = national_allocation(difficulty)
+    average = DIFFICULTIES[difficulty].national_daily / FIGHTER_BASES
+    return {
+        base: allocation.get(base, float(round(average)))
+        for base in base_ids if base != SACHEON
+    }
 
 
 def fmt_clock(clock_s: float) -> str:
@@ -151,6 +194,12 @@ class WAOSessionConfig:
     start_clock_s: float = 9 * 3600.0                # local time at T+0
     duration_s: float = 3600.0
     seed: int = 7
+    # observation model of the trainee / AI: RADAR (sweep, noise,
+    # coverage) or IDEAL (ground truth)
+    observation: str = "RADAR"
+    # confirmed day flight plan (operations.day_plan.DayPlan);
+    # None: generated from difficulty / seed / daily_sorties
+    day_plan: object | None = None
 
     def resolved_daily(self, base_ids: list[str]) -> dict[str, float]:
         daily = default_daily(base_ids, self.difficulty)
@@ -158,17 +207,29 @@ class WAOSessionConfig:
             daily.update({b: float(v) for b, v in self.daily_sorties.items() if b in daily})
         return daily
 
-    def to_record(self, base_ids: list[str]) -> dict:
-        daily = self.resolved_daily(base_ids)
-        end = self.start_clock_s + self.duration_s
-        return {
+    def to_record(self, base_ids: list[str], plan=None) -> dict:
+        record = {
             "position": self.position,
             "difficulty": self.difficulty,
-            "daily_sorties": daily,
-            "expected_sorties": {
-                b: round(sorties_between(v, self.start_clock_s, end), 2) for b, v in daily.items()
-            },
             "start_clock": fmt_clock(self.start_clock_s),
+            "start_clock_s": self.start_clock_s,
+            "observation": self.observation,
             "duration_s": self.duration_s,
             "seed": self.seed,
         }
+        if plan is None:
+            daily = self.resolved_daily(base_ids)
+            end = self.start_clock_s + self.duration_s
+            record["daily_sorties"] = daily
+            record["expected_sorties"] = {
+                b: round(sorties_between(v, self.start_clock_s, end), 2) for b, v in daily.items()
+            }
+            return record
+        end = self.start_clock_s + self.duration_s
+        record["daily_sorties"] = {b: float(plan.aircraft_count(b)) for b in base_ids}
+        record["planned_in_session"] = {
+            b: sum(e.formation_size for e in plan.for_base(b) if self.start_clock_s <= e.takeoff_s < end)
+            for b in base_ids
+        }
+        record["day_plan"] = plan.to_dict()
+        return record

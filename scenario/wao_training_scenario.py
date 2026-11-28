@@ -3,8 +3,9 @@ Configurable WAO training session (WAO 1 / 2 / 3 / 5 / 6).
 
 The position decides the bases, the MOA board (WAO_MOA_POOLS) and
 the area shown on the scope; the setup screen decides difficulty,
-per-base daily sorties (time-of-day profile), start time and duration
-(scenario.sortie_plan.WAOSessionConfig).
+start time and duration (scenario.sortie_plan.WAOSessionConfig); the
+confirmed day flight plan of all wings (operations.day_plan) decides
+the sorties (own departures and other units in shared MOAs).
 """
 
 from __future__ import annotations
@@ -13,18 +14,29 @@ import random
 from dataclasses import dataclass, field
 
 from knowledge.location import Location
-from operations.data.korea_mcrc import WAO_MOA_POOLS, build_airspace, wao_view
+from operations.data.korea_mcrc import TEST_AREAS, WAO_MOA_POOLS, build_airspace, wao_view
 from operations.operations import Operations, OperationsConfig
 from operations.runway import SurfaceWind
 from operations.sortie import SortieStatus
 from runtime.world import World
 from scenario.base_scenario import BaseScenario
 from scenario.scenario_result import ScenarioResult
-from scenario.sortie_generator import generate_schedule
+from scenario.sortie_generator import generate_day_plan, session_sorties
 from scenario.sortie_plan import DIFFICULTIES, WAOSessionConfig
 from scenario.traffic_generator import generate_civil
 
 RESERVATION_LEAD_S = 1800.0
+
+
+def plan_for(cfg: WAOSessionConfig):
+    """
+    The confirmed day plan of the session, or a generated one
+    (difficulty, seed and the per-base daily sorties of the setup).
+    """
+
+    if cfg.day_plan is not None:
+        return cfg.day_plan
+    return generate_day_plan(cfg.difficulty, cfg.seed, cfg.daily_sorties)
 
 
 @dataclass(slots=True)
@@ -34,6 +46,8 @@ class WAOTrainingScenario(BaseScenario):
     live_traffic: object | None = None
     grants_authority_on_spawn = False
     _world_time: float = field(default=0.0, init=False)
+    # what the trainee / AI perceives (runtime.observation_model)
+    observation_model: object | None = field(default=None, init=False)
 
     @property
     def position(self) -> str:
@@ -46,12 +60,12 @@ class WAOTrainingScenario(BaseScenario):
     def build_operations(self) -> Operations:
         cfg = self.config
         rng = random.Random(f"{cfg.position}/{cfg.difficulty}/{cfg.seed}")
-        airspace = build_airspace(WAO_MOA_POOLS[cfg.position])
+        airspace = build_airspace(WAO_MOA_POOLS[cfg.position], test_areas=TEST_AREAS.get(cfg.position))
         wao = airspace.wao_positions[cfg.position]
-        daily = cfg.resolved_daily(wao.base_ids)
-        schedule = generate_schedule(
-            airspace, cfg.position, daily, cfg.difficulty,
-            cfg.start_clock_s, cfg.duration_s, rng,
+        plan = plan_for(cfg)
+        sorties = session_sorties(
+            plan, cfg.position, airspace, cfg.start_clock_s, cfg.duration_s,
+            DIFFICULTIES[cfg.difficulty].overrun_probability, rng,
         )
 
         civil = []
@@ -73,7 +87,7 @@ class WAOTrainingScenario(BaseScenario):
 
         operations = Operations(
             airspace=airspace,
-            sorties=schedule.sorties,
+            sorties=sorties,
             trainee_position=cfg.position,
             civil_flights=civil,
             seed=cfg.seed,
@@ -82,7 +96,8 @@ class WAOTrainingScenario(BaseScenario):
             live_traffic=self.live_traffic,
         )
         operations.clock_offset_s = cfg.start_clock_s
-        operations.session_config = cfg.to_record(wao.base_ids)
+        operations.session_config = cfg.to_record(wao.base_ids, plan)
+        operations.day_plan = plan
         return operations
 
     # ------------------------------------------------------------------
@@ -90,6 +105,9 @@ class WAOTrainingScenario(BaseScenario):
     def initialize(self, world: World) -> None:
         if self.live_traffic is not None:
             self.live_traffic.reset()
+        from runtime.observation_model import make_observation_model
+
+        self.observation_model = make_observation_model(self.config.observation, seed=self.config.seed)
         operations = self.build_operations()
         world.operations = operations
         operations.initialize(world)
@@ -114,14 +132,15 @@ class WAOTrainingScenario(BaseScenario):
         completed = self.completed(world)
         mine = [
             s for s in operations.sorties.values()
-            if not s.initial_moa_occupant and s.takeoff_time <= self._world_time
+            if operations.is_trainee_sortie(s) and s.takeoff_time <= self._world_time
         ]
-        done = (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE)
+        done = (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE, SortieStatus.HANDED_OFF)
         handed = sum(1 for s in mine if s.status in done)
         # airborne for more than 30 min without reaching weapons control
         overdue = sum(
             1 for s in mine
-            if s.status not in done and self._world_time - s.takeoff_time > 1800.0
+            if s.status not in done
+            and self._world_time - s.takeoff_time > (3600.0 if s.kind == "TRANSIT" else 1800.0)
         )
         return ScenarioResult(
             completed=completed,

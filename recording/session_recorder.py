@@ -6,8 +6,27 @@ One JSON object per line:
   {"type": "header", ...}                       session metadata
   {"type": "event", "tick", "time", "kind", "source", "data"}
   {"type": "radar", "tick", "time", "tracks": [...], "moas": [...],
-   "alerts": [...]}                              every radar sweep
+   "alerts": [...]}                              every radar sweep; a
+                                                 track holds the ground
+                                                 truth and "seen" (what
+                                                 the controller saw)
+  {"type": "catalog", "entities": [...], "relationships": [...]}
+                                                 static entities and
+                                                 structural relationships
+                                                 (once, before the first
+                                                 checkpoint)
+  {"type": "checkpoint", "tick", "time", "aircraft": [...],
+   "operations": {...}, "flights": [...],
+   "relationships": [...]}                       full snapshot every
+                                                 checkpoint_interval_s
   {"type": "footer", ...}                       final result
+
+Events carry a deterministic id ("<tick>.<n>"), a target and, when
+caused by another event (e.g. a command), its id in "cause".
+Command events also carry command_id, receiver, objective, priority
+and status (runtime.command_registry). The header's "event_catalog"
+maps every event kind to its ontology name and category
+(runtime.event_catalog).
 
 Timestamps are simulation seconds; the file is deterministic for a
 given scenario, seed and command sequence (wall-clock values only
@@ -21,7 +40,9 @@ import os
 from datetime import datetime, timezone
 from typing import Any, TextIO
 
-SCHEMA_VERSION = "1.0"
+from runtime.event_catalog import catalog_record as event_catalog_record
+
+SCHEMA_VERSION = "1.3"
 
 
 class SessionRecorder:
@@ -35,6 +56,7 @@ class SessionRecorder:
         controller: str,
         radar_interval_s: float = 4.0,
         metadata: dict[str, Any] | None = None,
+        checkpoint_interval_s: float = 300.0,
     ) -> None:
         directory = os.path.dirname(path)
         if directory:
@@ -42,6 +64,9 @@ class SessionRecorder:
         self.path = path
         self.radar_interval_s = radar_interval_s
         self._next_radar = 0.0
+        self.checkpoint_interval_s = checkpoint_interval_s
+        self._next_checkpoint = 0.0
+        self._catalog_written = False
         self._file: TextIO | None = open(path, "w", encoding="utf-8")
         self._write(
             {
@@ -52,8 +77,10 @@ class SessionRecorder:
                 "position": position,
                 "controller": controller,
                 "radar_interval_s": radar_interval_s,
+                "checkpoint_interval_s": checkpoint_interval_s,
                 "created_utc": datetime.now(timezone.utc).isoformat(),
                 "metadata": metadata or {},
+                "event_catalog": event_catalog_record(),
             }
         )
 
@@ -76,6 +103,21 @@ class SessionRecorder:
             self._next_radar = time + self.radar_interval_s
             self._write(self._radar_record(step, time))
 
+    def maybe_checkpoint(self, engine) -> None:
+        """
+        Full world snapshot (aircraft state incl. targets / modes and
+        the operational state) every checkpoint_interval_s.
+        """
+
+        time = engine.time
+        if time + 1e-9 < self._next_checkpoint:
+            return
+        self._next_checkpoint = time + self.checkpoint_interval_s
+        if not self._catalog_written and engine.world.catalog.built:
+            self._catalog_written = True
+            self._write(catalog_record(engine))
+        self._write(checkpoint_record(engine))
+
     def note(self, kind: str, time: float, **data: Any) -> None:
         """
         Record a console/session annotation (e.g. AI toggled).
@@ -92,13 +134,27 @@ class SessionRecorder:
 
     def _radar_record(self, step, time: float) -> dict[str, Any]:
         observation = step.observation
-        tracks_info = observation.tracks if observation is not None else {}
+        tracks_info = getattr(step, "track_info", None) or (observation.tracks if observation is not None else {})
+        seen_states = observation.aircraft_states if observation is not None else {}
+        quality = observation.quality if observation is not None else {}
         tracks = []
 
         for aircraft_id, state in step.aircraft_states.items():
             info = tracks_info.get(aircraft_id)
+            seen = seen_states.get(aircraft_id)
+            q = quality.get(aircraft_id)
             tracks.append(
                 {
+                    # what the controller saw (observation model)
+                    "seen": None if seen is None else {
+                        "lat": round(seen.location.latitude, 5),
+                        "lon": round(seen.location.longitude, 5),
+                        "alt_ft": round(seen.location.altitude),
+                        "hdg": round(seen.heading, 1),
+                        "gs_kt": round(seen.ground_speed, 1),
+                        "vs_fpm": round(seen.vertical_speed),
+                        "age_s": round(getattr(q, "age_s", 0.0), 1),
+                    },
                     "callsign": getattr(info, "callsign", str(aircraft_id)[:8]),
                     "category": getattr(info, "category", None),
                     "type": getattr(info, "aircraft_type", None),
@@ -179,3 +235,89 @@ class SessionRecorder:
             )
         self._file.close()
         self._file = None
+
+
+def checkpoint_record(engine) -> dict[str, Any]:
+    world = engine.world
+    operations = world.operations
+    aircraft = []
+    for a in world.aircraft():
+        s = a.state
+        navigation = getattr(a, "navigation", None)
+        fix = None
+        if navigation is not None and hasattr(navigation, "current_leg") and not navigation.completed():
+            leg = navigation.current_leg()
+            fix = getattr(getattr(leg, "end", None), "identifier", None) if leg is not None else None
+        aircraft.append({
+            "id": str(a.id),
+            "callsign": a.callsign,
+            "type": a.aircraft_type,
+            "category": a.category.value,
+            "formation": a.formation_size,
+            "lat": round(s.location.latitude, 6),
+            "lon": round(s.location.longitude, 6),
+            "alt_ft": round(s.location.altitude, 1),
+            "hdg": round(s.heading, 2),
+            "gs_kt": round(s.ground_speed, 2),
+            "vs_fpm": round(s.vertical_speed, 1),
+            "target_hdg": s.target_heading,
+            "target_alt": s.target_altitude,
+            "target_spd": None if s.target_speed is None else round(s.target_speed, 2),
+            "target_mach": s.target_mach,
+            "cruise_speed": s.cruise_speed,
+            "turn_direction": s.turn_direction,
+            "nav_mode": a.nav_mode.value,
+            "nav_fix": fix,
+            "hold_fix": a.holding.fix_id if getattr(a, "holding", None) else None,
+            "fuel_min": None if s.fuel_minutes is None else round(s.fuel_minutes, 2),
+        })
+    ops = None
+    if operations is not None:
+        ops = {
+            "trainee_position": operations.trainee_position,
+            "handoff": {
+                operations.callsign_for(a.id): {
+                    "owner": operations.handoff.owner(a.id),
+                    "offered_to": operations.handoff.offered_to(a.id),
+                }
+                for a in world.aircraft()
+            },
+            "sorties": {
+                c: {"status": s.status.value, "assigned_moa": s.assigned_moa}
+                for c, s in operations.sorties.items()
+            },
+            "moa_board": {
+                m: {"occupant": st.occupant, "release_time": st.expected_release_time,
+                    "reserved_by": st.reserved_by, "active": st.active}
+                for m, st in operations.board.snapshot().items()
+            },
+            "identities": {operations.callsign_for(i): c for i, c in operations.identities.items()},
+            "runways": {
+                b: {"active": r.active.label if r.active else None, "manual": r.manual, "wind": r.wind.label()}
+                for b, r in operations.runways.items()
+            },
+        }
+    graph = world.relationships
+    if operations is not None:
+        graph.update(engine)
+    return {
+        "type": "checkpoint",
+        "tick": engine.clock.tick,
+        "time": round(engine.time, 3),
+        "aircraft": aircraft,
+        "operations": ops,
+        "flights": world.catalog.flight_records(),
+        "relationships": graph.records(static=False),
+    }
+
+
+def catalog_record(engine) -> dict[str, Any]:
+    """Static entities and structural relationships (written once)."""
+    world = engine.world
+    return {
+        "type": "catalog",
+        "tick": engine.clock.tick,
+        "time": round(engine.time, 3),
+        "entities": world.catalog.static_records(),
+        "relationships": world.relationships.records(static=True),
+    }

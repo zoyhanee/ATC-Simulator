@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from commands.base_command import BaseCommand
@@ -17,6 +17,15 @@ class BaseController(ABC):
     enabled: bool = True
 
     controlled_aircraft_ids: set[UUID] | None = None
+
+    # Decisions (runtime.decision.Decision) made in the last decide();
+    # collected by the ControllerRunner and recorded as events.
+    decisions: list = field(default_factory=list)
+
+    def drain_decisions(self) -> list:
+        decisions = list(self.decisions)
+        self.decisions.clear()
+        return decisions
 
     def controls_aircraft(
         self,

@@ -11,12 +11,14 @@ from commands.mcrc_commands import (
     ReassignMOACommand,
 )
 from commands.navigation_commands import DirectToCommand, HoldCommand
-from commands.speed_command import SpeedCommand
+from commands.speed_command import ResumeCruiseCommand, SpeedCommand
 from controller.base_controller import BaseController
 from knowledge.aircraft_performance import get_performance
 from knowledge.geodesy import distance_nm, initial_bearing_deg
 from operations.airspace import MOA, Airspace
-from operations.data.korea_mcrc import transit_altitude
+from knowledge.waypoint import Waypoint
+from operations.data.korea_mcrc import sector_margin_nm, transit_altitude, vfr_altitude
+from runtime.decision import Candidate, Decision, summarize
 from runtime.observation import Observation
 
 
@@ -26,6 +28,7 @@ class _Memory:
     hold_started: float | None = None
     transit_altitude: float | None = None
     resolved_pairs: set = field(default_factory=set)
+    closest_nm: float | None = None
 
 
 class RuleBasedWAO(BaseController):
@@ -37,7 +40,7 @@ class RuleBasedWAO(BaseController):
     1. Accept hand-offs offered by base departure controllers.
     2. Clear the sortie direct to its assigned MOA entry point,
        climb to transit altitude (MOA floor + 2 000 ft, min 14 000 ft) and
-       cruise speed.
+       normal cruise speed (cruise Mach).
     3. Estimate the wait on arrival:
            wait = MOA free time - (now + ETA)
        (time already spent holding counts toward the wait)
@@ -49,6 +52,12 @@ class RuleBasedWAO(BaseController):
          controller when within the hand-off radius.
     4. Predicted conflict (STCA) with a track not separated
        vertically -> climb/descend 2 000 ft away from it.
+    5. Test flights (52nd test group): as 2./3. to the test area, never
+       reassigned (one test area); the area takes them at the entry.
+    6. Transit flights (KT-1 VFR returns): direct to the destination
+       base at the VFR level, then hand off along the chain - to the
+       next WAO when entering its sector, to the approach within
+       25 NM of the destination.
 
     Distances in NM, times in seconds, altitudes in feet.
     """
@@ -74,12 +83,49 @@ class RuleBasedWAO(BaseController):
         self.transit_above_floor_ft = transit_above_floor_ft
         self.holding_speed_kt = holding_speed_kt
         self._memory: dict[str, _Memory] = {}
+        self._pending = None
         # Last decision rationale per callsign (shown in the UI / logs)
         self.rationale: dict[str, str] = {}
 
     def reset(self) -> None:
         self._memory.clear()
         self.rationale.clear()
+        self.decisions.clear()
+
+    # -- decision records -------------------------------------------------
+
+    def _note(self, callsign, objective, rationale, candidates=None, confidence=1.0, **situation) -> None:
+        """Objective / rationale / candidates of the decision being made."""
+        self.rationale[callsign] = rationale
+        self._pending = (objective, rationale, candidates or [], confidence, situation)
+
+    def _record(self, observation: Observation, track, commands) -> list:
+        if not commands:
+            self._pending = None
+            return commands
+        objective, rationale, candidates, confidence, situation = self._pending or (
+            "VECTOR", self.rationale.get(track.callsign, ""), [], 1.0, {})
+        self._pending = None
+        self._seq = self._seq + 1 if getattr(self, "_seq_tick", None) == observation.tick else 1
+        self._seq_tick = observation.tick
+        decision = Decision(
+            decision_id=f"{self.position}-AI-{observation.tick}-{self._seq}",
+            decision_maker=f"{type(self).__name__}@{self.position}",
+            target=track.callsign,
+            objective=objective,
+            rationale=rationale,
+            observation_id=getattr(observation, "observation_id", None),
+            candidates=candidates,
+            selected=[summarize(c) for c in commands],
+            confidence=confidence,
+            situation=situation,
+            tick=observation.tick,
+            time=observation.time,
+        )
+        for command in commands:
+            command.decision_id = decision.decision_id
+        self.decisions.append(decision)
+        return commands
 
     # ------------------------------------------------------------------
 
@@ -88,19 +134,25 @@ class RuleBasedWAO(BaseController):
         now = observation.time
 
         for aircraft_id, track in observation.tracks.items():
+            self._pending = None
             if track.offered_to == self.position and track.owner != self.position:
-                commands.append(
+                self._note(track.callsign, "ACCEPT_HANDOFF", f"hand-off offered by {track.owner}", offered_by=track.owner)
+                commands.extend(self._record(observation, track, [
                     AcceptHandoffCommand(aircraft_id=aircraft_id, issuer=self.position)
-                )
-                self.rationale[track.callsign] = "accept hand-off"
+                ]))
                 continue
 
-            if track.owner != self.position or not track.assigned_moa:
+            if track.owner != self.position:
+                continue
+            if track.sortie_kind == "TRANSIT":
+                commands.extend(self._record(observation, track, self._control_transit(aircraft_id, track, observation)))
+                continue
+            if not track.assigned_moa:
                 continue
 
-            commands.extend(
-                self._control(aircraft_id, track, observation, now)
-            )
+            commands.extend(self._record(
+                observation, track, self._control(aircraft_id, track, observation, now)
+            ))
 
         return commands
 
@@ -118,7 +170,9 @@ class RuleBasedWAO(BaseController):
             memory.moa_id = moa.identifier
             memory.hold_started = None
             memory.transit_altitude = transit_altitude(moa, self.transit_above_floor_ft)
-            self.rationale[track.callsign] = f"direct {moa.identifier}"
+            self._note(track.callsign, "TRANSIT",
+                       f"direct {moa.identifier} entry, transit FL{memory.transit_altitude / 100:.0f}, cruise",
+                       moa=moa.identifier, transit_altitude=memory.transit_altitude)
             return [
                 DirectToCommand(aircraft_id=aircraft_id, fix=moa.entry, issuer=issuer),
                 AltitudeCommand(
@@ -126,11 +180,7 @@ class RuleBasedWAO(BaseController):
                     altitude=memory.transit_altitude,
                     issuer=issuer,
                 ),
-                SpeedCommand(
-                    aircraft_id=aircraft_id,
-                    ground_speed=perf.cruise_speed_kt,
-                    issuer=issuer,
-                ),
+                ResumeCruiseCommand(aircraft_id=aircraft_id, issuer=issuer),
             ]
 
         # Conflict resolution (vertical).
@@ -142,17 +192,28 @@ class RuleBasedWAO(BaseController):
             return []
 
         distance = distance_nm(state.location, moa.entry.location)
+        holding = track.nav_mode == "HOLD"
+        # Overflew the entry (direct-to done, MOA still busy) or drifted
+        # off: clear it direct to the entry again.
+        if holding:
+            memory.closest_nm = None
+        elif memory.closest_nm is None or distance < memory.closest_nm:
+            memory.closest_nm = distance
+        elif distance > memory.closest_nm + 3.0:
+            memory.closest_nm = distance
+            self._note(track.callsign, "TRANSIT", f"off course ({distance:.0f} NM from the entry), re-clear direct {moa.entry.identifier}",
+                       distance_nm=round(distance, 1))
+            return [DirectToCommand(aircraft_id=aircraft_id, fix=moa.entry, issuer=issuer)]
         speed = max(state.ground_speed, 1.0)
         eta_s = distance / speed * 3600.0
         status = observation.moa_status[moa.identifier]
         free_at = status.free_time_for(track.callsign, now)
-        holding = track.nav_mode == "HOLD"
 
         held = now - memory.hold_started if memory.hold_started is not None else 0.0
         remaining = max(0.0, free_at - now) if holding else max(0.0, free_at - (now + eta_s))
         expected_wait = held + remaining
 
-        if expected_wait > self.wait_threshold_s:
+        if expected_wait > self.wait_threshold_s and moa.kind == "MOA":
             alternative = self._nearest_available(
                 track.callsign, state, observation, now, exclude=moa.identifier
             )
@@ -162,9 +223,19 @@ class RuleBasedWAO(BaseController):
                 memory.transit_altitude = transit_altitude(
                     alternative, self.transit_above_floor_ft
                 )
-                self.rationale[track.callsign] = (
-                    f"wait {expected_wait / 60:.0f} min > "
-                    f"{self.wait_threshold_s / 60:.0f} -> {alternative.identifier}"
+                alt_distance = distance_nm(state.location, alternative.entry.location)
+                self._note(
+                    track.callsign, "MOA_REASSIGNMENT",
+                    f"{moa.identifier}: expected wait {expected_wait / 60:.0f} min > "
+                    f"{self.wait_threshold_s / 60:.0f} min -> nearest available {alternative.identifier}",
+                    candidates=[
+                        Candidate(f"HOLD for {moa.identifier}", True, expected_wait, f"wait {expected_wait / 60:.1f} min"),
+                        Candidate(f"REASSIGN {alternative.identifier}", True, alt_distance / speed * 3600.0,
+                                  f"{alt_distance:.0f} NM, free on arrival"),
+                    ],
+                    confidence=min(1.0, 0.5 + (expected_wait - self.wait_threshold_s) / self.wait_threshold_s),
+                    moa=moa.identifier, expected_wait_s=round(expected_wait, 1),
+                    threshold_s=self.wait_threshold_s, alternative=alternative.identifier,
                 )
                 return [
                     ReassignMOACommand(
@@ -185,18 +256,16 @@ class RuleBasedWAO(BaseController):
                         altitude=memory.transit_altitude,
                         issuer=issuer,
                     ),
-                    SpeedCommand(
-                        aircraft_id=aircraft_id,
-                        ground_speed=perf.cruise_speed_kt,
-                        issuer=issuer,
-                    ),
+                    ResumeCruiseCommand(aircraft_id=aircraft_id, issuer=issuer),
                 ]
 
         if free_at <= now:
             if distance <= self.handoff_radius_nm and moa.altitude_in_block(
                 state.location.altitude, 3000.0
             ):
-                self.rationale[track.callsign] = f"hand-off {moa.controller_position}"
+                self._note(track.callsign, "HANDOFF",
+                           f"{moa.identifier} free, {distance:.0f} NM from the entry, in block -> {moa.controller_position}",
+                           distance_nm=round(distance, 1), altitude_ft=round(state.location.altitude))
                 return [
                     OfferHandoffCommand(
                         aircraft_id=aircraft_id,
@@ -206,19 +275,23 @@ class RuleBasedWAO(BaseController):
                 ]
             if holding:
                 memory.hold_started = None
-                self.rationale[track.callsign] = f"{moa.identifier} free, leave hold"
+                self._note(track.callsign, "TRANSIT", f"{moa.identifier} free, leave the hold", held_s=round(held))
                 return [
                     DirectToCommand(aircraft_id=aircraft_id, fix=moa.entry, issuer=issuer),
-                    SpeedCommand(
-                        aircraft_id=aircraft_id,
-                        ground_speed=perf.cruise_speed_kt,
-                        issuer=issuer,
-                    ),
+                    ResumeCruiseCommand(aircraft_id=aircraft_id, issuer=issuer),
                 ]
             return []
 
-        self.rationale[track.callsign] = (
-            f"{moa.identifier} busy, wait {expected_wait / 60:.1f} min"
+        reassign_option = (
+            Candidate("REASSIGN", False, None, "wait below 10 min")
+            if expected_wait <= self.wait_threshold_s else Candidate("REASSIGN", False, None, "no MOA available")
+        )
+        self._note(
+            track.callsign, "HOLD_FOR_MOA",
+            f"{moa.identifier} busy, wait {expected_wait / 60:.1f} min -> hold at {moa.holding_fix.identifier}",
+            candidates=[Candidate(f"HOLD {moa.holding_fix.identifier}", True, expected_wait), reassign_option],
+            confidence=1.0 if expected_wait <= self.wait_threshold_s else 0.6,
+            moa=moa.identifier, expected_wait_s=round(expected_wait, 1),
         )
 
         if not holding and distance_nm(
@@ -237,6 +310,36 @@ class RuleBasedWAO(BaseController):
                 )
             ]
 
+        return []
+
+    def _control_transit(self, aircraft_id: UUID, track, observation: Observation):
+        state = observation.aircraft_states[aircraft_id]
+        memory = self._memory.setdefault(track.callsign, _Memory())
+        destination = self.airspace.bases.get(track.destination_base or "")
+        if destination is None:
+            return []
+        issuer = self.position
+        if memory.moa_id != destination.identifier:
+            memory.moa_id = destination.identifier
+            fix = Waypoint(identifier=destination.icao or destination.identifier, location=destination.location)
+            altitude = vfr_altitude(initial_bearing_deg(state.location, destination.location))
+            self._note(track.callsign, "TRANSIT", f"VFR return: direct {fix.identifier}, {altitude:.0f} ft",
+                       destination=fix.identifier, altitude_ft=altitude)
+            return [
+                DirectToCommand(aircraft_id=aircraft_id, fix=fix, issuer=issuer),
+                AltitudeCommand(aircraft_id=aircraft_id, altitude=altitude, issuer=issuer),
+                ResumeCruiseCommand(aircraft_id=aircraft_id, issuer=issuer),
+            ]
+        next_position = track.next_position
+        if track.offered_to is not None or next_position is None:
+            return []
+        if next_position.startswith("APP-"):
+            ready = distance_nm(state.location, destination.location) <= 25.0
+        else:
+            ready = sector_margin_nm(self.airspace, state.location, next_position) <= 0.0
+        if ready:
+            self._note(track.callsign, "HANDOFF", f"transit ready for {next_position}", next_position=next_position)
+            return [OfferHandoffCommand(aircraft_id=aircraft_id, to_position=next_position, issuer=issuer)]
         return []
 
     def _resolve_conflict(self, aircraft_id, observation, memory, moa):
@@ -270,8 +373,11 @@ class RuleBasedWAO(BaseController):
             memory.transit_altitude = new_level
             callsign = observation.tracks[aircraft_id].callsign
             other_callsign = observation.tracks[other_id].callsign
-            self.rationale[callsign] = (
-                f"STCA {other_callsign}: FL{new_level / 100:.0f}"
+            self._note(
+                callsign, "SEPARATION", f"STCA with {other_callsign}: 2 000 ft away -> FL{new_level / 100:.0f}",
+                candidates=[Candidate(f"CLIMB FL{up / 100:.0f}", up <= moa.ceiling_ft),
+                            Candidate(f"DESCEND FL{down / 100:.0f}", down >= 10000.0)],
+                other=other_callsign, other_level_ft=other_level, time_to_los_s=round(alert.time_to_los_s, 1),
             )
             return AltitudeCommand(
                 aircraft_id=aircraft_id,
@@ -286,7 +392,7 @@ class RuleBasedWAO(BaseController):
         speed = max(state.ground_speed, 1.0)
 
         for moa in self.airspace.moas.values():
-            if moa.identifier == exclude:
+            if moa.identifier == exclude or moa.kind != "MOA":
                 continue
             status = observation.moa_status.get(moa.identifier)
             if status is None or not status.active:

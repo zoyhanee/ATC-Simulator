@@ -127,3 +127,33 @@ def test_departures_spawn_on_active_runway_side() -> None:
     assert label_21 != label
     assert distance_nm(location_03, location_21) > 1.0
     assert limit == 14000.0  # Haemi TCA top 14 500 ft
+
+
+def test_first_turn_after_pattern_exit_is_left_by_default() -> None:
+    from knowledge.geodesy import distance_nm, initial_bearing_deg
+    from knowledge.location import Location
+    from operations.data.korea_mcrc import FIRST_TURN_OVERRIDES, first_turn
+    from operations.runway import turn_onto_course
+
+    assert first_turn("SUWON") == "L" and first_turn("SEOSAN") == "L"
+    start = Location(37.0, 127.0)
+    east = Location(37.0, 128.0)
+    # heading north, destination east: a left first turn swings 270 deg
+    left = turn_onto_course(start, 0.0, east, "L", 1.0)
+    right = turn_onto_course(start, 0.0, east, "R", 1.0)
+    assert initial_bearing_deg(start, left) == pytest.approx(225, abs=8)
+    assert initial_bearing_deg(start, right) == pytest.approx(45, abs=8)
+    assert distance_nm(start, left) == pytest.approx(2 ** 0.5, abs=0.15)
+    # already on course: no turn
+    assert turn_onto_course(start, 90.0, east, "L", 1.0) == start
+    assert FIRST_TURN_OVERRIDES == {}
+
+
+def test_suwon_flies_f5():
+    from knowledge.aircraft_performance import get_performance
+    from scenario.sortie_generator import generate_day_plan
+
+    plan = generate_day_plan("NORMAL", 3)
+    assert {e.aircraft_type for e in plan.for_base("SUWON")} <= {"F5E", "F5F"}
+    perf = get_performance("F5E")
+    assert perf.bank_angle_deg == 60.0 and 450 <= perf.cruise_speed_at(14000) <= 600

@@ -4,6 +4,7 @@ JSONL session (dataset generation / regression).
 
     python -m tools.run_headless --position WAO3 --difficulty HARD --seed 7 --out logs/wao3.jsonl
     python -m tools.run_headless --position WAO6 --seeds 1-50 --out-dir logs/batch
+    python -m tools.run_headless --position WAO1 --plan plans/plan_x.json --start 13:00
     python -m tools.run_headless --script --seed 7          # fixed WAO1 scenario
 """
 
@@ -19,6 +20,7 @@ from runtime.world import World
 from scenario.sortie_plan import DIFFICULTIES, WAOSessionConfig
 from scenario.wao_scenario import WAOScenario
 from scenario.wao_training_scenario import WAOTrainingScenario
+from operations.day_plan import DayPlan
 
 
 def make_scenario(args, seed: int):
@@ -31,6 +33,8 @@ def make_scenario(args, seed: int):
         start_clock_s=hh * 3600.0 + mm * 60.0,
         duration_s=args.duration * 60.0,
         seed=seed,
+        day_plan=DayPlan.load(args.plan) if args.plan else None,
+        observation=args.observation,
     )
     return WAOTrainingScenario(config=config), args.position
 
@@ -75,6 +79,8 @@ def main() -> None:
     parser.add_argument("--start", default="09:00")
     parser.add_argument("--duration", type=float, default=60.0, help="minutes")
     parser.add_argument("--script", action="store_true", help="fixed WAO1 scenario")
+    parser.add_argument("--plan", default=None, help="day flight plan JSON (default: generated)")
+    parser.add_argument("--observation", default="RADAR", choices=["RADAR", "IDEAL"])
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--seeds", type=str, default=None, help="range, e.g. 1-20")
     parser.add_argument("--out", type=str, default=None)

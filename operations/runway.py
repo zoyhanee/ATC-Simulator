@@ -150,16 +150,53 @@ def departure_handoff_point(
     toward: Location,
     tca: Tca | None,
     climb_out_nm: float = 5.0,
+    first_turn: str | None = None,
+    turn_radius_nm: float = 1.0,
 ) -> tuple[Location, float]:
     """
     Hand-off point (TCA exit) for a departure: runway heading for
-    `climb_out_nm` past the departure end, then direct toward the
-    destination (MOA entry) until leaving the TCA.
+    `climb_out_nm` past the departure end, then - after leaving the
+    traffic pattern - the first turn (`first_turn` "L" / "R", None:
+    the shorter way) at `turn_radius_nm` onto the course toward the
+    destination (MOA entry), and direct until leaving the TCA.
 
     Returns (location, heading toward destination).
     """
 
     end = direction.ends[0]
-    climb_out = destination(end, direction.heading_true, climb_out_nm)
-    exit_point = tca_exit(climb_out, toward, tca)
+    point = destination(end, direction.heading_true, climb_out_nm)
+    point = turn_onto_course(point, direction.heading_true, toward, first_turn, turn_radius_nm)
+    exit_point = tca_exit(point, toward, tca)
     return exit_point, initial_bearing_deg(exit_point, toward)
+
+
+def turn_onto_course(
+    start: Location,
+    heading: float,
+    toward: Location,
+    direction: str | None,
+    radius_nm: float,
+    step_deg: float = 5.0,
+) -> Location:
+    """
+    Fly a constant-radius turn from `start` / `heading` in the given
+    direction until the aircraft points at `toward`; returns the
+    roll-out point.
+    """
+
+    from navigation.heading_math import heading_error
+
+    error = heading_error(heading, initial_bearing_deg(start, toward))
+    if abs(error) <= step_deg:
+        return start
+    if direction is None:
+        direction = "R" if error > 0 else "L"
+    sign = 1.0 if direction == "R" else -1.0
+    chord = 2.0 * radius_nm * math.sin(math.radians(step_deg) / 2.0)
+    point, current = start, heading
+    for _ in range(int(360 / step_deg) + 1):
+        point = destination(point, (current + sign * step_deg / 2.0) % 360.0, chord)
+        current = (current + sign * step_deg) % 360.0
+        if abs(heading_error(current, initial_bearing_deg(point, toward))) <= step_deg:
+            break
+    return point

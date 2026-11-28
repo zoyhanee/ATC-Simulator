@@ -47,6 +47,9 @@ class MOA:
     holding_fix: Waypoint
     controller_position: str
     active: bool = True
+    # MOA: fighter training area handed to a weapons controller;
+    # TEST: test-flight area (52nd test group) - control ends at entry
+    kind: str = "MOA"
 
     @property
     def center(self) -> Location:

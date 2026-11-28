@@ -138,11 +138,13 @@ def transit_altitude(moa: MOA, above_floor_ft: float = 2000.0) -> float:
     return min(altitude, moa.ceiling_ft - 1000.0)
 
 
-def build_airspace(assignable: list[str] | None = None) -> Airspace:
+def build_airspace(assignable: list[str] | None = None, test_areas: list[str] | None = None) -> Airspace:
     """
     Build the airspace. `assignable` limits the MOA board (and
     reassignment candidates) to a set of published areas; by default
     every MOA / ACMI area with a ceiling at or above FL300 is used.
+    `test_areas` are added as test-flight areas (kind TEST, receiving
+    position AREA-<id>: control ends at the area entry).
     """
 
     chart = load_chart()
@@ -173,6 +175,12 @@ def build_airspace(assignable: list[str] | None = None) -> Airspace:
         if assignable is None and (area.top_ft or 0) < 30000:
             continue
         airspace.moas[area.identifier] = moa_from_chart(area)
+    for area in chart.military_areas:
+        if area.identifier in (test_areas or []):
+            moa = moa_from_chart(area)
+            moa.kind = "TEST"
+            moa.controller_position = f"AREA-{area.identifier}"
+            airspace.moas[area.identifier] = moa
 
     # Holding fixes: outside every published MOA/ACMI if possible,
     # otherwise (West Sea areas are contiguous) at least outside the
@@ -204,16 +212,92 @@ def build_airspace(assignable: list[str] | None = None) -> Airspace:
 WAO_MOA_POOLS: dict[str, list[str]] = {
     "WAO1": ["MOA 1", "MOA 88", "MOA 80", "MOA 16", "MOA 17", "MOA 18", "MOA 19H", "MOA 2H"],
     "WAO2": ["MOA 5", "MOA 6", "MOA 7", "MOA 8", "MOA 30H", "MOA 31H", "MOA 107", "MOA 9W"],
-    "WAO3": ["MOA 17", "MOA 15", "MOA 20", "MOA 19H", "MOA 25H", "MOA 21", "MOA 26H", "MOA 2H"],
+    "WAO3": ["MOA 17", "MOA 15", "MOA 20", "MOA 19H", "MOA 25H", "MOA 21", "MOA 3H", "MOA 2H"],
     "WAO5": ["MOA 5", "MOA 11", "MOA 2H", "MOA 3H", "MOA 6", "MOA 30H", "MOA 10", "MOA 27N"],
-    "WAO6": ["MOA 14", "MOA 11", "MOA 27S", "MOA 26H", "MOA 10", "MOA 13W", "MOA 27N", "MOA 12W", "MOA 9W", "MOA 3H"],
+    "WAO6": ["MOA 14", "MOA 11", "MOA 27S", "MOA 10", "MOA 13W", "MOA 27N", "MOA 12W", "MOA 9W", "MOA 3H"],
 }
+
+# ----------------------------------------------------------------------
+# Sacheon (사천): KT-1 training flies inside the 26 area and is not
+# managed by the WAO (and not counted in the national daily sorties).
+# Managed: 52nd test group sorties to the test area, and KT-1 IFR
+# deployments to Jungwon / Yecheon / Gwangju that touch and go and
+# return VFR (deployment WAO -> WAO6 -> Sacheon approach).
+# MOA 26H is the Sacheon area (removed from the fighter boards).
+# ----------------------------------------------------------------------
+SACHEON = "SACHEON"
+TEST_AREAS: dict[str, list[str]] = {"WAO6": ["MOA 26H"]}     # board position -> test areas
+TEST_GROUP_AREA = "MOA 26H"
+TEST_GROUP_SORTIES = (0, 3)                 # per day
+TEST_GROUP_AIRCRAFT = ["FA50", "KF16"]      # ASSUMPTION
+TEST_GROUP_CALLSIGNS = ["TROJAN"]           # SYNTHETIC
+KT1_DEPLOY_BASES = ["JUNGWON", "YECHEON", "GWANGJU"]
+KT1_RETURNS_PER_DAY = 10
+KT1_RETURN_WINDOW = (13 * 3600.0, 17.5 * 3600.0)   # afternoon touch-and-go, return VFR
+KT1_CALLSIGNS = ["CHIEF"]                   # SYNTHETIC
+
+
+# First turn after leaving the traffic pattern (장주이탈 후 첫 선회):
+# left by default; per-base exceptions here.
+DEFAULT_FIRST_TURN = "L"
+FIRST_TURN_OVERRIDES: dict[str, str | None] = {}
+
+
+def first_turn(base_id: str) -> str | None:
+    return FIRST_TURN_OVERRIDES.get(base_id, DEFAULT_FIRST_TURN)
+
+
+def approach_position(base_id: str) -> str:
+    return f"APP-{base_id}"
+
+
+def board_moas(position: str) -> list[str]:
+    """Fighter MOAs and test areas on a WAO's board."""
+    return list(WAO_MOA_POOLS.get(position, [])) + list(TEST_AREAS.get(position, []))
+
+
+def vfr_altitude(track_deg: float) -> float:
+    """
+    VFR cruising level below 10 000 ft (semicircular: 000-179 odd
+    thousands + 500, 180-359 even thousands + 500).
+    """
+
+    return 7500.0 if (track_deg % 360.0) < 180.0 else 8500.0
+
+
+def sector_of(airspace: Airspace, location: Location) -> str | None:
+    """
+    WAO sector of a location. ASSUMPTION: no published WAO sector
+    boundaries - the sector of the nearest fighter base.
+    """
+
+    from knowledge.geodesy import distance_nm
+
+    best = None
+    for base in airspace.bases.values():
+        d = distance_nm(base.location, location)
+        if best is None or d < best[0]:
+            best = (d, base.wao_position)
+    return best[1] if best else None
+
+
+def sector_margin_nm(airspace: Airspace, location: Location, position: str) -> float:
+    """
+    How far (NM) a location is from being in `position`'s sector
+    (0 or less: inside).
+    """
+
+    from knowledge.geodesy import distance_nm
+
+    own = min((distance_nm(b.location, location) for b in airspace.bases.values() if b.wao_position == position), default=1e9)
+    other = min((distance_nm(b.location, location) for b in airspace.bases.values() if b.wao_position != position), default=1e9)
+    return own - other
 
 # PLACEHOLDER aircraft types per base (performance table entries
 # KF16 / F15K / FA50 / F35A); replace with the unit's actual fleet.
 BASE_AIRCRAFT: dict[str, list[str]] = {
     "SEOSAN": ["KF16"],
-    "SUWON": ["FA50"],
+    "SUWON": ["F5E", "F5E", "F5F"],    # F-5E/F (user input)
     "WONJU": ["FA50"],
     "GANGNEUNG": ["KF16"],
     "GUNSAN": ["KF16"],
@@ -222,8 +306,26 @@ BASE_AIRCRAFT: dict[str, list[str]] = {
     "JUNGWON": ["KF16"],
     "YECHEON": ["FA50"],
     "DAEGU": ["F15K"],
-    "SACHEON": ["FA50"],
+    "SACHEON": ["FA50", "KF16"],      # 52nd test group (KT-1 not managed)
 }
+
+# Relative share of the national daily sorties. Daegu, Seosan and
+# Jungwon fly the main fighter fleets and launch more than the other
+# bases (user input); the factor 1.4 is an ASSUMPTION - edit here.
+MAIN_FLEET_WEIGHT = 1.4
+BASE_SORTIE_WEIGHT: dict[str, float] = {
+    "SEOSAN": MAIN_FLEET_WEIGHT,
+    "SUWON": 1.0,
+    "WONJU": 1.0,
+    "GANGNEUNG": 1.0,
+    "GUNSAN": 1.0,
+    "GWANGJU": 1.0,
+    "CHEONGJU": 1.0,
+    "JUNGWON": MAIN_FLEET_WEIGHT,
+    "YECHEON": 1.0,
+    "DAEGU": MAIN_FLEET_WEIGHT,
+}
+# Sacheon is not part of the national daily sorties (see above)
 
 # SYNTHETIC callsign prefixes per base (not real unit callsigns)
 BASE_CALLSIGNS: dict[str, list[str]] = {
@@ -237,11 +339,8 @@ BASE_CALLSIGNS: dict[str, list[str]] = {
     "JUNGWON": ["COBRA", "PYTHON"],
     "YECHEON": ["BLACK", "KNIGHT"],
     "DAEGU": ["SLAM", "TALON"],
-    "SACHEON": ["CHIEF", "TROJAN"],
+    "SACHEON": ["TROJAN"],
 }
-
-# callsign prefixes of other units occupying shared MOAs
-BACKGROUND_CALLSIGNS = ["MUSTANG", "JAGUAR", "LANCER", "RAPTOR", "PANTHER", "BOXER"]
 
 
 def wao_view(airspace: Airspace, position: str, margin_nm: float = 20.0):

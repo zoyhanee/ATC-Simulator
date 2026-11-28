@@ -1,80 +1,78 @@
 """
-Procedural flight schedule for a WAO training session.
+Day flight plans for all fighter wings and their conversion into the
+sorties of one training session.
 
+generate_day_plan
+-----------------
 * Take-offs per base follow the national time-of-day profile
   (scenario.sortie_plan: morning / afternoon waves, almost nothing at
   lunch and dinner) scaled to the base's daily sorties. Slots are
-  spaced evenly in "expected formations" (+-40 % jitter), so the
-  slot density follows the profile; each slot is one formation of
-  1 / 2 / 4 aircraft and the expected aircraft count matches.
-* The planner books a MOA for every formation: the nearest MOA of
-  the WAO pool that is free in the planned slot (ETA .. ETA +
-  mission time). When nothing is free, the MOA that frees first.
-* Plan disruption: with the difficulty's probability a formation
-  overruns its slot (short: 3 - 9 min -> the next sortie holds;
-  long: 11 - 25 min -> the WAO reassigns after 10 min of waiting).
-* Other units (shared MOAs): occupants at start and arrivals
-  during the session that take a MOA as soon as it is free; both
-  follow the same time-of-day profile.
+  spaced evenly in "expected formations" (+-40 % jitter); each slot is
+  one formation of 1 / 2 / 4 aircraft, so the expected aircraft count
+  matches the daily sorties.
+* Successive take-offs of a base are at least 2 min apart.
+* The planner books a MOA of the base's WAO board for every formation,
+  nationally (boards share MOAs): the nearest MOA free in the planned
+  slot; when none is free, the take-off is moved later to the MOA
+  that frees first.
+* Sacheon is not in the national volume (KT-1 training stays in the
+  26 area). Generated for it: 0 - 3 52nd test group sorties to the
+  test area (09:00 - 16:30) and about 10 single-ship KT-1 VFR returns
+  that touch and go at Jungwon / Yecheon / Gwangju in the afternoon.
+* Callsigns: formations "PREFIX A", single ships "PREFIX11".
+
+session_sorties
+---------------
+* sorties of the trainee WAO's bases taking off in the session window
+  are real departures handed to the trainee,
+* sorties of other wings (and own sorties launched before the session)
+  that use a MOA of the trainee's board occupy it at their planned
+  time - already in the MOA at the start, or arriving later as soon as
+  the MOA is free,
+* 52nd test sorties fly to the test area when the trainee is WAO6,
+* KT-1 VFR returns are flown when the trainee is on their hand-off
+  chain: deployment base WAO -> WAO6 -> Sacheon approach,
+* plan disruption: with the difficulty's probability a sortie overruns
+  its slot (short: 3 - 9 min -> the next sortie holds; long:
+  11 - 25 min -> the WAO reassigns after 10 min of waiting).
 """
 
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
 
-from knowledge.geodesy import distance_nm
 from operations.airspace import Airspace
 from operations.data.korea_mcrc import (
-    BACKGROUND_CALLSIGNS,
     BASE_AIRCRAFT,
     BASE_CALLSIGNS,
+    KT1_CALLSIGNS,
+    KT1_DEPLOY_BASES,
+    KT1_RETURN_WINDOW,
+    KT1_RETURNS_PER_DAY,
+    SACHEON,
+    TEST_GROUP_AIRCRAFT,
+    TEST_GROUP_AREA,
+    TEST_GROUP_CALLSIGNS,
+    TEST_GROUP_SORTIES,
+    approach_position,
 )
-from operations.sortie import Sortie
-from scenario.sortie_plan import (
-    DAILY_SORTIES,
-    DIFFICULTIES,
+from operations.day_plan import (
+    ALL_BASES,
     FLYING_DAY_END_S,
     FLYING_DAY_START_S,
-    FORMATION_MIX,
-    MEAN_FORMATION,
-    PROFILE_PEAK,
-    base_rate,
-    national_rate,
+    MOA_BUFFER_S,
+    WAO_OF_BASE,
+    DayPlan,
+    PlannedSortie,
+    pool_of,
+    transit_s,
 )
+from operations.sortie import Sortie
+from scenario.sortie_plan import FORMATION_MIX, MEAN_FORMATION, base_rate, national_allocation
 
-# mean national rate over the flying day (sorties / h)
-MEAN_NATIONAL_RATE = DAILY_SORTIES / ((FLYING_DAY_END_S - FLYING_DAY_START_S) / 3600.0)
 STEP_S = 30.0
-
-TRANSIT_SPEED_KT = 420.0
-DEPARTURE_ALLOWANCE_S = 300.0       # take-off to TCA exit / hand-off
 MISSION_TIME_S = (2100.0, 3000.0)   # 35 - 50 min in the MOA
-SLOT_BUFFER_S = 120.0
-LAST_TAKEOFF_MARGIN_S = 600.0
-
-
-@dataclass(slots=True)
-class _Slot:
-    start: float
-    end: float
-    callsign: str
-
-
-@dataclass(slots=True)
-class GeneratedSchedule:
-    sorties: list[Sortie] = field(default_factory=list)
-
-    @property
-    def own(self) -> list[Sortie]:
-        return [s for s in self.sorties if not s.initial_moa_occupant]
-
-    @property
-    def background(self) -> list[Sortie]:
-        return [s for s in self.sorties if s.initial_moa_occupant]
-
-    def aircraft_count(self) -> int:
-        return sum(s.formation_size for s in self.own)
+MAX_PLAN_DELAY_S = 1800.0
 
 
 def _formation_size(rng: random.Random) -> int:
@@ -87,145 +85,185 @@ def _formation_size(rng: random.Random) -> int:
     return 2
 
 
-class _Callsigns:
-    def __init__(self, rng: random.Random) -> None:
-        self.rng = rng
-        self.used: set[str] = set()
+def takeoff_slots(daily: float, rng: random.Random) -> list[float]:
+    """
+    Take-off times (local seconds) of one base over the flying day.
+    """
 
-    def make(self, prefixes: list[str]) -> str:
-        for _ in range(500):
-            name = f"{self.rng.choice(prefixes)}{self.rng.randint(1, 9)}{self.rng.randint(1, 4)}"
-            if name not in self.used:
-                self.used.add(name)
-                return name
-        name = f"{prefixes[0]}{len(self.used)}"
-        self.used.add(name)
-        return name
+    if daily <= 0:
+        return []
+    grid = [FLYING_DAY_START_S]
+    cumulative = [0.0]
+    t = FLYING_DAY_START_S
+    while t < FLYING_DAY_END_S:
+        rate = base_rate(daily, t) / MEAN_FORMATION  # formations / h
+        t += STEP_S
+        grid.append(t)
+        cumulative.append(cumulative[-1] + rate * STEP_S / 3600.0)
+    times = []
+    target = rng.uniform(0.0, 1.0)
+    index = 1
+    while target < cumulative[-1]:
+        while cumulative[index] < target:
+            index += 1
+        c0, c1 = cumulative[index - 1], cumulative[index]
+        frac = (target - c0) / (c1 - c0) if c1 > c0 else 0.0
+        times.append(grid[index - 1] + frac * STEP_S)
+        target += rng.uniform(0.6, 1.4)
+    return times
 
 
-def generate_schedule(
-    airspace: Airspace,
-    position: str,
-    daily_sorties: dict[str, float],
-    difficulty: str,
-    start_clock_s: float,
-    duration_s: float,
-    rng: random.Random,
-) -> GeneratedSchedule:
-    params = DIFFICULTIES[difficulty]
-    wao = airspace.wao_positions[position]
-    moas = list(airspace.moas.values())
-    callsigns = _Callsigns(rng)
-    slots: dict[str, list[_Slot]] = {m.identifier: [] for m in moas}
-    schedule = GeneratedSchedule()
+def generate_day_plan(
+    difficulty: str = "NORMAL",
+    seed: int = 0,
+    daily_overrides: dict[str, float] | None = None,
+) -> DayPlan:
+    rng = random.Random(f"day/{difficulty}/{seed}")
+    daily = national_allocation(difficulty)
+    for base, value in (daily_overrides or {}).items():
+        if base in daily:
+            daily[base] = float(value)
+    plan = DayPlan(difficulty=difficulty, seed=seed, source="AUTO")
+    plan.generation = {"difficulty": difficulty, "seed": seed, "daily": dict(daily)}
 
-    def free_at(moa_id: str, start: float, end: float) -> bool:
-        return all(s.end + SLOT_BUFFER_S <= start or s.start >= end + SLOT_BUFFER_S for s in slots[moa_id])
+    events = sorted((t, base) for base in ALL_BASES if base in daily for t in takeoff_slots(daily[base], rng))
+    booked: dict[str, list[tuple[float, float]]] = {}
 
     def first_free(moa_id: str, after: float, length: float) -> float:
         t = after
-        for slot in sorted(slots[moa_id], key=lambda s: s.start):
-            if slot.end + SLOT_BUFFER_S <= t or slot.start >= t + length + SLOT_BUFFER_S:
+        for start, end in sorted(booked.get(moa_id, [])):
+            if end + MOA_BUFFER_S <= t or start >= t + length + MOA_BUFFER_S:
                 continue
-            t = max(t, slot.end + SLOT_BUFFER_S)
+            t = max(t, end + MOA_BUFFER_S)
         return t
 
-    # -- other units already working in the MOAs at T+0 ---------------
-    # busier waves -> more MOAs taken (average of the last 45 min)
-    recent = sum(national_rate(start_clock_s - k * 300.0) for k in range(1, 10)) / 9.0
-    occupancy = min(0.9, params.background_factor * min(1.6, recent / MEAN_NATIONAL_RATE))
-    for moa in moas:
-        if rng.random() >= occupancy:
+    for takeoff, base in events:
+        mission = round(rng.uniform(*MISSION_TIME_S) / 60.0) * 60.0
+        slot = plan.free_takeoff_slot(base, takeoff)
+        if slot is None:
             continue
-        release = rng.uniform(300.0, 2700.0)
-        callsign = callsigns.make(BACKGROUND_CALLSIGNS)
-        sortie = Sortie(
-            callsign=callsign, base_id=wao.base_ids[0], aircraft_type=rng.choice(["KF16", "F15K", "FA50"]),
-            formation_size=rng.choice([2, 2, 4]), planned_moa=moa.identifier,
-            takeoff_time=-1800.0, mission_duration_s=release + 1800.0,
-            initial_moa_occupant=True, occupant_release_time=release,
-        )
-        if rng.random() < params.overrun_probability:
-            sortie.overrun_s = _overrun(rng)
-            sortie.overrun_notice_s = rng.uniform(240.0, min(600.0, max(240.0, release - 60.0)))
-        slots[moa.identifier].append(_Slot(-1800.0, release, callsign))
-        schedule.sorties.append(sortie)
+        pool = sorted(pool_of(base), key=lambda m: transit_s(base, m))
+        best = None
+        for rank, moa_id in enumerate(pool):
+            eta = slot + transit_s(base, moa_id)
+            delay = first_free(moa_id, eta, mission) - eta
+            key = (delay > 0, delay, rank)
+            if best is None or key < best[0]:
+                best = (key, moa_id, delay)
+        _, moa_id, delay = best
+        if delay > 0:
+            if delay > MAX_PLAN_DELAY_S:
+                continue
+            slot = plan.free_takeoff_slot(base, slot + delay)
+            if slot is None:
+                continue
+        size = _formation_size(rng)
+        entry = plan.add(PlannedSortie(
+            entry_id=0,
+            callsign=plan.unique_callsign(rng.choice(BASE_CALLSIGNS.get(base, ["FIGHTER"])), formation=size > 1),
+            base_id=base,
+            aircraft_type=rng.choice(BASE_AIRCRAFT.get(base, ["KF16"])),
+            formation_size=size,
+            takeoff_s=round(slot),
+            planned_moa=moa_id,
+            mission_s=mission,
+        ))
+        booked.setdefault(moa_id, []).append((entry.entry_s, entry.end_s))
+    _sacheon(plan, rng)
+    plan.source = "AUTO"
+    plan.confirmed = False
+    return plan
 
-    # -- own sorties: take-off slots following the daily profile -----
-    last_takeoff = max(60.0, duration_s - LAST_TAKEOFF_MARGIN_S)
-    events: list[tuple[float, str]] = []
-    for base_id in wao.base_ids:
-        daily = max(0.0, daily_sorties.get(base_id, 0.0))
-        if daily <= 0.0:
+
+def _sacheon(plan: DayPlan, rng: random.Random) -> None:
+    """
+    Sacheon sorties managed by the WAO: 52nd test group and KT-1 VFR
+    returns from deployments.
+    """
+
+    for _ in range(rng.randint(*TEST_GROUP_SORTIES)):
+        slot = plan.free_takeoff_slot(SACHEON, rng.uniform(9 * 3600.0, 16.5 * 3600.0))
+        if slot is None:
             continue
-        # cumulative expected formations on a 30 s grid
-        grid = [0.0]
-        cumulative = [0.0]
-        t = 0.0
-        while t < last_takeoff:
-            rate = base_rate(daily, start_clock_s + t) / MEAN_FORMATION  # formations / h
-            t += STEP_S
-            grid.append(t)
-            cumulative.append(cumulative[-1] + rate * STEP_S / 3600.0)
-        target = rng.uniform(0.0, 1.0)                   # random phase
-        index = 1
-        while target < cumulative[-1]:
-            while cumulative[index] < target:
-                index += 1
-            c0, c1 = cumulative[index - 1], cumulative[index]
-            frac = (target - c0) / (c1 - c0) if c1 > c0 else 0.0
-            events.append((30.0 + grid[index - 1] + frac * STEP_S, base_id))
-            target += rng.uniform(0.6, 1.4)              # jittered slots
-    events.sort()
+        size = 2 if rng.random() < 0.2 else 1
+        plan.add(PlannedSortie(
+            entry_id=0, callsign=plan.unique_callsign(TEST_GROUP_CALLSIGNS[0], formation=size > 1),
+            base_id=SACHEON, aircraft_type=rng.choice(TEST_GROUP_AIRCRAFT), formation_size=size,
+            takeoff_s=round(slot), planned_moa=TEST_GROUP_AREA,
+            mission_s=round(rng.uniform(1800.0, 3600.0) / 60.0) * 60.0, kind="TEST",
+        ))
+    count = max(0, KT1_RETURNS_PER_DAY + rng.randint(-2, 2))
+    for _ in range(count):
+        deploy = rng.choice(KT1_DEPLOY_BASES)
+        slot = plan.free_takeoff_slot(deploy, rng.uniform(*KT1_RETURN_WINDOW))
+        if slot is None:
+            continue
+        plan.add(PlannedSortie(
+            entry_id=0, callsign=plan.unique_callsign(KT1_CALLSIGNS[0]), base_id=SACHEON,
+            aircraft_type="KT1", formation_size=1, takeoff_s=round(slot), planned_moa="",
+            mission_s=0.0, kind="KT1_RTB", deploy_base=deploy,
+        ))
 
-    for takeoff, base_id in events:
-        base = airspace.bases[base_id]
-        mission = rng.uniform(*MISSION_TIME_S)
-        ranked = sorted(moas, key=lambda m: distance_nm(base.location, m.entry.location))
 
-        def eta(moa) -> float:
-            return takeoff + DEPARTURE_ALLOWANCE_S + distance_nm(base.location, moa.entry.location) / TRANSIT_SPEED_KT * 3600.0
+def kt1_chain(deploy_base: str) -> list[str]:
+    """Hand-off chain of a KT-1 VFR return to Sacheon."""
+    first = WAO_OF_BASE[deploy_base]
+    chain = [first]
+    if first != WAO_OF_BASE[SACHEON]:
+        chain.append(WAO_OF_BASE[SACHEON])
+    return chain + [approach_position(SACHEON)]
 
-        chosen = next((m for m in ranked if free_at(m.identifier, eta(m), eta(m) + mission)), None)
-        if chosen is None:
-            chosen = min(ranked, key=lambda m: first_free(m.identifier, eta(m), mission))
-        start = max(eta(chosen), first_free(chosen.identifier, eta(chosen), mission))
-        callsign = callsigns.make(BASE_CALLSIGNS.get(base_id, ["FIGHTER"]))
-        sortie = Sortie(
-            callsign=callsign,
-            base_id=base_id,
-            aircraft_type=rng.choice(BASE_AIRCRAFT.get(base_id, ["KF16"])),
-            formation_size=_formation_size(rng),
-            planned_moa=chosen.identifier,
-            takeoff_time=round(takeoff, 1),
-            mission_duration_s=round(mission, 1),
-        )
-        if rng.random() < params.overrun_probability:
+
+def session_sorties(
+    plan: DayPlan,
+    position: str,
+    airspace: Airspace,
+    start_clock_s: float,
+    duration_s: float,
+    overrun_probability: float,
+    rng: random.Random,
+) -> list[Sortie]:
+    end_clock = start_clock_s + duration_s
+    board = set(airspace.moas)
+    sorties: list[Sortie] = []
+    for entry in sorted(plan.entries, key=lambda e: (e.takeoff_s, e.entry_id)):
+        own = WAO_OF_BASE.get(entry.base_id) == position
+        in_window = start_clock_s <= entry.takeoff_s < end_clock
+        if entry.kind == "KT1_RTB":
+            chain = kt1_chain(entry.deploy_base)
+            if position in chain and in_window:
+                sorties.append(Sortie(
+                    callsign=entry.callsign, base_id=entry.deploy_base, aircraft_type=entry.aircraft_type,
+                    formation_size=1, planned_moa="", takeoff_time=entry.takeoff_s - start_clock_s,
+                    mission_duration_s=0.0, kind="TRANSIT", destination_base=entry.base_id,
+                    handoff_chain=chain,
+                ))
+            continue
+        if entry.kind == "TEST" and not (own and in_window):
+            continue
+        if own and in_window:
+            sortie = Sortie(
+                callsign=entry.callsign, base_id=entry.base_id, aircraft_type=entry.aircraft_type,
+                formation_size=entry.formation_size, planned_moa=entry.planned_moa,
+                takeoff_time=entry.takeoff_s - start_clock_s, mission_duration_s=entry.mission_s,
+                kind=entry.kind,
+            )
+        elif entry.planned_moa in board and entry.end_s > start_clock_s and entry.entry_s < end_clock:
+            in_moa = entry.entry_s <= start_clock_s
+            sortie = Sortie(
+                callsign=entry.callsign, base_id=entry.base_id, aircraft_type=entry.aircraft_type,
+                formation_size=entry.formation_size, planned_moa=entry.planned_moa,
+                takeoff_time=entry.entry_s - start_clock_s, mission_duration_s=entry.mission_s,
+                initial_moa_occupant=True,
+                occupant_release_time=(entry.end_s - start_clock_s) if in_moa else None,
+            )
+        else:
+            continue
+        if rng.random() < overrun_probability:
             sortie.overrun_s = _overrun(rng)
             sortie.overrun_notice_s = rng.uniform(240.0, 600.0)
-        slots[chosen.identifier].append(_Slot(start, start + mission, callsign))
-        schedule.sorties.append(sortie)
-
-    # -- other units arriving in shared MOAs during the session -------
-    # thinning: candidate arrivals at the peak rate, kept with
-    # probability profile(t) / peak
-    peak_per_hour = params.background_factor * len(moas) * 0.25 * PROFILE_PEAK / MEAN_NATIONAL_RATE
-    t = 300.0 + rng.expovariate(max(peak_per_hour, 1e-6) / 3600.0)
-    while t < duration_s - 300.0 and peak_per_hour > 0:
-        if rng.random() < national_rate(start_clock_s + t) / PROFILE_PEAK:
-            moa = rng.choice(moas)
-            mission = rng.uniform(*MISSION_TIME_S)
-            sortie = Sortie(
-                callsign=callsigns.make(BACKGROUND_CALLSIGNS),
-                base_id=wao.base_ids[0], aircraft_type=rng.choice(["KF16", "F15K", "FA50"]),
-                formation_size=rng.choice([2, 2, 4]), planned_moa=moa.identifier,
-                takeoff_time=round(t, 1), mission_duration_s=round(mission, 1),
-                initial_moa_occupant=True,
-            )
-            schedule.sorties.append(sortie)
-        t += rng.expovariate(peak_per_hour / 3600.0)
-
-    return schedule
+        sorties.append(sortie)
+    return sorties
 
 
 def _overrun(rng: random.Random) -> float:

@@ -84,14 +84,14 @@ class WAOScenario(BaseScenario):
                 occupant_release_time=650.0,
             ),
             Sortie(
-                callsign="COBRA21", base_id="SUWON", aircraft_type="F15K",
+                callsign="COBRA21", base_id="SUWON", aircraft_type="F5E",
                 formation_size=2, planned_moa="MOA 88", takeoff_time=-1800.0,
                 mission_duration_s=2700.0, initial_moa_occupant=True,
                 occupant_release_time=700.0,
             ),
             # WAO1 sorties
             Sortie(
-                callsign="FALCON01", base_id="SUWON", aircraft_type="KF16",
+                callsign="FALCON01", base_id="SUWON", aircraft_type="F5E",
                 formation_size=2, planned_moa="MOA 1",
                 takeoff_time=120.0 + jitter(20), mission_duration_s=2700.0,
             ),
@@ -106,7 +106,7 @@ class WAOScenario(BaseScenario):
                 takeoff_time=900.0 + jitter(30), mission_duration_s=2400.0,
             ),
             Sortie(
-                callsign="TIGER31", base_id="SUWON", aircraft_type="F15K",
+                callsign="TIGER31", base_id="SUWON", aircraft_type="F5F",
                 formation_size=2, planned_moa="MOA 1",
                 takeoff_time=1900.0 + jitter(30), mission_duration_s=2400.0,
             ),

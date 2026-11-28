@@ -18,11 +18,14 @@ class ControllerRunner:
     ) -> None:
         self.controllers = controllers
         self.command_queue = command_queue
+        # decisions of the last run (recorded by the engine)
+        self.decisions: list = []
 
     def run(
         self,
         observation: Observation,
     ) -> None:
+        self.decisions = []
         for controller in self.controllers:
             if not controller.enabled:
                 continue
@@ -38,3 +41,6 @@ class ControllerRunner:
                     except AttributeError:
                         pass
                 self.command_queue.push(command)
+            drain = getattr(controller, "drain_decisions", None)
+            if callable(drain):
+                self.decisions.extend(drain())

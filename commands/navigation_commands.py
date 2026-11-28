@@ -112,4 +112,6 @@ class HoldCommand(BaseCommand):
         aircraft.nav_mode = NavMode.HOLD
 
         if self.speed is not None:
+            aircraft.state.cruise_speed = False
+            aircraft.state.target_mach = None
             aircraft.state.target_speed = self.speed

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass, field
 
 from knowledge.location import Location
@@ -34,8 +35,22 @@ class AircraftState:
 
     target_speed: float | None = None
 
+    # Assigned Mach (overrides target_speed; converted with altitude)
+    target_mach: float | None = None
+
+    # True: keep the type's normal cruise speed (cruise Mach) - the
+    # default for military aircraft until a speed is assigned
+    cruise_speed: bool = False
+
     # "L" / "R" forces the turn direction, None = shortest turn
     turn_direction: str | None = None
 
     # Remaining endurance in minutes (None = not modelled)
     fuel_minutes: float | None = None
+
+    def copy(self) -> "AircraftState":
+        """Independent copy (all fields are immutable values)."""
+        return copy(self)
+
+    def __deepcopy__(self, memo) -> "AircraftState":
+        return copy(self)

@@ -29,6 +29,8 @@ from scenario.sortie_plan import (
     MEAN_FORMATION,
     base_rate,
     default_daily,
+    national_allocation,
+    national_equivalent,
     fmt_clock,
     sorties_between,
 )
@@ -88,9 +90,10 @@ class SetupScreen:
         self.visible = False
 
     def _bases(self) -> list[str]:
+        """Wings of the position counted in the daily sorties (not Sacheon)."""
         for p in WAO_POSITIONS:
             if p.identifier == self.config.position:
-                return list(p.base_ids)
+                return [b for b in p.base_ids if b != "SACHEON"]
         return []
 
     def _ensure_daily(self) -> None:
@@ -120,8 +123,17 @@ class SetupScreen:
         self.config.start_clock_s = min(FLYING_DAY_END_S - 1800.0, max(FLYING_DAY_START_S, value))
 
     def start(self) -> None:
+        """
+        WAO sessions: on to the day flight-plan editor (the plan is
+        confirmed there, then the simulation starts). Other
+        scenarios start at once.
+        """
+
         self.visible = False
-        self.app.apply_setup(self.scenario, replace(self.config), self.traffic_mode, self.ai)
+        if self.generated:
+            self.app.plan_editor.open(self.scenario, replace(self.config), self.traffic_mode, self.ai)
+        else:
+            self.app.apply_setup(self.scenario, replace(self.config), self.traffic_mode, self.ai)
 
     def _draw_profile(self, x0: int, y: int, width: int, daily_total: float) -> int:
         """
@@ -229,8 +241,8 @@ class SetupScreen:
         d = DIFFICULTIES[self.config.difficulty]
         if enabled:
             text(
-                f"전국 일 {d.national_daily:.0f} 쏘티 (기지당 {d.national_daily / 11:.0f}) · 임무 연장(재배정/대기 유발) {d.overrun_probability:.0%}"
-                f" · 시작 시 타 부대 MOA 점유 {d.background_factor:.0%} · 생성 민항기 {d.civil_per_hour:g}/h",
+                f"전국 일 {d.national_daily:.0f} 쏘티 (대구·서산·중원 {national_allocation(self.config.difficulty)['DAEGU']:.0f}, 그 외 {national_allocation(self.config.difficulty)['SUWON']:.0f}) · 임무 연장(재배정/대기 유발) {d.overrun_probability:.0%}"
+                f" · 생성 민항기 {d.civil_per_hour:g}/h",
                 (x0 + 110, y + 54), theme.TEXT_DIM, small,
             )
         y += 78
@@ -267,17 +279,25 @@ class SetupScreen:
             text(f"{totals[1]:4.1f}", (cols[3], y + 2), theme.OWN)
             text(f"{totals[2]:4.1f}", (cols[4], y + 2), theme.OWN)
             text(f"{totals[3]:5.1f} 쏘티 ≈ {totals[3] / MEAN_FORMATION:.0f} 편조", (cols[5], y + 2), theme.OWN)
-            national = totals[0] / max(1, len(self._bases())) * 11
+            national = national_equivalent(cfg.daily_sorties)
             color = theme.ALERT if national > DAILY_SORTIES else theme.TEXT_DIM
             note = " > 720 드묾" if national > DAILY_SORTIES else ""
             text(f"전국 환산 일 {national:.0f}{note}", (cols[1], y + 4), color, small)
             y += 28
+            if cfg.position == "WAO6":
+                text("사천 RKPS: KT-1(26공역)은 일 쏘티·관제 대상 제외 · 52전대 시험비행 0~3 (시험공역 MOA 26H) · "
+                     "KT-1 VFR 복귀 약 10 (중원·예천·광주 전개 후 단기)", (cols[0], y - 4), theme.TEXT_DIM, small)
+                y += 18
+            elif cfg.position in ("WAO3", "WAO5"):
+                text("KT-1 VFR 복귀(사천행, 단기): 광주/중원 전개 후 터치앤고 → 받아서 WAO6에 이양",
+                     (cols[0], y - 4), theme.TEXT_DIM, small)
+                y += 18
             y = self._draw_profile(x0, y, width - 40, sum(cfg.daily_sorties.values()))
         else:
             y += 26
         text(
             f"기준: 평시 전국 일 450-500 쏘티(보통 475), 최대 720. {fmt_clock(FLYING_DAY_START_S)}-{fmt_clock(FLYING_DAY_END_S)} 비행,"
-            f" 점심·저녁 거의 없음, 720일 때 피크 전국 {max(HOURLY_PROFILE.values()):.0f}/h. 11개 기지 분담, 편조 평균 {MEAN_FORMATION:.1f}대.",
+            f" 점심·저녁 거의 없음, 720일 때 피크 전국 {max(HOURLY_PROFILE.values()):.0f}/h. 10개 비행단 분담(주력 1.4배, 사천 제외), 편조 평균 {MEAN_FORMATION:.1f}대.",
             (x0, y), theme.TEXT_DIM, small,
         )
         y += 30
@@ -310,9 +330,26 @@ class SetupScreen:
         y += 34
         if self.traffic_mode == "LIVE" and wao_like:
             text("LIVE: 실시간 진행(x1 고정), 시작 시각은 표시용입니다.", (x0 + 400, y - 4), theme.ALERT, small)
+            y += 14
+        text("관측(레이더)", (x0, y + 3), theme.TEXT_DIM, small)
+        app._button((x0 + 110, y, 80, 24), "RADAR", lambda: setattr(self.config, "observation", "RADAR"),
+                    enabled=self.generated, active=self.generated and self.config.observation == "RADAR")
+        app._button((x0 + 194, y, 80, 24), "IDEAL", lambda: setattr(self.config, "observation", "IDEAL"),
+                    enabled=self.generated, active=self.generated and self.config.observation == "IDEAL")
+        text("RADAR: 4초 갱신(방위각별 시차), 위치 오차 0.08 NM, 고도 100 ft 단위, 커버리지 밖 미표시 · IDEAL: 실제값",
+             (x0 + 290, y + 4), theme.TEXT_DIM, small)
+        y += 34
 
         # -- actions ----------------------------------------------------
         by = box.bottom - 44
-        app._button((box.right - 260, by, 120, 30), "START (Enter)", self.start)
+        label = "NEXT: FLIGHT PLAN" if self.generated else "START (Enter)"
+        app._button((box.right - 290, by, 150, 30), label, self.start)
+        plan = getattr(app, "day_plan", None)
+        if self.generated:
+            if plan is None or plan.source == "AUTO":
+                state = "다음 화면에서 위 설정으로 전 비행단 하루 계획을 자동 생성한 뒤 입력·수정·삭제하고 확정합니다."
+            else:
+                state = f"편집된 비행계획 사용 ({plan.source}, {len(plan.entries)} 편조) - 다음 화면에서 AUTO GEN으로 다시 생성 가능"
+            text(state, (x0, by - 22), theme.OWN, small)
         app._button((box.right - 132, by, 112, 30), "CLOSE (Esc)", self.close)
         text("ADIZ 자동 식별: KADIZ 내 민항기 F · JADIZ J · CADIZ C (팝업 AUTO로 복귀)", (x0, by + 8), theme.TEXT_DIM, small)

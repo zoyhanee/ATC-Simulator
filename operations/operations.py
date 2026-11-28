@@ -92,6 +92,9 @@ class TrackInfo:
     identity: str = "U"
     origin: str | None = None
     destination: str | None = None
+    sortie_kind: str | None = None          # MOA / TEST / TRANSIT
+    destination_base: str | None = None     # TRANSIT
+    next_position: str | None = None        # who the owner hands it to
 
 
 @dataclass(slots=True)
@@ -114,6 +117,7 @@ class OperationsConfig:
     weapons_controller_accept_delay_s: float = 5.0
     departure_climb_limit_ft: float = 15000.0
     departure_speed_kt: float = 350.0
+    approach_accept_radius_nm: float = 30.0
     # Scheduled sorties reserve their planned MOA this long before
     # take-off (inf: the whole schedule is booked at start)
     reservation_lead_s: float = float("inf")
@@ -350,9 +354,15 @@ class Operations:
             wind=state.wind.label(),
         )
 
-    def set_wind(self, world: World, base_id: str, wind: SurfaceWind) -> None:
+    def set_wind(self, world: World, base_id: str, wind: SurfaceWind, source: str = "INSTRUCTOR") -> None:
         state = self.runways[base_id]
+        previous = state.wind
         state.wind = wind
+        self.emit(
+            world, EventKind.WIND_CHANGED, source=source, base=base_id,
+            previous=previous.label(), wind=wind.label(),
+            direction_deg=round(wind.direction_deg, 1), speed_kt=round(wind.speed_kt, 1),
+        )
         if not state.manual:
             previous = state.active.label if state.active else None
             state.active = self._auto_runway(base_id, wind, previous)
@@ -375,13 +385,23 @@ class Operations:
         for a departure from `base_id` toward `moa`.
         """
 
+        return self.departure_geometry_to(base_id, moa.entry.location)
+
+    def departure_geometry_to(self, base_id: str, target: Location):
         base = self.airspace.bases[base_id]
         state = self.runways.get(base_id)
         chart = self.airspace.chart
         tca = chart.tca(base.tca_id) if chart is not None and base.tca_id else None
         if state is not None and state.active is not None:
+            from operations.data.korea_mcrc import first_turn
+            from knowledge.atmosphere import turn_rate_dps
+            import math as _math
+
+            # pattern exit at departure speed, 60 deg of bank
+            speed = self.config.departure_speed_kt
+            radius = speed / 3600.0 / _math.radians(turn_rate_dps(speed, 60.0))
             location, heading = departure_handoff_point(
-                state.active, moa.entry.location, tca
+                state.active, target, tca, first_turn=first_turn(base_id), turn_radius_nm=radius,
             )
             limit = self.config.departure_climb_limit_ft
             if tca is not None:
@@ -389,7 +409,7 @@ class Operations:
             return location, heading, limit, state.active.label
         fix = base.departure_handoff
         location = fix.location if fix is not None else base.location
-        heading = initial_bearing_deg(base.location, moa.entry.location)
+        heading = initial_bearing_deg(base.location, target)
         return location, heading, self.config.departure_climb_limit_ft, None
 
     # ------------------------------------------------------------------
@@ -402,8 +422,13 @@ class Operations:
         """
 
         self._reserve_upcoming()
-        for sortie in self.sorties.values():
-            if sortie.initial_moa_occupant and sortie.takeoff_time <= 0.0:
+        occupants = sorted(
+            (s for s in self.sorties.values() if s.initial_moa_occupant and s.takeoff_time <= 0.0),
+            key=lambda s: s.takeoff_time,
+        )
+        for sortie in occupants:
+            # one occupant per MOA; a later one waits until it is free
+            if self.board.status(sortie.assigned_moa).occupant is None:
                 self._place_occupant(world, sortie)
 
     def _reserve_upcoming(self) -> None:
@@ -416,6 +441,8 @@ class Operations:
         lead = self.config.reservation_lead_s
         for sortie in self.sorties.values():
             if sortie.initial_moa_occupant or sortie.status is not SortieStatus.SCHEDULED:
+                continue
+            if sortie.kind == "TRANSIT" or sortie.assigned_moa not in self.airspace.moas:
                 continue
             if sortie.takeoff_time - self.now > lead:
                 continue
@@ -509,6 +536,7 @@ class Operations:
         self._reserve_upcoming()
         self._place_late_occupants(world)
         self._spawn_sorties(world)
+        self._transit_traffic(world)
         self._spawn_civil(world)
         if self.live_traffic is not None:
             self.live_traffic.update(world, self)
@@ -541,6 +569,8 @@ class Operations:
         perf = aircraft.performance
         aircraft.state.ground_speed = speed if speed is not None else perf.cruise_speed_kt
         aircraft.state.target_speed = aircraft.state.ground_speed
+        # military: normal cruise speed (cruise Mach) until assigned
+        aircraft.state.cruise_speed = True
         aircraft.state.fuel_minutes = perf.endurance_min
         sortie.aircraft_id = aircraft.id
         self._sortie_by_aircraft[aircraft.id] = sortie
@@ -556,10 +586,20 @@ class Operations:
                 continue
 
             base = self.airspace.bases[sortie.base_id]
-            moa = self.airspace.moas[sortie.assigned_moa]
-            location, heading, climb_limit, runway = self.departure_geometry(
-                base.identifier, moa
-            )
+            transit = sortie.kind == "TRANSIT"
+            if transit:
+                destination = self.airspace.bases[sortie.destination_base]
+                target = destination.location
+            else:
+                target = self.airspace.moas[sortie.assigned_moa].entry.location
+            location, heading, climb_limit, runway = self.departure_geometry_to(base.identifier, target)
+            speed = self.config.departure_speed_kt
+            if transit:
+                from operations.data.korea_mcrc import vfr_altitude
+                from knowledge.aircraft_performance import get_performance
+
+                climb_limit = min(climb_limit, vfr_altitude(initial_bearing_deg(location, target)))
+                speed = get_performance(sortie.aircraft_type).cruise_speed_kt
             aircraft = self._create_military(
                 sortie,
                 location=Location(
@@ -568,8 +608,11 @@ class Operations:
                     altitude=max(3000.0, climb_limit - 2000.0),
                 ),
                 heading=heading,
-                speed=self.config.departure_speed_kt,
+                speed=speed,
             )
+            if transit:
+                aircraft.metadata["destination"] = destination.icao
+                aircraft.metadata["flight_rules"] = "VFR"
             # Assume ~10 minutes of fuel used before hand-off.
             aircraft.state.fuel_minutes = max(
                 0.0, aircraft.performance.endurance_min - 10.0
@@ -582,7 +625,8 @@ class Operations:
             dep = departure_position(base.identifier)
             self.handoff.assign(aircraft.id, dep)
             sortie.status = SortieStatus.DEPARTURE
-            self.board.reserve(sortie.assigned_moa, sortie.callsign)
+            if not transit:
+                self.board.reserve(sortie.assigned_moa, sortie.callsign)
 
             self.emit(
                 world,
@@ -597,7 +641,7 @@ class Operations:
                 runway=runway,
             )
 
-            to_position = base.wao_position
+            to_position = sortie.handoff_chain[0] if transit and sortie.handoff_chain else base.wao_position
             self.handoff.offer(aircraft.id, dep, to_position, self.now)
             self.emit(
                 world,
@@ -607,6 +651,112 @@ class Operations:
                 from_position=dep,
                 to_position=to_position,
             )
+
+    # ------------------------------------------------------------------
+    # Transit flights (KT-1 VFR returns): hand-off chain
+    # ------------------------------------------------------------------
+
+    def next_position(self, aircraft_id: UUID) -> str | None:
+        """
+        Position the current owner hands the aircraft to next:
+        transit -> next position of its chain, MOA / test sortie ->
+        the area's weapons controller / area position.
+        """
+
+        sortie = self.sortie_for(aircraft_id)
+        if sortie is None:
+            return None
+        if sortie.kind == "TRANSIT":
+            owner = self.handoff.owner(aircraft_id)
+            chain = sortie.handoff_chain
+            if owner in chain:
+                index = chain.index(owner)
+                return chain[index + 1] if index + 1 < len(chain) else None
+            return chain[0] if chain else None
+        moa = self.airspace.moas.get(sortie.assigned_moa)
+        return moa.controller_position if moa else None
+
+    def transit_ready_for(self, aircraft: Aircraft, position: str, margin_nm: float = 0.0) -> bool:
+        """
+        Can `position` take the transit aircraft: an approach within
+        30 NM of the destination, a WAO when the aircraft is in (or
+        within `margin_nm` of) its sector (sector = nearest fighter
+        base, see korea_mcrc.sector_of).
+        """
+
+        from operations.data.korea_mcrc import sector_margin_nm
+
+        sortie = self.sortie_for(aircraft.id)
+        if position.startswith("APP-"):
+            base = self.airspace.bases.get(position[4:])
+            if base is None:
+                return False
+            return distance_nm(aircraft.state.location, base.location) <= self.config.approach_accept_radius_nm
+        if position in self.airspace.wao_positions:
+            return sector_margin_nm(self.airspace, aircraft.state.location, position) <= margin_nm
+        return sortie is not None
+
+    def _transit_traffic(self, world: World) -> None:
+        from knowledge.aircraft_performance import get_performance
+        from operations.data.korea_mcrc import vfr_altitude
+
+        for sortie in self.sorties.values():
+            if sortie.kind != "TRANSIT" or sortie.aircraft_id is None:
+                continue
+            if sortie.status in (SortieStatus.SCHEDULED, SortieStatus.COMPLETE):
+                continue
+            aircraft = world.get_entity(sortie.aircraft_id)
+            if not isinstance(aircraft, Aircraft):
+                continue
+            destination = self.airspace.bases[sortie.destination_base]
+            owner = self.handoff.owner(aircraft.id)
+            offered = self.handoff.offered_to(aircraft.id)
+
+            # simulated positions (other WAOs, approach) take their offers
+            if offered is not None and offered != self.trainee_position:
+                offered_at = self.handoff.offered_at(aircraft.id) or self.now
+                if (
+                    self.now - offered_at >= self.config.weapons_controller_accept_delay_s
+                    and self.transit_ready_for(aircraft, offered, margin_nm=15.0)
+                ):
+                    previous = self.handoff.accept(aircraft.id, offered)
+                    if previous == self.trainee_position:
+                        sortie.status = SortieStatus.HANDED_OFF
+                    elif sortie.status is SortieStatus.DEPARTURE:
+                        sortie.status = SortieStatus.WAO
+                    self.emit(
+                        world, EventKind.HANDOFF_ACCEPTED, source=offered,
+                        callsign=sortie.callsign, from_position=previous, to_position=offered,
+                        delay_s=round(self.now - offered_at, 1),
+                    )
+                    owner, offered = offered, None
+
+            if owner is None or owner == self.trainee_position or owner.startswith("DEP-"):
+                continue
+            # simulated controller: direct to the destination, VFR level
+            bearing = initial_bearing_deg(aircraft.state.location, destination.location)
+            distance = distance_nm(aircraft.state.location, destination.location)
+            aircraft.nav_mode = NavMode.HEADING
+            aircraft.navigation = None
+            aircraft.holding = None
+            aircraft.state.target_heading = bearing
+            aircraft.state.turn_direction = None
+            aircraft.state.target_mach = None
+            aircraft.state.cruise_speed = True
+            if owner.startswith("APP-"):
+                aircraft.state.target_altitude = 3000.0
+                if distance <= 5.0:
+                    world.remove_entity(aircraft.id)
+                    self.handoff.remove(aircraft.id)
+                    sortie.status = SortieStatus.COMPLETE
+                    self.emit(world, EventKind.AIRCRAFT_REMOVED, source=owner,
+                              callsign=sortie.callsign, reason=f"landed {destination.icao}")
+                continue
+            if aircraft.state.target_altitude is None or aircraft.state.target_altitude > 10000.0:
+                aircraft.state.target_altitude = vfr_altitude(bearing)
+            next_position = self.next_position(aircraft.id)
+            if offered is None and next_position is not None and self.transit_ready_for(aircraft, next_position):
+                self.offer_handoff(world, aircraft.id, owner, next_position)
 
     def _spawn_civil(self, world: World) -> None:
         for flight in self.civil_flights:
@@ -905,12 +1055,27 @@ class Operations:
             identity=self.identity_of(aircraft.id),
             origin=aircraft.metadata.get("origin"),
             destination=aircraft.metadata.get("destination"),
+            sortie_kind=sortie.kind if sortie else None,
+            destination_base=sortie.destination_base if sortie else None,
+            next_position=self.next_position(aircraft.id) if sortie else None,
         )
 
     def all_sorties_done(self) -> bool:
         return all(
-            sortie.status in (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE)
+            sortie.status in (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE, SortieStatus.HANDED_OFF)
             for sortie in self.sorties.values()
-            if not sortie.initial_moa_occupant
-            and self.airspace.position_for_base(sortie.base_id) == self.trainee_position
+            if self.is_trainee_sortie(sortie)
         )
+
+    def is_trainee_sortie(self, sortie: Sortie) -> bool:
+        """
+        Sorties the trainee WAO controls: departures of its bases to a
+        MOA / test area, and transit flights with the trainee on their
+        hand-off chain.
+        """
+
+        if sortie.initial_moa_occupant:
+            return False
+        if sortie.kind == "TRANSIT":
+            return self.trainee_position in sortie.handoff_chain
+        return self.airspace.position_for_base(sortie.base_id) == self.trainee_position

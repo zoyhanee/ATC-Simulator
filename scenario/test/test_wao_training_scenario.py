@@ -12,9 +12,12 @@ from operations.data.korea_mcrc import WAO_MOA_POOLS, build_airspace, wao_view
 from runtime.sim_event import EventKind
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
-from scenario.sortie_generator import generate_schedule
+from scenario.sortie_generator import generate_day_plan
 from scenario.sortie_plan import (
+    DIFFICULTIES,
     HOURLY_PROFILE,
+    national_allocation,
+    national_equivalent,
     WAOSessionConfig,
     base_rate,
     default_daily,
@@ -35,11 +38,17 @@ def test_daily_profile() -> None:
     assert max(HOURLY_PROFILE.values()) == 100
     assert national_rate(12.5 * 3600) <= 5 and national_rate(18.5 * 3600) <= 5
     assert national_rate(6.5 * 3600) == 0 and national_rate(22 * 3600) == 0
-    # NORMAL 475 / day (450-500), SURGE 720 / day, shared by 11 bases
-    assert default_daily(["A", "B"], "NORMAL") == {"A": 43.0, "B": 43.0}
-    assert default_daily(["A"], "SURGE") == {"A": 65.0}
-    assert default_daily(["A"], "EASY")["A"] < default_daily(["A"], "HARD")["A"] < 65.0
-    assert sorties_between(43.0, 10 * 3600, 11 * 3600) * 11 == pytest.approx(65.7, abs=0.1)
+    # NORMAL 475 / day (450-500), SURGE 720 / day, shared by 10 wings
+    # (Sacheon not counted); Daegu / Seosan / Jungwon (main fleets) fly more
+    normal = default_daily(["DAEGU", "SEOSAN", "JUNGWON", "SUWON", "SACHEON"], "NORMAL")
+    assert normal == {"DAEGU": 59.0, "SEOSAN": 59.0, "JUNGWON": 59.0, "SUWON": 42.0}
+    assert default_daily(["DAEGU", "WONJU"], "SURGE") == {"DAEGU": 90.0, "WONJU": 64.0}
+    assert "SACHEON" not in national_allocation("NORMAL")
+    assert default_daily(["SUWON"], "EASY")["SUWON"] < default_daily(["SUWON"], "HARD")["SUWON"]
+    for key, d in DIFFICULTIES.items():
+        assert sum(national_allocation(key).values()) == pytest.approx(d.national_daily, abs=4)
+    assert national_equivalent(national_allocation("NORMAL")) == pytest.approx(471.0)
+    assert national_equivalent({"SEOSAN": 59.0, "SUWON": 42.0}) == pytest.approx(472, abs=2)
     # 11 bases x 65 / day: a base peaks at ~9 sorties / h
     assert base_rate(65.0, 10 * 3600) == pytest.approx(9.03, abs=0.01)
     assert sorties_between(65.0, 7 * 3600, 21.5 * 3600) == pytest.approx(65.0)
@@ -57,34 +66,36 @@ def test_every_position_has_its_moa_board_and_view(position) -> None:
 
 
 @pytest.mark.parametrize("start_h,hours", [(9, 2), (12, 1), (14, 3)])
-def test_generated_volume_follows_the_profile(start_h, hours) -> None:
-    airspace = build_airspace(WAO_MOA_POOLS["WAO6"])
-    daily = {"YECHEON": 80.0, "DAEGU": 80.0, "SACHEON": 80.0}
-    start, duration = start_h * 3600.0, hours * 3600.0
-    expected = 3 * sorties_between(80.0, start, start + duration - 600.0)
-    counts = [
-        generate_schedule(airspace, "WAO6", daily, "NORMAL", start, duration, random.Random(seed)).aircraft_count()
-        for seed in range(40)
-    ]
-    assert mean(counts) == pytest.approx(expected, rel=0.15, abs=1.0)
+def test_day_plan_volume_follows_the_profile(start_h, hours) -> None:
+    start, end = start_h * 3600.0, (start_h + hours) * 3600.0
+    expected = sum(sorties_between(80.0, start, end) for _ in range(2))
+    counts = []
+    for seed in range(30):
+        plan = generate_day_plan("NORMAL", seed, {"YECHEON": 80.0, "DAEGU": 80.0})
+        counts.append(sum(
+            e.formation_size for b in ("YECHEON", "DAEGU") for e in plan.for_base(b)
+            if start <= e.takeoff_s < end
+        ))
+    assert mean(counts) == pytest.approx(expected, rel=0.2, abs=1.5)
 
 
 def test_lunch_gap_has_almost_no_takeoffs() -> None:
-    airspace = build_airspace(WAO_MOA_POOLS["WAO1"])
-    schedule = generate_schedule(airspace, "WAO1", {"SEOSAN": 65, "SUWON": 65}, "NORMAL", 11 * 3600, 3 * 3600, random.Random(3))
-    by_hour = [0, 0, 0]
-    for sortie in schedule.own:
-        by_hour[int(sortie.takeoff_time // 3600)] += 1
-    assert by_hour[1] <= 1 < by_hour[0] and by_hour[1] < by_hour[2]
+    plan = generate_day_plan("NORMAL", 3)
+    lunch = [e for e in plan.entries if 12 * 3600 <= e.takeoff_s < 13 * 3600]
+    morning = [e for e in plan.entries if 10 * 3600 <= e.takeoff_s < 11 * 3600]
+    assert len(lunch) * 5 < len(morning)
 
 
-def test_no_takeoffs_outside_the_flying_window() -> None:
-    airspace = build_airspace(WAO_MOA_POOLS["WAO1"])
-    start = 20 * 3600.0
-    schedule = generate_schedule(airspace, "WAO1", {"SEOSAN": 150, "SUWON": 150}, "HARD", start, 4 * 3600, random.Random(1))
-    assert schedule.own
-    assert all(in_flying_window(start + s.takeoff_time) for s in schedule.own)
-    assert max(s.takeoff_time for s in schedule.own) < 1.5 * 3600
+def test_day_plan_respects_window_and_airborne_interval() -> None:
+    plan = generate_day_plan("SURGE", 1)
+    assert plan.validate() == []
+    assert all(in_flying_window(e.takeoff_s) for e in plan.entries)
+    for airfield in {e.dep_base for e in plan.entries}:
+        times = [e.takeoff_s for e in plan.departures_from(airfield)]
+        assert all(b - a >= 120 for a, b in zip(times, times[1:]))
+    # volume per wing: national allocation, main fleets fly more
+    assert plan.aircraft_count("DAEGU") > plan.aircraft_count("WONJU")
+    assert plan.aircraft_count() == pytest.approx(721, rel=0.12)
 
 
 def test_session_expectation_counts_only_flying_hours() -> None:

@@ -7,6 +7,9 @@ from uuid import UUID
 
 from knowledge.aircraft import Aircraft
 from knowledge.base_entity import BaseEntity
+from runtime.entity_catalog import EntityCatalog
+from runtime.relationships import RelationshipGraph
+from runtime.world_state import WorldState
 
 
 @dataclass(slots=True)
@@ -14,15 +17,16 @@ class World:
     """
     Represents the complete simulation world.
 
-    The world owns every simulation entity and provides
-    domain-oriented access to them.
+    The world owns every simulation entity and the WorldState
+    (all entity states). Entities carry identity only: adding an
+    aircraft hands its state to `world.state`.
     """
 
     entities: dict[UUID, BaseEntity] = field(default_factory=dict)
 
     environment: Any | None = None
 
-    state: Any | None = None
+    state: WorldState = field(default_factory=WorldState)
 
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -30,16 +34,33 @@ class World:
     # mission scenarios: airspace, sorties, MOA board, handoffs.
     operations: Any | None = None
 
+    # Non-track entities (airports, airspace, controllers, agents,
+    # flights ...) and the relationships between entities
+    catalog: EntityCatalog = field(default_factory=EntityCatalog)
+    relationships: RelationshipGraph = field(default_factory=RelationshipGraph)
+
     # Domain events emitted during the current tick. Drained by the
     # SimulationEngine into the SimulationStepResult.
     pending_events: list[Any] = field(default_factory=list)
 
-    def emit(self, event: Any) -> None:
+    _event_tick: int = -1
+    _event_seq: int = 0
+
+    def emit(self, event: Any) -> Any:
         """
-        Emit a domain event for the current tick.
+        Emit a domain event for the current tick. Domain events get a
+        deterministic id "<tick>.<n>" (same scenario, seed and
+        commands -> same ids).
         """
 
+        if hasattr(event, "id") and not getattr(event, "id", ""):
+            tick = getattr(event, "tick", 0)
+            if tick != self._event_tick:
+                self._event_tick, self._event_seq = tick, 0
+            self._event_seq += 1
+            event.id = f"{tick}.{self._event_seq}"
         self.pending_events.append(event)
+        return event
 
     def drain_events(self) -> list[Any]:
         """
@@ -59,6 +80,9 @@ class World:
         """
 
         self.entities[entity.id] = entity
+        attach = getattr(entity, "attach_state", None)
+        if callable(attach):
+            attach(self.state)
 
     def remove_entity(
         self,
@@ -68,7 +92,10 @@ class World:
         Remove an entity from the world.
         """
 
-        self.entities.pop(entity_id, None)
+        entity = self.entities.pop(entity_id, None)
+        detach = getattr(entity, "detach_state", None)
+        if callable(detach):
+            detach()
 
     def get_entity(
         self,
@@ -79,6 +106,10 @@ class World:
         """
 
         return self.entities.get(entity_id)
+
+    def state_of(self, entity_id: UUID):
+        """State of an entity (owned by the WorldState)."""
+        return self.state.entity_states.get(entity_id)
 
     def has_entity(
         self,
@@ -104,8 +135,15 @@ class World:
         Remove all entities from the world.
         """
 
+        for entity in list(self.entities.values()):
+            detach = getattr(entity, "detach_state", None)
+            if callable(detach):
+                detach()
         self.entities.clear()
+        self.state.entity_states.clear()
         self.pending_events.clear()
+        self.catalog.clear()
+        self.relationships.clear()
 
     def __contains__(
         self,

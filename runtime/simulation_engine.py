@@ -24,7 +24,12 @@ from runtime.clock import SimulationClock
 from runtime.event import BaseEvent
 from runtime.event_processor import EventProcessor
 from runtime.observation import Observation
+from runtime.observation_model import PerfectObservationModel
 from runtime.scheduler import Scheduler
+from runtime.state_events import StateEventTracker
+from runtime.command_registry import CommandRegistry, FLIGHT_COMMANDS
+from runtime.state_events import AXIS as COMMAND_AXIS
+from runtime.world_state import StateHistory
 from runtime.sim_event import EventKind, SimEvent
 from runtime.simulation_result import SimulationResult
 from runtime.simulation_step_result import SimulationStepResult
@@ -122,6 +127,52 @@ class SimulationEngine:
         init=False,
     )
 
+    # what the agents perceive (runtime.observation_model); a scenario
+    # may provide its own (`observation_model` attribute)
+    observation_model: Any = field(
+        default_factory=PerfectObservationModel,
+    )
+
+    # observation of the last tick (human console / AI)
+    last_observation: Observation | None = field(
+        default=None,
+        init=False,
+    )
+
+    # decisions submitted by the console (human) for the next tick
+    pending_decisions: list = field(default_factory=list, init=False)
+    # decision id -> DECISION_MADE event id (cause of the commands)
+    _decision_events: dict = field(default_factory=dict, init=False)
+    # decision id -> objective (carried onto its commands)
+    _decision_objectives: dict = field(default_factory=dict, init=False)
+
+    # control position -> agent staffing it ("HUMAN@WAO1",
+    # "RuleBasedWAO@WAO1"); positions not listed are simulated (SIM)
+    operators: dict = field(default_factory=dict, init=False)
+    # detect the trainee position's operator from the controllers
+    # (replay applies the recorded CONTROLLER_STAFFED events instead)
+    auto_staffing: bool = True
+    # (position, agent) to staff in the next tick (replay)
+    scheduled_staffing: list = field(default_factory=list, init=False)
+
+    # every processed command and its lifecycle (runtime.command_registry)
+    command_log: CommandRegistry = field(
+        default_factory=CommandRegistry,
+        init=False,
+    )
+
+    # immutable world-state snapshots (runtime.world_state)
+    history: StateHistory = field(
+        default_factory=StateHistory,
+        init=False,
+    )
+
+    # state-change / command-lifecycle events (runtime.state_events)
+    state_events: StateEventTracker = field(
+        default_factory=StateEventTracker,
+        init=False,
+    )
+
     def __post_init__(self) -> None:
         self.scheduler = Scheduler(
             self.clock,
@@ -179,12 +230,16 @@ class SimulationEngine:
 
         self.clock.advance()
         dt = self.clock.delta_time
+        self.world.state.tick = self.clock.tick
+        self.world.state.time = self.clock.time
 
         self._update_scenario()
 
         self._update_operations(dt)
 
         self._grant_scenario_authority()
+
+        self._update_staffing()
 
         observation = self._run_controller()
 
@@ -196,9 +251,15 @@ class SimulationEngine:
 
         self._update_physics(dt)
 
+        self.state_events.update(self.world, self.world.operations, self.clock.tick, self.clock.time)
+        self.history.record(self.world.state)
+
         conflicts = self._detect_conflicts()
 
         self._predict_conflicts()
+
+        # entity relationships (every radar sweep)
+        self.world.relationships.maybe_update(self)
 
         domain_events = self.world.drain_events()
 
@@ -220,6 +281,9 @@ class SimulationEngine:
 
         if self.recorder is not None:
             self.recorder(result)
+            checkpoint = getattr(self.recorder, "maybe_checkpoint", None)
+            if callable(checkpoint):
+                checkpoint(self)
 
         return result
 
@@ -234,6 +298,16 @@ class SimulationEngine:
         self.scenario.initialize(
             self.world,
         )
+        model = getattr(self.scenario, "observation_model", None)
+        if model is not None:
+            self.observation_model = model
+        self.observation_model.reset()
+        operations = self.world.operations
+        self.world.state.metadata.update({
+            "scenario": type(self.scenario).__name__,
+            "position": getattr(operations, "trainee_position", None),
+            "seed": getattr(operations, "seed", None),
+        })
         self._bind_operations()
 
     def _bind_operations(self) -> None:
@@ -311,13 +385,76 @@ class SimulationEngine:
         observation = self._create_observation(
             aircraft_states,
         )
+        self.last_observation = observation
 
         if self.controller_runner is not None:
             self.controller_runner.run(
                 observation,
             )
 
+        decisions = list(self.pending_decisions)
+        self.pending_decisions.clear()
+        if self.controller_runner is not None:
+            decisions.extend(self.controller_runner.decisions)
+        self._decision_events = {}
+        for decision in decisions:
+            self._emit_decision(decision)
+
         return observation
+
+    def _update_staffing(self) -> None:
+        for position, agent in self.scheduled_staffing:
+            self.staff(position, agent)
+        self.scheduled_staffing.clear()
+        operations = self.world.operations
+        if not self.auto_staffing or operations is None or not operations.trainee_position:
+            return
+        position = operations.trainee_position
+        agent = f"HUMAN@{position}"
+        for controller in self.controllers:
+            if getattr(controller, "position", None) == position and getattr(controller, "enabled", True):
+                agent = f"{type(controller).__name__}@{position}"
+                break
+        if self.operators.get(position) != agent:
+            self.staff(position, agent)
+
+    def staff(self, position: str, agent: str) -> None:
+        """
+        `agent` takes over control position `position`
+        (CONTROLLER_STAFFED; relationship Agent staffs Controller).
+        """
+
+        previous = self.operators.get(position)
+        self.operators[position] = agent
+        self.world.emit(SimEvent(
+            tick=self.clock.tick,
+            kind=EventKind.CONTROLLER_STAFFED,
+            sim_time=self.clock.time,
+            source=agent,
+            target=position,
+            data={"position": position, "agent": agent, "previous": previous,
+                  "type": "HUMAN" if agent.startswith("HUMAN@") else "AI"},
+        ))
+
+    def submit_decision(self, decision) -> None:
+        """
+        Record a decision (runtime.decision.Decision) made outside the
+        controllers (human console); its commands carry decision_id.
+        """
+
+        self.pending_decisions.append(decision)
+
+    def _emit_decision(self, decision) -> None:
+        event = self.world.emit(SimEvent(
+            tick=self.clock.tick,
+            kind=EventKind.DECISION_MADE,
+            sim_time=self.clock.time,
+            source=decision.decision_maker,
+            target=decision.target,
+            data=decision.to_data(),
+        ))
+        self._decision_events[decision.decision_id] = event.id
+        self._decision_objectives[decision.decision_id] = decision.objective
 
     def _process_commands(self) -> None:
         """
@@ -330,6 +467,7 @@ class SimulationEngine:
 
         while not self.command_queue.empty():
             command = self.command_queue.pop()
+            receiver = self._receiver_of(command)
 
             try:
                 result = self.command_processor.process(
@@ -343,9 +481,37 @@ class SimulationEngine:
                 )
 
             self.last_command_results.append(result)
-            self._emit_command_event(result)
+            self._emit_command_event(result, receiver)
 
-    def _emit_command_event(self, result: CommandResult) -> None:
+    def _receiver_of(self, command) -> str | None:
+        """
+        Receiver of a command (ontology 07), read before it executes:
+        flight commands go to the pilot (callsign), a hand-off offer to
+        the receiving position, an acceptance to the transferring
+        position, identification to the MCRC track picture.
+        """
+
+        name = type(command).__name__
+        aircraft_id = getattr(command, "aircraft_id", None)
+        operations = self.world.operations
+        if name == "OfferHandoffCommand":
+            return getattr(command, "to_position", None)
+        if name == "AcceptHandoffCommand":
+            if operations is not None and aircraft_id is not None:
+                return operations.handoff.owner(aircraft_id)
+            return None
+        if name == "SetIdentityCommand":
+            return "MCRC"
+        if aircraft_id is None:
+            return None
+        if operations is not None:
+            callsign = operations.callsign_for(aircraft_id)
+            if callsign:
+                return callsign
+        entity = self.world.get_entity(aircraft_id)
+        return getattr(entity, "callsign", None)
+
+    def _emit_command_event(self, result: CommandResult, receiver: str | None = None) -> None:
         command = result.command
         operations = self.world.operations
         callsign = None
@@ -362,7 +528,19 @@ class SimulationEngine:
         if callable(parameters):
             params = parameters()
 
-        self.world.emit(
+        decision_id = getattr(command, "decision_id", None)
+        objective = getattr(command, "objective", None) or self._decision_objectives.get(decision_id)
+        record = self.command_log.create(
+            command, self.clock.tick, self.clock.time, callsign, receiver, objective, params,
+        )
+        command.status = record.status
+        if result.success:
+            record.set_status("ISSUED", self.clock.tick)
+            record.set_status("ACKNOWLEDGED", self.clock.tick)
+        else:
+            record.set_status("REJECTED", self.clock.tick)
+
+        event = self.world.emit(
             SimEvent(
                 tick=self.clock.tick,
                 kind=(
@@ -378,9 +556,31 @@ class SimulationEngine:
                     "origin": getattr(command, "origin", None),
                     "params": params,
                     "error": result.error,
+                    "decision": decision_id,
+                    **record.to_data(),
                 },
+                cause=self._decision_events.get(decision_id),
             )
         )
+        self.command_log.link_event(record, event.id)
+        if result.success:
+            if type(command).__name__ in COMMAND_AXIS:
+                self.state_events.command_executed(self.world, event, aircraft_id, record)
+            else:
+                # instant commands (hand-off, MOA reassignment, identity)
+                # take effect in the tick they are processed
+                record.set_status("COMPLETED", self.clock.tick)
+                self.world.emit(SimEvent(
+                    tick=self.clock.tick,
+                    kind=EventKind.COMMAND_COMPLETED,
+                    sim_time=self.clock.time,
+                    source=event.source,
+                    target=event.target,
+                    cause=event.id,
+                    data={"callsign": callsign, "command": record.command_type,
+                          "command_id": record.command_id, "status": "COMPLETED"},
+                ))
+        command.status = record.status
 
     def _process_events(self) -> list[BaseEvent]:
         scheduled_events = (
@@ -592,6 +792,11 @@ class SimulationEngine:
             self._create_aircraft_state_snapshot()
         )
 
+        operations = self.world.operations
+        track_info = {}
+        if operations is not None and self.recorder is not None:
+            track_info = {a.id: operations.track_info(a) for a in self.world.aircraft()}
+
         return SimulationStepResult(
             tick=self.clock.tick,
             events=processed_events,
@@ -601,6 +806,7 @@ class SimulationEngine:
             score_result=score_result,
             scenario_result=scenario_result,
             observation=observation,
+            track_info=track_info,
         )
 
     def result(self) -> SimulationResult:
@@ -631,6 +837,16 @@ class SimulationEngine:
         self.last_conflicts = []
         self.last_predictions = []
         self._predicted_pairs = set()
+        self.state_events.reset()
+        self.history.clear()
+        self.observation_model.reset()
+        self.last_observation = None
+        self.pending_decisions.clear()
+        self._decision_events = {}
+        self._decision_objectives = {}
+        self.command_log.reset()
+        self.operators.clear()
+        self.scheduled_staffing.clear()
         self.scoring_engine.reset()
         self.command_processor.authority.aircraft_ids.clear()
 
@@ -658,8 +874,10 @@ class SimulationEngine:
     def _create_aircraft_state_snapshot(
         self,
     ) -> dict[UUID, AircraftState]:
+        # copies of the states owned by the WorldState
+        states = self.world.state.entity_states
         return {
-            aircraft.id: deepcopy(aircraft.state)
+            aircraft.id: deepcopy(states[aircraft.id])
             for aircraft in self.world.aircraft()
         }
 
@@ -667,27 +885,40 @@ class SimulationEngine:
         self,
         aircraft_states: dict[UUID, AircraftState],
     ) -> Observation:
+        """
+        Ground truth -> observation model -> what the agents perceive
+        (ontology 05). Tracks the model does not see are left out.
+        """
+
         operations = self.world.operations
+        perceived, quality = self.observation_model.observe(aircraft_states, self.clock.time)
+        model = getattr(self.observation_model, "name", "IDEAL")
 
         if operations is None:
             return Observation(
                 tick=self.clock.tick,
-                aircraft_states=aircraft_states,
+                aircraft_states=perceived,
                 time=self.clock.time,
+                quality=quality,
+                model=model,
             )
 
         tracks = {
             aircraft.id: operations.track_info(aircraft)
             for aircraft in self.world.aircraft()
+            if aircraft.id in perceived
         }
 
         return Observation(
             tick=self.clock.tick,
-            aircraft_states=aircraft_states,
+            aircraft_states=perceived,
             time=self.clock.time,
             position=operations.trainee_position,
             tracks=tracks,
             moa_status=operations.board.snapshot(),
             alerts=list(self.last_predictions),
             losses=list(self.last_conflicts),
+            observer=operations.trainee_position,
+            quality=quality,
+            model=model,
         )

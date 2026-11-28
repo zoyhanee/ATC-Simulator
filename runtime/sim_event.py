@@ -29,6 +29,21 @@ class EventKind:
     ACTIVE_RUNWAY_CHANGED = "ACTIVE_RUNWAY_CHANGED"
     LIVE_TRAFFIC_SNAPSHOT = "LIVE_TRAFFIC_SNAPSHOT"
     TRACK_IDENTITY_CHANGED = "TRACK_IDENTITY_CHANGED"
+    # decision record (runtime.decision) - cause of its commands
+    DECISION_MADE = "DECISION_MADE"
+    # command lifecycle (COMMAND_EXECUTED = issued and applied)
+    COMMAND_COMPLETED = "COMMAND_COMPLETED"      # target reached
+    COMMAND_SUPERSEDED = "COMMAND_SUPERSEDED"    # replaced before completion
+    # aircraft state changes (continuous motion, at its boundaries)
+    TURN_STARTED = "TURN_STARTED"
+    HEADING_CHANGED = "HEADING_CHANGED"          # turn completed on the new heading
+    CLIMB_STARTED = "CLIMB_STARTED"
+    DESCENT_STARTED = "DESCENT_STARTED"
+    ALTITUDE_CHANGED = "ALTITUDE_CHANGED"        # levelled off
+    SPEED_CHANGED = "SPEED_CHANGED"              # new speed reached
+    # environment
+    WIND_CHANGED = "WIND_CHANGED"
+    CONTROLLER_STAFFED = "CONTROLLER_STAFFED"
 
 
 @dataclass(slots=True)
@@ -47,12 +62,28 @@ class SimEvent(BaseEvent):
 
     data: dict[str, Any] = field(default_factory=dict)
 
+    # entity the event is about (callsign / MOA / base)
+    target: str | None = None
+
+    # deterministic id "<tick>.<n>" assigned by World.emit
+    id: str = ""
+
+    # id of the event that caused this one (e.g. the command)
+    cause: str | None = None
+
     def to_record(self) -> dict[str, Any]:
-        return {
+        record = {
             "type": "event",
+            "id": self.id,
             "tick": self.tick,
             "time": round(self.sim_time, 3),
             "kind": self.kind,
             "source": self.source,
+            "target": self.target if self.target is not None else self.data.get("callsign"),
             "data": self.data,
         }
+        if self.cause:
+            record["cause"] = self.cause
+        if self.metadata:
+            record["metadata"] = self.metadata
+        return record

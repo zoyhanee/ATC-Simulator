@@ -9,7 +9,8 @@ class SortieStatus(str, Enum):
     SCHEDULED = "SCHEDULED"
     DEPARTURE = "DEPARTURE"          # airborne, owned by base departure
     WAO = "WAO"                      # owned by the WAO
-    WEAPONS_CONTROL = "WEAPONS_CONTROL"  # handed to 항공통제사
+    WEAPONS_CONTROL = "WEAPONS_CONTROL"  # handed to 항공통제사 / test area
+    HANDED_OFF = "HANDED_OFF"        # transit: passed on by the WAO
     COMPLETE = "COMPLETE"
 
 
@@ -40,6 +41,13 @@ class Sortie:
     overrun_s: float = 0.0
     overrun_notice_s: float = 300.0
     overrun_reported: bool = False
+    # MOA: fighter sortie to a MOA (weapons controller)
+    # TEST: test flight to a test area (control ends at the area)
+    # TRANSIT: flight to `destination_base`, handed along
+    #          `handoff_chain` (e.g. WAO5 -> WAO6 -> APP-SACHEON)
+    kind: str = "MOA"
+    destination_base: str | None = None
+    handoff_chain: list[str] = field(default_factory=list)
     history: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:

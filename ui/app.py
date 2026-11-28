@@ -7,6 +7,8 @@ Mouse wheel / + -      zoom (10 - 1500 NM)
 Left/middle drag       pan (on empty scope)          Arrow keys  pan
 Home                   whole KADIZ view      W  back to the WAO sector view
 F2                     session setup (WAO position, difficulty, sorties/h)
+                       -> NEXT: day flight plan of all wings (add / edit /
+                          delete, 2 min airborne interval) -> CONFIRM & START
 Left click             select track / base
 Right click symbol     track details + identity (ID) buttons
 Right drag data block  move the data block (right click it: auto placement)
@@ -15,8 +17,12 @@ T                      airspace / route / fix labels on-off
 Space                  pause / run      N  single step (paused)
 , .                    slower / faster  I  toggle AI WAO
 V                      speed vector length 1/2/4 min
+B                      flight strips / MOA timeline on-off (click a strip: select)
 F                      centre the scope on the selected track
-Selected aircraft (own): H heading  A altitude(FL)  S speed  D direct MOA
+Clearance (selected own aircraft): HDG / ALT / SPD fields in the panel,
+                         -/+ buttons or mouse wheel, PICK = click a point on
+                         the scope for a heading, Enter = SEND, Esc = clear
+Selected aircraft (own): H heading  A altitude(FL)  S speed (M85 / 450)  D direct MOA
                          L hold     O hand-off to weapons control
                          C accept hand-off   M reassign menu   R resume nav
 """
@@ -64,6 +70,11 @@ from scenario.wao_training_scenario import WAOTrainingScenario
 from scenario.sortie_plan import DIFFICULTIES, WAOSessionConfig, fmt_clock
 from operations.data.korea_mcrc import WAO_POSITIONS, wao_view
 from ui.setup_screen import SetupScreen
+from ui.plan_editor import PlanEditor
+from operations.day_plan import DayPlan
+from ui.strip_bay import BAY_H, StripBay
+from ui.clearance import ClearanceComposer
+from knowledge.atmosphere import kt_to_mach
 from ui import theme
 from operations.data.korea_mcrc import transit_altitude
 from operations.live_traffic import ADSB_SOURCE, LiveTrafficManager
@@ -100,6 +111,18 @@ class Button:
     active: bool = False
 
 
+def _short_position(position: str | None) -> str:
+    if not position:
+        return "-"
+    if position.startswith("WC-"):
+        return "WC"
+    if position.startswith("AREA-"):
+        return "AREA"
+    if position.startswith("APP-"):
+        return "APP"
+    return position
+
+
 def fmt_time(seconds: float) -> str:
     seconds = max(0, int(seconds))
     return f"{seconds // 3600:01d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
@@ -125,6 +148,7 @@ class ConsoleApp:
         live_url: str | None = None,
         session: WAOSessionConfig | None = None,
         show_setup: bool = False,
+        replay_session: str | None = None,
     ) -> None:
         pygame.init()
         pygame.display.set_caption("MCRC WAO Training Console")
@@ -174,6 +198,7 @@ class ConsoleApp:
 
         self.selected_id = None
         self.input_mode: str | None = None
+        self.clearance = ClearanceComposer()
         self.input_buffer = ""
         self.show_reassign = False
         self.message = ""
@@ -189,8 +214,20 @@ class ConsoleApp:
         self._last_click = None
 
         self.recorder: SessionRecorder | None = None
+        # replay of a recorded session log (replay.replay_session)
+        self.replay = None
+        if replay_session:
+            from replay.replay_session import ReplaySession
+
+            self.replay = ReplaySession(replay_session)
+            self.record = False
+            self.ai_enabled = False
+        # day flight plan of all wings (edited before the session)
+        self.day_plan: DayPlan | None = self.session.day_plan
+        self.bay = StripBay(self)
         self._load_scenario()
         self.setup = SetupScreen(self)
+        self.plan_editor = PlanEditor(self)
         if show_setup:
             self.setup.open()
 
@@ -200,7 +237,13 @@ class ConsoleApp:
 
     def _radar_rect(self) -> pygame.Rect:
         width, height = self.screen.get_size()
-        return pygame.Rect(0, TOP_BAR_H, width - PANEL_W, height - TOP_BAR_H)
+        bay = getattr(self, "bay", None)
+        bottom = BAY_H if bay is not None and bay.visible else 0
+        return pygame.Rect(0, TOP_BAR_H, width - PANEL_W, height - TOP_BAR_H - bottom)
+
+    def _bay_rect(self) -> pygame.Rect:
+        width, height = self.screen.get_size()
+        return pygame.Rect(0, height - BAY_H, width - PANEL_W, BAY_H)
 
     @property
     def operations(self):
@@ -254,12 +297,17 @@ class ConsoleApp:
 
     def _load_scenario(self) -> None:
         self._close_recorder()
-        self.engine = SimulationEngine(world=World(), scenario=self._make_scenario())
+        if self.replay is not None:
+            self.engine = self.replay.build_engine()
+            self.scenario_name = self.replay.scenario_name
+        else:
+            self.engine = SimulationEngine(world=World(), scenario=self._make_scenario())
         self.agent = None
-        if self.operations is not None:
+        if self.operations is not None and self.replay is None:
             self.agent = RuleBasedWAO(self.operations.airspace, self.position)
             self.agent.enabled = self.ai_enabled
             self.engine.set_controllers([self.agent])
+        if self.operations is not None:
             self.moa_shapes = {
                 moa_id: project_polygon(self.view, moa.polygon)
                 for moa_id, moa in self.operations.airspace.moas.items()
@@ -281,6 +329,11 @@ class ConsoleApp:
             self.speed_index = 0
         if self.live_manager is not None:
             self.live_manager.start()
+        self.bay.invalidate()
+        plan = getattr(self.operations, "day_plan", None)
+        if plan is not None:
+            self.day_plan = plan
+        self.view.rect = self._radar_rect()
         self.fit_sector_view()
         self._open_recorder()
         traffic = "" if not self.is_wao else f", traffic {self.traffic_mode}"
@@ -358,26 +411,101 @@ class ConsoleApp:
             self.recorder.close(self.engine.result())
             self.recorder = None
 
-    def submit(self, command) -> None:
+    HUMAN_OBJECTIVES = {
+        "AcceptHandoffCommand": ("ACCEPT_HANDOFF", "accept hand-off"),
+        "OfferHandoffCommand": ("HANDOFF", "hand off"),
+        "ReassignMOACommand": ("MOA_REASSIGNMENT", "reassign MOA"),
+        "DirectToCommand": ("TRANSIT", "direct"),
+        "HoldCommand": ("HOLD_FOR_MOA", "hold"),
+        "ResumeNavigationCommand": ("TRANSIT", "resume own navigation"),
+        "SetIdentityCommand": ("IDENTIFICATION", "identify"),
+    }
+
+    def human_decision(self, commands, objective=None, rationale=None):
+        """
+        Decision record of the trainee (ontology 06) for commands sent
+        from the console: objective (selected or inferred), rationale
+        (R/T text / action), the observation it was made on.
+        """
+
+        from runtime.decision import Decision, summarize
+
+        first = commands[0]
+        aircraft = self.engine.world.get_entity(getattr(first, "aircraft_id", None))
+        callsign = getattr(aircraft, "callsign", None)
+        default_objective, action = self.HUMAN_OBJECTIVES.get(type(first).__name__, ("VECTOR", "clearance"))
+        alerts = [
+            p for p in self.engine.last_predictions
+            if aircraft is not None and aircraft.id in (p.first_aircraft_id, p.second_aircraft_id)
+        ]
+        if objective is None:
+            objective = "SEPARATION" if alerts and default_objective == "VECTOR" else default_objective
+        observation = self.engine.last_observation
+        tick = self.engine.clock.tick + 1
+        self._human_seq = self._human_seq + 1 if getattr(self, "_human_tick", None) == tick else 1
+        self._human_tick = tick
+        sortie = self.operations.sortie_for(aircraft.id) if (self.operations and aircraft is not None) else None
+        return Decision(
+            decision_id=f"{self.position or 'CONSOLE'}-HUMAN-{tick}-{self._human_seq}",
+            decision_maker=f"HUMAN@{self.position or 'CONSOLE'}",
+            target=callsign,
+            objective=objective,
+            rationale=rationale or f"{action}: {', '.join(summarize(c) for c in commands)}",
+            observation_id=getattr(observation, "observation_id", None),
+            selected=[summarize(c) for c in commands],
+            situation={
+                "stca_with": [self.operations.callsign_for(p.second_aircraft_id if p.first_aircraft_id == aircraft.id else p.first_aircraft_id)
+                              for p in alerts] if self.operations else [],
+                "assigned_moa": getattr(sortie, "assigned_moa", None),
+            },
+            tick=tick,
+            time=self.engine.time,
+        )
+
+    def submit(self, command, decision=None) -> None:
+        if self.replay is not None:
+            self.flash("REPLAY: commands come from the log")
+            return
+        if decision is None:
+            decision = self.human_decision([command])
+            self.engine.submit_decision(decision)
         command.origin = "HUMAN"
+        command.decision_id = decision.decision_id
         self.engine.submit_command(command)
 
     def step(self) -> None:
         if self.engine.is_finished():
             return
+        if self.replay is not None:
+            self.replay.before_tick(self.engine)
         result = self.engine.tick()
         for event in result.events:
             self._log_event(event)
         if self.engine.time >= self._next_trail:
             self._next_trail = self.engine.time + TRAIL_INTERVAL_S
             for aircraft in self.engine.world.aircraft():
+                seen = self.seen(aircraft)
+                if seen is None:
+                    continue
                 trail = self.trails.setdefault(aircraft.id, deque(maxlen=TRAIL_LENGTH))
-                location = aircraft.state.location
+                location = seen.location
                 trail.append(self.view.project(location.latitude, location.longitude))
 
     # ------------------------------------------------------------------
     # Event log
     # ------------------------------------------------------------------
+
+    def seen(self, aircraft):
+        """
+        What the controller sees of an aircraft: its state in the last
+        observation (radar plot + flight data), None when there is no
+        radar track. The console never shows the ground truth.
+        """
+
+        observation = self.engine.last_observation
+        if observation is None:
+            return aircraft.state
+        return observation.aircraft_states.get(aircraft.id)
 
     def _log(self, time: float, text: str, color) -> None:
         self.event_log.append((time, text, color))
@@ -390,10 +518,21 @@ class ConsoleApp:
             return
         d = event.data
         t = event.sim_time
+        if kind == EventKind.DECISION_MADE:
+            if str(event.source or "").startswith("RuleBasedWAO"):
+                conf = d.get("confidence")
+                self._log(t, f"AI > {d.get('callsign')} {d.get('objective')}: {d.get('rationale')}"
+                          + (f" ({conf:.0%})" if conf is not None and conf < 1 else ""), theme.OFFERED_OUT)
+            return
         if kind == EventKind.COMMAND_EXECUTED:
             if d.get("command") in ("AcceptHandoffCommand", "OfferHandoffCommand", "ReassignMOACommand"):
                 return
-            params = " ".join(f"{k}={v}" for k, v in d.get("params", {}).items() if v is not None)
+            if d.get("origin") == "RuleBasedWAO" and d.get("decision"):
+                return      # shown as its decision
+            params = " ".join(
+                f"{k}={v['identifier'] if isinstance(v, dict) and 'identifier' in v else v}"
+                for k, v in d.get("params", {}).items() if v is not None
+            )
             who = "AI" if d.get("origin") == "RuleBasedWAO" else ("ME" if d.get("origin") == "HUMAN" else "")
             self._log(t, f"{who} {d.get('callsign')} {d.get('command', '').replace('Command', '')} {params}", theme.TEXT_DIM)
         elif kind == EventKind.COMMAND_REJECTED:
@@ -437,7 +576,7 @@ class ConsoleApp:
             dt = self.clock.tick(FPS) / 1000.0
             self._handle_events()
 
-            if not self.paused and not self.setup.visible:
+            if not self.paused and not self.setup.visible and not self.plan_editor.visible:
                 self._accumulator += dt * SPEEDS[self.speed_index]
                 steps = 0
                 while self._accumulator >= 1.0 and steps < 64:
@@ -470,6 +609,12 @@ class ConsoleApp:
             elif event.type == pygame.VIDEORESIZE:
                 self.screen = pygame.display.set_mode((event.w, event.h), pygame.RESIZABLE)
                 self.view.rect = self._radar_rect()
+            elif self.plan_editor.visible and event.type == pygame.KEYDOWN:
+                self.plan_editor.key(event)
+            elif self.plan_editor.visible and event.type == pygame.MOUSEWHEEL:
+                self.plan_editor.wheel(event.y)
+            elif self.plan_editor.visible and event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
+                continue
             elif self.setup.visible and event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_F2:
                     self.setup.close()
@@ -477,6 +622,10 @@ class ConsoleApp:
                     self.setup.key(event)
             elif self.setup.visible and event.type in (pygame.MOUSEWHEEL, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
                 continue
+            elif event.type == pygame.MOUSEWHEEL and self._clearance_wheel(pygame.mouse.get_pos(), event.y):
+                pass
+            elif event.type == pygame.MOUSEWHEEL and self.bay.contains(pygame.mouse.get_pos()):
+                self.bay.wheel(pygame.mouse.get_pos(), event.y)
             elif event.type == pygame.MOUSEWHEEL:
                 mx, my = pygame.mouse.get_pos()
                 if self.view.contains_screen(mx, my):
@@ -499,7 +648,22 @@ class ConsoleApp:
                     if button.enabled:
                         button.action()
                     return
+        if self.plan_editor.visible:
+            if event.button == 1:
+                self.plan_editor.click(event.pos)
+            return
         if self.setup.visible:
+            return
+        if self.bay.contains(event.pos):
+            if event.button == 1:
+                self.bay.click(event.pos)
+            return
+        if self.clearance.picking and event.button == 1 and self.view.contains_screen(*event.pos):
+            aircraft = self._selected()
+            if aircraft is not None:
+                lat, lon = self.view.screen_to_latlon(*event.pos)
+                seen = self.seen(aircraft)
+                self.clearance.pick(aircraft, lat, lon, origin=seen.location if seen else None)
             return
         if not self.view.contains_screen(*event.pos):
             return
@@ -577,8 +741,14 @@ class ConsoleApp:
                 self.input_mode = None
             elif event.key == pygame.K_BACKSPACE:
                 self.input_buffer = self.input_buffer[:-1]
-            elif event.unicode and (event.unicode.isdigit() or event.unicode.upper() in "LR."):
+            elif event.unicode and (event.unicode.isdigit() or event.unicode.upper() in "LRM."):
                 self.input_buffer += event.unicode.upper()
+            return
+        if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and self.clearance.pending:
+            self.send_clearance()
+            return
+        if event.key == pygame.K_ESCAPE and (self.clearance.pending or self.clearance.picking):
+            self.clearance.clear()
             return
 
         key = event.key
@@ -600,6 +770,8 @@ class ConsoleApp:
             self.view.center_on(35.6, 128.5)
         elif key == pygame.K_w:
             self.fit_sector_view()
+        elif key == pygame.K_b:
+            self.bay.toggle()
         elif key == pygame.K_F2:
             self.setup.open()
         elif key == pygame.K_LEFT:
@@ -658,31 +830,49 @@ class ConsoleApp:
         self.show_reassign = False
 
     def _submit_input(self) -> None:
+        """
+        Typed field (H / A / S) -> clearance composer, then SEND the
+        whole pending clearance.
+        """
+
         aircraft = self._selected()
         mode, text = self.input_mode, self.input_buffer
         self.input_mode = None
         if aircraft is None or not text:
             return
-        direction = None
-        if text[-1] in "LR":
-            direction, text = text[-1], text[:-1]
-        if text and text[0] in "LR":
-            direction, text = text[0], text[1:]
-        try:
-            value = float(text)
-        except ValueError:
+        self.clearance.bind(aircraft)
+        if not self.clearance.apply_text(aircraft, mode, text):
             self.flash("invalid value")
             return
-        if mode == "HDG":
-            self.submit(HeadingCommand(
-                aircraft_id=aircraft.id, heading=value % 360.0,
-                turn_direction=direction, issuer=self._issuer(),
-            ))
-        elif mode == "FL":
-            altitude = value * 100.0 if value < 1000 else value
-            self.submit(AltitudeCommand(aircraft_id=aircraft.id, altitude=altitude, issuer=self._issuer()))
-        elif mode == "SPD":
-            self.submit(SpeedCommand(aircraft_id=aircraft.id, ground_speed=value, issuer=self._issuer()))
+        self.send_clearance()
+
+    def send_clearance(self) -> None:
+        """
+        Issue the pending heading / altitude / speed as one
+        transmission (logged with its R/T phraseology).
+        """
+
+        aircraft = self._selected()
+        composer = self.clearance
+        if aircraft is None or not composer.pending:
+            return
+        composer.bind(aircraft)
+        text = composer.phraseology(aircraft)
+        commands = composer.commands(aircraft, self._issuer())
+        if self.replay is not None:
+            self.flash("REPLAY: commands come from the log")
+            return
+        decision = self.human_decision(commands, objective=composer.intent, rationale=text)
+        self.engine.submit_decision(decision)
+        for command in commands:
+            self.submit(command, decision)
+        if self.recorder is not None:
+            self.recorder.note(
+                "CLEARANCE", self.engine.time, callsign=aircraft.callsign, issuer=self._issuer(),
+                text=text, commands=[type(c).__name__ for c in commands],
+            )
+        self._log(self.engine.time, f"ME {text}", theme.OWN)
+        composer.clear()
 
     def _assigned_moa(self, aircraft):
         operations = self.operations
@@ -698,8 +888,22 @@ class ConsoleApp:
         if aircraft and self.operations:
             self.submit(AcceptHandoffCommand(aircraft_id=aircraft.id, issuer=self._issuer()))
 
+    def _transit_destination(self, aircraft):
+        operations = self.operations
+        sortie = operations.sortie_for(aircraft.id) if operations and aircraft else None
+        if sortie is None or sortie.kind != "TRANSIT":
+            return None
+        return operations.airspace.bases.get(sortie.destination_base)
+
     def cmd_direct_moa(self) -> None:
         aircraft = self._selected()
+        destination = self._transit_destination(aircraft) if aircraft else None
+        if destination is not None:
+            from knowledge.waypoint import Waypoint
+
+            fix = Waypoint(identifier=destination.icao or destination.identifier, location=destination.location)
+            self.submit(DirectToCommand(aircraft_id=aircraft.id, fix=fix, issuer=self._issuer()))
+            return
         moa = self._assigned_moa(aircraft) if aircraft else None
         if moa is None:
             self.flash("no assigned MOA")
@@ -719,14 +923,17 @@ class ConsoleApp:
         ))
 
     def cmd_offer_handoff(self) -> None:
+        """
+        Hand off to the next position: the MOA's weapons controller,
+        the test area, or (transit) the next WAO / the approach.
+        """
+
         aircraft = self._selected()
-        moa = self._assigned_moa(aircraft) if aircraft else None
-        if moa is None:
-            self.flash("no assigned MOA")
+        target = self.operations.next_position(aircraft.id) if aircraft and self.operations else None
+        if target is None:
+            self.flash("no next position")
             return
-        self.submit(OfferHandoffCommand(
-            aircraft_id=aircraft.id, to_position=moa.controller_position, issuer=self._issuer(),
-        ))
+        self.submit(OfferHandoffCommand(aircraft_id=aircraft.id, to_position=target, issuer=self._issuer()))
 
     def cmd_resume(self) -> None:
         aircraft = self._selected()
@@ -747,8 +954,9 @@ class ConsoleApp:
 
     def center_on_selected(self) -> None:
         aircraft = self._selected()
-        if aircraft is not None:
-            location = aircraft.state.location
+        seen = self.seen(aircraft) if aircraft is not None else None
+        if seen is not None:
+            location = seen.location
             self.view.center_on(location.latitude, location.longitude)
 
     def toggle_reassign(self) -> None:
@@ -793,6 +1001,9 @@ class ConsoleApp:
     def _draw(self) -> None:
         self.view.rect = self._radar_rect()
         self.buttons = []
+        if self.plan_editor.visible:
+            self.plan_editor.draw()
+            return
         self.screen.fill(theme.BACKGROUND)
         self.screen.fill(theme.RADAR_BG, self.view.rect)
 
@@ -817,10 +1028,13 @@ class ConsoleApp:
         self.tracks.draw_trails(self, self.trails)
         self.tracks.draw_alert_lines(self)
         self.tracks.draw(self)
+        self._draw_clearance_preview()
         self._draw_scale()
         self.screen.set_clip(None)
         self._draw_layer_buttons()
         self._draw_popup()
+        if self.bay.visible:
+            self.bay.draw(self._bay_rect())
 
         self._draw_top_bar()
         self._draw_panel()
@@ -937,9 +1151,10 @@ class ConsoleApp:
 
     def _draw_routes(self) -> None:
         aircraft = self._selected()
-        if aircraft is None:
+        seen = self.seen(aircraft) if aircraft is not None else None
+        if seen is None:
             return
-        location = aircraft.state.location
+        location = seen.location
         sx, sy = self.view.to_screen(location.latitude, location.longitude)
         navigation = aircraft.navigation
         if aircraft.nav_mode is NavMode.LNAV and isinstance(navigation, RouteNavigation):
@@ -1025,9 +1240,16 @@ class ConsoleApp:
         self._button((x, 6, 64, 22), "SETUP", self.setup.open, active=self.setup.visible)
         x += 68
         self._button((x, 6, 56, 22), "RESET", self.reset)
-        x += 62
+        x += 60
+        if self.operations is not None and self.position in self.operations.airspace.wao_positions:
+            self._button((x, 6, 62, 22), "STRIPS", self.bay.toggle, active=self.bay.enabled)
+            x += 66
+        else:
+            x += 2
         label = self.scenario_name
-        if self.scenario_name in WAO_IDS:
+        if self.replay is not None:
+            label = f"REPLAY {self.scenario_name}"
+        elif self.scenario_name in WAO_IDS:
             label = f"{self.scenario_name} {DIFFICULTIES[self.session.difficulty].name_en}"
         self._text(label, (x, 9), theme.OWN, self.font_big)
         x += self.font_big.size(label)[0] + 14
@@ -1103,17 +1325,25 @@ class ConsoleApp:
         if aircraft is None:
             self._text("click a track on the scope", (x, y), theme.TEXT_DIM)
             return y + 18
-        state = aircraft.state
+        state = self.seen(aircraft)
         operations = self.operations
         info = operations.track_info(aircraft) if operations else None
         color = self._track_color(aircraft, info)
+        if state is None:
+            name = aircraft.callsign + (f" x{aircraft.formation_size}" if aircraft.formation_size > 1 else "")
+            self._text(f"{name}  NO RADAR CONTACT", (x, y), theme.ALERT, self.font_big)
+            return y + 22
         name = aircraft.callsign + (f" x{aircraft.formation_size}" if aircraft.formation_size > 1 else "")
         self._text(f"{name}  {aircraft.aircraft_type or ''}  {aircraft.category.value}", (x, y), color, self.font_big)
         y += 20
         lines = [
             f"FL {fmt_fl(state.location.altitude)}  CFL {fmt_fl(state.target_altitude)}  VS {state.vertical_speed:+.0f}",
-            f"HDG {state.heading:03.0f}  SEL {('---' if state.target_heading is None else f'{state.target_heading:03.0f}')}  GS {state.ground_speed:.0f}  MODE {aircraft.nav_mode.value}",
+            f"HDG {state.heading:03.0f}  SEL {('---' if state.target_heading is None else f'{state.target_heading:03.0f}')}  GS {state.ground_speed:.0f} M{kt_to_mach(state.ground_speed, state.location.altitude):.2f}  {aircraft.nav_mode.value}".replace(" M0.", " M."),
         ]
+        observation = self.engine.last_observation
+        quality = observation.quality.get(aircraft.id) if observation is not None else None
+        if quality is not None and quality.source == "RADAR":
+            lines.append(f"RADAR plot {quality.age_s:.0f}s ago  ±{quality.sigma_nm:.2f}NM  conf {quality.confidence:.0%}")
         if state.fuel_minutes is not None:
             lines.append(f"FUEL {state.fuel_minutes:.0f} min")
         if aircraft.metadata.get("adsb_hex"):
@@ -1123,8 +1353,14 @@ class ConsoleApp:
             )
         if info is not None:
             lines.append(f"OWNER {info.owner}  OFFER {info.offered_to or '-'}")
+            if info.sortie_kind == "TRANSIT" and info.destination_base:
+                dest = operations.airspace.bases[info.destination_base]
+                d = distance_nm(state.location, dest.location)
+                eta = d / max(state.ground_speed, 1.0) * 3600.0
+                lines.append(f"VFR RTB {dest.icao}  {d:.0f}NM ETA {fmt_time(eta)}  next {info.next_position or '-'}")
             if info.assigned_moa:
-                moa_line = f"{info.assigned_moa} (plan {info.planned_moa})"
+                kind = " TEST" if info.sortie_kind == "TEST" else ""
+                moa_line = f"{info.assigned_moa}{kind} (plan {info.planned_moa})"
                 moa = operations.airspace.moas.get(info.assigned_moa)
                 if moa is not None:
                     d = distance_nm(state.location, moa.entry.location)
@@ -1140,16 +1376,15 @@ class ConsoleApp:
         own = info is None or info.owner == self.position
         pending = info is not None and info.offered_to == self.position and info.owner != self.position
         has_moa = info is not None and bool(info.assigned_moa)
+        transit = info is not None and info.sortie_kind == "TRANSIT"
+        has_next = info is not None and info.next_position is not None
         bw, bh, gap = 88, 24, 6
         specs = [
             ("ACCEPT C", self.cmd_accept, pending),
-            ("HDG H", lambda: self._start_input("HDG"), own),
-            ("FL A", lambda: self._start_input("FL"), own),
-            ("SPD S", lambda: self._start_input("SPD"), own),
-            ("DCT MOA D", self.cmd_direct_moa, own and has_moa),
+            ("DCT DEST D" if transit else "DCT MOA D", self.cmd_direct_moa, own and (has_moa or transit)),
             ("HOLD L", self.cmd_hold, own and has_moa),
-            ("REASSIGN M", self.toggle_reassign, own and has_moa),
-            ("HO WC O", self.cmd_offer_handoff, own and has_moa),
+            ("REASSIGN M", self.toggle_reassign, own and has_moa and info.sortie_kind == "MOA"),
+            (f"HO {_short_position(info.next_position)} O" if has_next else "HO WC O", self.cmd_offer_handoff, own and has_next),
             ("RESUME R", self.cmd_resume, own and aircraft.navigation is not None),
         ]
         y += 4
@@ -1158,19 +1393,169 @@ class ConsoleApp:
             self._button((x + col * (bw + gap), y + row * (bh + gap), bw, bh), label, action, enabled,
                          active=self.input_mode is not None and label.startswith(self.input_mode))
         y += ((len(specs) + 3) // 4) * (bh + gap)
-
-        if self.input_mode is not None:
-            box = pygame.Rect(x, y, w, 26)
-            pygame.draw.rect(self.screen, theme.BUTTON, box)
-            pygame.draw.rect(self.screen, theme.PENDING, box, 1)
-            hint = {"HDG": "heading (e.g. 270, L270, 090R)", "FL": "flight level (e.g. 190)", "SPD": "speed kt"}[self.input_mode]
-            self._text(f"{self.input_mode} > {self.input_buffer}_", (x + 6, y + 5), theme.TEXT_BRIGHT)
-            self._text(hint, (box.right - 6, y + 7), theme.TEXT_DIM, self.font_small, "topright")
-            y += 32
+        if own and info is not None:
+            y = self._draw_clearance(x, y + 2, w, aircraft)
+        else:
+            self.clearance.bind(None)
 
         if self.show_reassign and operations is not None and info is not None:
             y = self._draw_reassign_menu(x, y, aircraft, info)
         return y
+
+    def _draw_clearance_preview(self) -> None:
+        """
+        Pending heading as a yellow line from the aircraft (PICK: to
+        the mouse pointer).
+        """
+
+        aircraft = self._selected()
+        composer = self.clearance
+        if aircraft is None or composer.aircraft_id != aircraft.id or self.seen(aircraft) is None:
+            return
+        loc = self.seen(aircraft).location
+        start = self.view.to_screen(loc.latitude, loc.longitude)
+        if composer.picking:
+            mouse = pygame.mouse.get_pos()
+            if self.view.contains_screen(*mouse):
+                pygame.draw.line(self.screen, theme.ALERT, start, mouse, 1)
+                lat, lon = self.view.screen_to_latlon(*mouse)
+                from knowledge.location import Location
+
+                bearing = initial_bearing_deg(loc, Location(lat, lon))
+                self._text(f"{(round(bearing / 5) * 5) % 360 or 360:03.0f}", (mouse[0] + 10, mouse[1] - 14),
+                           theme.ALERT, self.font_small)
+            return
+        if composer.heading is not None:
+            length = 60.0
+            angle = math.radians(composer.heading)
+            end = (start[0] + math.sin(angle) * length, start[1] - math.cos(angle) * length)
+            pygame.draw.line(self.screen, theme.PENDING, start, end, 1)
+
+    def _clearance_wheel(self, pos, dy: int) -> bool:
+        aircraft = self._selected()
+        if aircraft is None or self.clearance.aircraft_id != aircraft.id:
+            return False
+        for name, rect in self.clearance.rects.items():
+            if rect.collidepoint(pos):
+                if name == "HDG":
+                    self.clearance.nudge_heading(aircraft, 5 * dy)
+                elif name == "ALT":
+                    self.clearance.nudge_altitude(aircraft, 1000 * dy)
+                elif name == "SPD":
+                    self.clearance.nudge_speed(aircraft, dy)
+                return True
+        return False
+
+    def _draw_clearance(self, x, y, w, aircraft) -> int:
+        """
+        Clearance composer: HDG / ALT / SPD with pending values
+        (yellow) and the R/T phraseology, SEND / CLEAR.
+        """
+
+        composer = self.clearance
+        composer.bind(aircraft)
+        composer.rects = {}
+        y = self._section("CLEARANCE  (wheel on a value, Enter SEND, Esc clear)", x, y)
+        state = self.seen(aircraft) or aircraft.state
+        perf = aircraft.performance
+        row_h = 26
+        label_w = 36
+        typing = self.input_mode
+
+        def value_box(name, text, pending, bx, by, width=74):
+            rect = pygame.Rect(bx, by, width, 22)
+            composer.rects[name] = rect
+            editing = typing == {"HDG": "HDG", "ALT": "FL", "SPD": "SPD"}[name]
+            pygame.draw.rect(self.screen, (30, 40, 52), rect, border_radius=3)
+            color = theme.PENDING if pending or editing else theme.TEXT_BRIGHT
+            pygame.draw.rect(self.screen, color if (pending or editing) else theme.PANEL_BORDER, rect, 1, border_radius=3)
+            shown = f"{self.input_buffer}_" if editing else text
+            self._text(shown, rect.center, color, self.font, "center")
+            return rect
+
+        # HDG
+        self._text("HDG", (x, y + 4), theme.TEXT_DIM, self.font_small)
+        bx = x + label_w
+        self._button((bx, y, 22, 22), "L", lambda: composer.set_turn("L"), active=composer.turn == "L")
+        self._button((bx + 24, y, 22, 22), "R", lambda: composer.set_turn("R"), active=composer.turn == "R")
+        bx += 52
+        self._button((bx, y, 32, 22), "-10", lambda: composer.nudge_heading(aircraft, -10))
+        self._button((bx + 34, y, 26, 22), "-5", lambda: composer.nudge_heading(aircraft, -5))
+        heading = composer.shown_heading(aircraft)
+        value_box("HDG", f"{int(round(heading)) % 360 or 360:03d}", composer.heading is not None, bx + 62, y, 60)
+        self._button((bx + 124, y, 26, 22), "+5", lambda: composer.nudge_heading(aircraft, 5))
+        self._button((bx + 152, y, 32, 22), "+10", lambda: composer.nudge_heading(aircraft, 10))
+        self._button((bx + 188, y, 44, 22), "PICK", lambda: setattr(composer, "picking", not composer.picking),
+                     active=composer.picking)
+        self._button((bx + 234, y, 22, 22), "H", lambda: self._start_input("HDG"))
+        y += row_h
+
+        # ALT
+        self._text("ALT", (x, y + 4), theme.TEXT_DIM, self.font_small)
+        bx = x + label_w + 52
+        self._button((bx - 52, y, 48, 22), "-10", lambda: composer.nudge_altitude(aircraft, -10000))
+        self._button((bx, y, 32, 22), "-1", lambda: composer.nudge_altitude(aircraft, -1000))
+        self._button((bx + 34, y, 26, 22), "-.5", lambda: composer.nudge_altitude(aircraft, -500))
+        altitude = composer.shown_altitude(aircraft)
+        from ui.clearance import fmt_level
+
+        value_box("ALT", fmt_level(altitude).replace(" FT", ""), composer.altitude is not None, bx + 62, y, 60)
+        self._button((bx + 124, y, 26, 22), "+.5", lambda: composer.nudge_altitude(aircraft, 500))
+        self._button((bx + 152, y, 32, 22), "+1", lambda: composer.nudge_altitude(aircraft, 1000))
+        self._button((bx + 188, y, 44, 22), "+10", lambda: composer.nudge_altitude(aircraft, 10000))
+        self._button((bx + 234, y, 22, 22), "A", lambda: self._start_input("FL"))
+        y += row_h
+
+        # SPD
+        self._text("SPD", (x, y + 4), theme.TEXT_DIM, self.font_small)
+        bx = x + label_w + 52
+        kt, mach = composer.shown_speed(aircraft)
+        mach_unit = composer.unit == "M"
+        self._button((bx - 52, y, 48, 22), "KT" if mach_unit else "MACH", lambda: composer.toggle_unit(aircraft))
+        self._button((bx, y, 32, 22), "-", lambda: composer.nudge_speed(aircraft, -1))
+        speed_text = f"M{mach:.2f}".replace("M0.", "M.") if mach_unit else f"{kt:.0f}KT"
+        pending_speed = composer.mach is not None or composer.speed_kt is not None or composer.cruise
+        value_box("SPD", speed_text, pending_speed, bx + 34, y, 88)
+        self._button((bx + 124, y, 26, 22), "+", lambda: composer.nudge_speed(aircraft, 1))
+        cruise_active = (state.cruise_speed and state.target_mach is None and not pending_speed) or composer.cruise
+        self._button((bx + 152, y, 80, 22), "CRZ", composer.set_cruise, active=cruise_active)
+        self._button((bx + 234, y, 22, 22), "S", lambda: self._start_input("SPD"))
+        y += row_h
+        sub = f"{kt:.0f} kt TAS / M{mach:.2f}".replace("M0.", "M.")
+        mode = "CRUISE" if state.cruise_speed and state.target_mach is None else ("ASSIGNED M" if state.target_mach else "ASSIGNED KT")
+        self._text(f"now {state.ground_speed:.0f} kt M{kt_to_mach(state.ground_speed, state.location.altitude):.2f} ({mode})"
+                   .replace("M0.", "M."), (x + label_w, y), theme.TEXT_DIM, self.font_small)
+        self._text(f"bank {perf.bank_angle_deg or '-'}°  turn {perf.turn_rate_at(state.ground_speed):.1f}°/s",
+                   (x + w, y), theme.TEXT_DIM, self.font_small, "topright")
+        y += 16
+
+        if composer.picking:
+            self._text("PICK: click a point on the scope for the heading", (x, y), theme.ALERT, self.font_small)
+            y += 15
+        text = composer.phraseology(aircraft)
+        if text:
+            line, lines = "", []
+            for word in ("R/T: " + text).split(" "):
+                if self.font_small.size(line + " " + word)[0] > w:
+                    lines.append(line)
+                    line = word
+                else:
+                    line = (line + " " + word).strip()
+            lines.append(line)
+            for line in lines[:3]:
+                self._text(line, (x, y), theme.PENDING, self.font_small)
+                y += 14
+        self._text("INTENT", (x, y + 6), theme.TEXT_DIM, self.font_small)
+        ix = x + 52
+        for intent, label in ((None, "AUTO"), ("SEPARATION", "SEP"), ("TRANSIT", "TRANSIT"), ("HOLD_FOR_MOA", "HOLD"), ("VECTOR", "OTHER")):
+            self._button((ix, y + 2, 62, 20), label, lambda i=intent: setattr(composer, "intent", i),
+                         active=composer.intent == intent)
+            ix += 65
+        y += 26
+        self._button((x, y + 2, 120, 24), "SEND (Enter)", self.send_clearance, enabled=composer.pending,
+                     active=composer.pending)
+        self._button((x + 126, y + 2, 110, 24), "CLEAR (Esc)", composer.clear, enabled=composer.pending or composer.picking)
+        return y + 32
 
     def _draw_base(self, x, y) -> int:
         operations = self.operations
@@ -1235,7 +1620,10 @@ class ConsoleApp:
             return
         operations = self.operations
         info = operations.track_info(aircraft) if operations else None
-        state = aircraft.state
+        state = self.seen(aircraft)
+        if state is None:
+            self.popup_id = None
+            return
         code = info.identity if info else "U"
         ident = identity(code)
         lines = [
@@ -1321,8 +1709,9 @@ class ConsoleApp:
             if moa.identifier == info.assigned_moa:
                 continue
             status = operations.board.status(moa.identifier)
-            d = distance_nm(aircraft.state.location, moa.entry.location)
-            eta = now + d / max(aircraft.state.ground_speed, 1.0) * 3600.0
+            seen = self.seen(aircraft) or aircraft.state
+            d = distance_nm(seen.location, moa.entry.location)
+            eta = now + d / max(seen.ground_speed, 1.0) * 3600.0
             free_at = status.free_time_for(aircraft.callsign, now)
             if not status.active:
                 state_txt, ok = "INACTIVE", False
@@ -1384,7 +1773,8 @@ class ConsoleApp:
                 color = theme.MOA_FREE
             if not status.active:
                 text, color = "inactive", theme.MOA_INACTIVE
-            self._text(f"{moa_id:6s} {text}", (x, y), color, self.font_small)
+            label = moa_id + (" T" if operations.airspace.moas[moa_id].kind == "TEST" else "")
+            self._text(f"{label:6s} {text}", (x, y), color, self.font_small)
             y += 14
         return y
 
@@ -1424,8 +1814,13 @@ def main(argv=None) -> None:
     parser.add_argument("--start", default="09:00", help="local time at T+0, HH:MM")
     parser.add_argument("--duration", type=float, default=60.0, help="session length, minutes")
     parser.add_argument("--daily", action="append", default=[], metavar="BASE=N",
-                        help="sorties (aircraft) per day of a base, e.g. SEOSAN=50 (NORMAL 475/11=43, SURGE 720/11=65)")
+                        help="sorties (aircraft) per day of a base, e.g. SEOSAN=60 (default: national total split by BASE_SORTIE_WEIGHT)")
     parser.add_argument("--no-setup", action="store_true", help="skip the setup screen at start-up")
+    parser.add_argument("--observation", default="RADAR", choices=["RADAR", "IDEAL"],
+                        help="what the trainee / AI sees: radar picture (default) or ground truth")
+    parser.add_argument("--plan", default=None, help="day flight plan JSON (plans/...) to fly")
+    parser.add_argument("--replay-session", default=None, help="replay a recorded session log (read-only)")
+    parser.add_argument("--plan-editor", action="store_true", help="show the flight-plan editor (also in --screenshot)")
     parser.add_argument("--setup", action="store_true", help="show the setup screen (also in --screenshot)")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--ai", action="store_true", help="start with the AI WAO enabled")
@@ -1449,17 +1844,27 @@ def main(argv=None) -> None:
     for item in args.daily:
         base, value = item.split("=")
         daily[base.strip().upper()] = float(value)
+    day_plan = None
+    if args.plan:
+        day_plan = DayPlan.load(args.plan)
+        errors = day_plan.errors()
+        if errors:
+            parser.error(f"{args.plan}: {len(errors)} plan errors, first: {errors[0].message}")
+        day_plan.confirmed = True
     session = WAOSessionConfig(
+        day_plan=day_plan,
         position=args.scenario if args.scenario in WAO_IDS else "WAO1",
         difficulty=args.difficulty,
         daily_sorties=daily or None,
         start_clock_s=hh * 3600.0 + mm * 60.0,
         duration_s=args.duration * 60.0,
         seed=args.seed,
+        observation=args.observation,
     )
     app = ConsoleApp(
         session=session,
-        show_setup=args.setup or (not args.no_setup and not args.screenshot),
+        replay_session=args.replay_session,
+        show_setup=(not args.replay_session) and (args.setup or (not args.no_setup and not args.screenshot)),
         scenario_name=args.scenario,
         seed=args.seed,
         record=not args.no_record,
@@ -1469,6 +1874,9 @@ def main(argv=None) -> None:
         live_interval_s=args.live_interval,
         live_url=args.live_url,
     )
+    if args.plan_editor and args.scenario in WAO_IDS:
+        app.setup.visible = False
+        app.plan_editor.open(args.scenario, app.session, app.traffic_mode, app.ai_enabled)
     if args.range:
         app.view.set_range(args.range)
     if args.center:

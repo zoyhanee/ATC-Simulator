@@ -5,7 +5,8 @@ Track symbols, speed vectors and data blocks.
   T, N, K) in its identity colour. Alerts add a thin ring.
 * Speed: the leader (velocity vector) from the symbol; its length is
   the distance flown in the selected number of minutes.
-* Data block: callsign / altitude & cleared level / destination
+* Data block: callsign / altitude, trend, cleared level, ground speed
+  (tens of kt) / destination
   (military: assigned MOA). Colour = control state. Blocks are placed
   automatically without overlapping anything else; a block moved with
   a right-drag keeps its manual offset (right-click it to reset).
@@ -95,22 +96,28 @@ class TrackRenderer:
     # ------------------------------------------------------------------
 
     def _block_lines(self, app, aircraft, info) -> list[str]:
-        state = aircraft.state
+        state = app.seen(aircraft) or aircraft.state
         location = state.location
         name = aircraft.callsign + (f" x{aircraft.formation_size}" if aircraft.formation_size > 1 else "")
         trend = "^" if state.vertical_speed > 100 else "v" if state.vertical_speed < -100 else " "
         cfl = state.target_altitude
         cfl_txt = fmt_fl(cfl) if cfl is not None and abs(cfl - location.altitude) >= 100 else ""
-        line2 = f"{fmt_fl(location.altitude)}{trend}{cfl_txt}"
+        line2 = f"{fmt_fl(location.altitude)}{trend}{cfl_txt} {int(round(state.ground_speed / 10.0)):02d}"
         line3 = ""
-        if info is not None and info.assigned_moa:
+        if info is not None and info.sortie_kind == "TRANSIT":
+            dest = app.operations.airspace.bases.get(info.destination_base or "")
+            line3 = f"RTB {dest.icao if dest else '?'}"
+            if info.offered_to and info.owner == app.position:
+                nxt = info.offered_to
+                line3 += " >" + ("APP" if nxt.startswith("APP-") else nxt.replace("WAO", "W"))
+        elif info is not None and info.assigned_moa:
             line3 = info.assigned_moa.replace("MOA ", "M")
             if info.assigned_moa != info.planned_moa:
                 line3 += "*"
             if aircraft.nav_mode is NavMode.HOLD:
                 line3 += " HLD"
             if info.offered_to and info.owner == app.position:
-                line3 += " >WC"
+                line3 += " >AREA" if info.sortie_kind == "TEST" else " >WC"
         else:
             destination = aircraft.metadata.get("destination")
             if destination:
@@ -147,7 +154,9 @@ class TrackRenderer:
 
         entries = []
         for aircraft in world.aircraft():
-            state = aircraft.state
+            state = app.seen(aircraft)        # radar picture, not the truth
+            if state is None:
+                continue
             location = state.location
             sx, sy = view.to_screen(location.latitude, location.longitude)
             if not view.contains_screen(sx, sy):
