@@ -94,6 +94,8 @@ python -m ui.main --scenario WAO3 --daily GUNSAN=45 --daily GWANGJU=35 --no-setu
 python -m ui.main --scenario WAO1 --plan plans/my_plan.json --start 14:00 --no-setup   # 저장한 비행계획으로 바로 시작
 python -m ui.main --scenario WAO1-SCRIPT  # 고정 WAO1 시나리오 (예전 기본값)
 python -m ui.main --ai            # 규칙 기반 AI WAO를 켠 상태로 시작
+python -m ui.main --scenario WAO1 --difficulty HARD --ai --encounters --no-setup   # 분리 훈련 항적 투입 + AI 분리 조치 보기
+python -m ui.main --replay-session logs/demo/separation_WAO1_seed1.jsonl          # 기록된 AI 분리 조치 재생
 python -m ui.main --scenario CONFLICT   # 기존 데모 시나리오 (ARRIVAL / CONFLICT)
 ```
 
@@ -253,20 +255,42 @@ WAO1 MOA 현황판: MOA 1, 2H, 16, 17, 18, 19H, 80, 88 (eAIP ENR 5.2).
 * 예상 대기 > 10분(설정값) → 최인근 사용 가능 MOA로 재배정 (별도 승인 없음)
 * 사용 가능 = 활성 상태 + 다른 편조 예약 없음 + 도착 시점에 비어 있음
 
-### 관제 지시 입력 (CLEARANCE: Heading · Altitude · Speed)
+### 명령 창 (항적 상태 확인 + Heading · Altitude · Speed 입력)
 
-내 관제 중인 항적을 선택하면 오른쪽 패널에 **CLEARANCE** 입력부가 나온다. WAO는 전투기에 heading, altitude, speed를 지시한다.
+항적을 선택하고 **`C`**를 누르면 항적 옆에 **명령 창**이 뜬다. 상태 확인과 명령 입력을 한 창에서 한다. WAO는 전투기에 heading, altitude, speed를 지시한다.
 
-![Clearance](docs/screenshots/console_clearance.png)
+![Command window](docs/screenshots/console_command_window.png)
 
-* 각 칸은 현재 허가값에서 시작하고, 바꾼 값은 **노랑(대기)**으로 표시 → `SEND`(Enter)로 한 번에 송신, `CLEAR`(Esc)로 취소. 값 위에서 **마우스 휠**로도 조정
-  * **HDG**: `-10` `-5` `+5` `+10`, `L`/`R` 선회 방향 지정(없으면 가까운 쪽), `PICK` = 스코프에서 점을 클릭해 그 방향 heading(마우스까지 노란 선 미리보기), `H` 직접 입력. 대기 중 heading은 항적에서 노란 선으로 표시
-  * **ALT**: `±10`(10,000 ft) `±1`(1,000 ft) `±.5`(500 ft), `A` 직접 입력. 14,000 ft 이상은 FL, 미만은 ft로 표기
-  * **SPD**: 전투기는 **마하**(±0.01), `KT`/`MACH` 단위 전환(노트 ±10), `CRZ` = 정상 순항속도로 복귀(속도 제한 해제), `S` 직접 입력
-* 송신 문구(R/T)를 자동으로 만들어 보여주고 이벤트 로그(`ME ...`)와 세션 로그(note `CLEARANCE`)에 남긴다. 예: `VIPER E, TURN LEFT HEADING 155, CLIMB AND MAINTAIN FL240, MAINTAIN MACH .85`
+* **상태**: 소유·이양, 연료, 임무시간, 상승/강하, 항법 모드, 배정 MOA(거리·ETA) 또는 RTB 목적지, CDCM·Commit, 레이더 플롯 경과 시간, AI 판단 근거
+* **표**: 항목별 `NOW`(레이더 항적) · `CLR`(현재 허가값, 비행자료) · `NEW`(입력)
+  * **HDG**: `270`, `270L`, `R090` (L/R 선회 방향, 없으면 가까운 쪽) — `PICK` = 스코프의 점을 클릭해 그 방향
+  * **ALT**: `250`(FL250) 또는 `14000`(ft)
+  * **SPD**: `M.85`·`85`(마하), `450`(kt), `CRZ` = 정상 순항속도 복귀
+* **입력**: 숫자를 바로 치면 포커스 칸에 들어간다. `Tab`/`↑↓` 또는 `H`·`A`·`S`로 칸 이동, 칸 위 **마우스 휠**로 증감(HDG 5° · ALT 1,000 ft · SPD 0.01 M / 10 kt)
+* **송신**: **`Enter` 한 번으로 입력한 칸 전부를 한 송신**으로 보낸다(R/T 문구 미리보기, 이벤트 로그 `ME ...`, 세션 로그 note `CLEARANCE`). 범위를 벗어난 값(heading 1~360, 고도 1,000 ft~상승한도, 기종 속도 범위)은 빨간 테두리로 표시되고 송신되지 않는다
+  * 예: `VIPER E, TURN LEFT HEADING 270, DESCEND AND MAINTAIN FL200, MAINTAIN MACH .85`
+* `Esc`: 입력 지우기 → 한 번 더 누르면 창 닫기. 제목줄을 끌어 옮길 수 있다
+* **권한**: 내가 관제 중인 항적만 H·A·S 입력 가능(`COMMAND`), 그 외 항적은 상태만 보는 `VIEW` 창. 이양 제의를 받은 항적은 창의 `ACCEPT`(또는 `K`)로 수락하면 바로 입력 가능
+* 창 아래 버튼: `INTENT`(결정 목표 AUTO/SEP/TRANSIT/HOLD/OTHER), `ACCEPT` `DCT MOA` `HOLD` `REASGN` `HO` `RESUME`, `CDCM I` `CDCM A` `COMMIT`
+* 오른쪽 패널의 SELECTED TRACK은 요약과 버튼, `C: COMMAND WINDOW` 버튼만 남겼다
 * **선회**: 전투기는 **60° 뱅크**로 선회 → 선회율 = g·tan(뱅크)/속도 (450 kt 약 4.2°/s, 600 kt 약 3.2°/s). KT-1은 30° 뱅크(200 kt 약 3.2°/s), 민항기는 기존 3°/s
 * **속도**: 별도 지시가 없으면 전투기는 **순항 마하(KF-16 M0.87, F-15K M0.88, FA-50 M0.85, F-35A M0.87, F-5E/F M0.85)**를 유지 → 고도에 따라 약 500~560 kt (ISA 음속 기준, 바람 없음). 마하 지시는 고도가 바뀌어도 마하를 유지, 노트 지시는 노트를 유지
 * 패널에 현재 속도(kt·마하, CRUISE/ASSIGNED), 뱅크·현재 선회율 표시. 이륙 전 편조의 ETA 계산도 500 kt 기준
+
+### CDCM · Commit (임무 심볼)
+
+기지에서 에어본한 쏘티의 심볼을 바꾸는 것을 **CDCM**(Create/Delete Command Mission)이라고 한다. divert 가능 전력을 빠르게 파악하기 위함이다.
+
+* 이륙 직후 군용기 심볼은 `F`. 출발 기지 담당 WAO가 CDCM으로 바꾼다 (견습생 포지션의 쏘티는 견습생이, AI 모드면 AI가, 다른 WAO의 쏘티는 모의 WAO가 60초 후)
+  * `I` : 실상황 divert 가능 전력 — Commit을 걸 수 있다
+  * `A` : 체공시간상 임무 후 RTB하는 전력
+* 판단 기준 (가정, `operations/cdcm.py`에서 조정): 잔여 체공시간 − (MOA 진입까지 + 임무시간 + MOA→기지 복귀 + 예비 15분) = 여유. 여유 ≥ 15분이면 `I`, 아니면 `A`. KT-1 VFR 복귀(RTB)와 시험비행은 `A`
+* 조작: 선택 항적 패널의 `CDCM I` / `CDCM A` (또는 심볼 우클릭 ID 팝업). 패널에 `CDCM PENDING`, 연료·임무시간(`FUEL`, `MSN`) 표시. 스트립 맨 앞에 `I`/`A`, 미실시는 `?`
+* **Commit**: `I` 전력만 가능. `COMMIT` → 대상 항적 클릭(Esc 취소), `CNX CMT`로 해제. 데이터블록 `CMT>대상`, 자산→대상 녹색 점선. 심볼을 `I`가 아닌 것으로 바꾸거나 항적이 사라지면 자동 해제. 현재는 표시·기록까지 (요격 유도는 다음 단계)
+* 기록: `CDCM`(코드·정답 여부·여유·이륙 후 경과 시간), `CDCM_OVERDUE`(이륙 후 180초 내 미실시), `COMMIT_ASSIGNED` / `COMMIT_CANCELLED` 이벤트, 결정 목표 `CDCM` / `COMMIT`, 관계 `Flight committedTo Flight`
+* 점수: 올바른 CDCM +10, 틀린 CDCM −30, 이륙 후 90초 초과분 초당 −0.1, 미실시(180초) −20
+
+![CDCM / Commit](docs/screenshots/console_cdcm.png)
 
 ### 레이더 콘솔 조작
 
@@ -286,12 +310,14 @@ WAO1 MOA 현황판: MOA 1, 2H, 16, 17, 18, 19H, 80, 88 (eAIP ENR 5.2).
 | `Space` / `N` | 일시정지·재개 / 정지 중 1초 진행 |
 | `,` `.` | 배속 (x1 ~ x32, 실시간 교통 모드에서는 x1 고정) |
 | `I` | AI WAO 켜기/끄기 |
-| `V` | 속도 벡터 1/2/4분 |
-| `C` | 이양 수락 (Accept hand-off) |
-| `H` | Heading 입력 (예: `270`, `L270`, `090R`) → Enter로 송신 |
-| `A` | 고도 입력 (FL `190` 또는 ft `9500`) → Enter |
-| `S` | 속도 입력 (마하 `M85`·`.85`, 노트 `450`) → Enter |
-| `Enter` / `Esc` | 관제 지시(CLEARANCE) 송신 / 취소 |
+| `V` | 속도 벡터 길이 순환: 끔 / 15초 / 30초 / 1 / 2 / 4분 |
+| `F3` / `F3 DISPLAY` | 표시 설정 패널 (속도 벡터 · 항적 이력 · 심볼 크기) |
+| **`Shift` + 이력 점 좌클릭** | 그 점을 탐지한 레이더 사이트·탐지 시각·사이트 기준 거리/방위·Mode C 고도 (`Esc`·일반 클릭으로 닫기) |
+| 레이더 사이트 클릭 | 그 사이트의 탐지 범위(계기 거리, 10 000 ft·3 000 ft 전파수평선) 켜기/끄기 (`RADAR SITE` 레이어) |
+| `C` | 명령 창 열기 (`H`/`A`/`S`: 해당 칸에서 열기) |
+| `Enter` / `Esc` | 명령 창: 입력 전부 한 번에 송신 / 입력 지우기 → 창 닫기 |
+| `Tab` `↑` `↓` | 명령 창 칸 이동 |
+| `K` | 이양 수락 (Accept hand-off) |
 | `D` | 배정 MOA 진입점 Direct |
 | `L` | MOA holding fix에서 Holding |
 | `M` | MOA 재배정 메뉴 (가까운 순, 사용 가능 여부 표시) |
@@ -314,12 +340,30 @@ WAO1 MOA 현황판: MOA 1, 2H, 16, 17, 18, 19H, 80, 88 (eAIP ENR 5.2).
 * 관제사가 ID를 지정하면 자동 식별이 멈추고, 팝업의 `AUTO` 버튼으로 자동 식별로 되돌린다
 * ADIZ 좌표: KADIZ eAIP 공식, CADIZ 중국 국방부 2013 발표 6개 좌표(해안 쪽 영해 경계는 근사), **JADIZ는 공식 좌표 목록이 공개되어 있지 않아 지도 기반 근사값** (`operations/adiz.py`)
 * 상세 팝업의 ID 버튼으로 변경하며, 변경은 `TRACK_IDENTITY_CHANGED` 이벤트로 세션 로그에 기록된다 (학습 데이터)
-* **속도**: 심볼 앞 속도 벡터의 길이 = 지정한 분(1/2/4) 동안 비행할 거리
+* **속도**: 심볼 앞 속도 벡터의 길이 = 지정한 시간(기본 30초) 동안 비행할 거리
+* **항적 이력(track history)**: 지나온 레이더 위치를 심볼 색의 점으로 표시, 오래된 점일수록 흐려진다 (기본 8초 간격 6개 = 최근 48초)
 * **데이터블록**: `호출부호 x편대수` / `현재FL 상승^강하v 허가FL 대지속도(10 kt 단위)` / 목적지 (전투기 배정 MOA, `*` 재배정, `HLD` 체공, `>WC` 이양 제의 중 · 민항기 도착 공항, `?` 추정 불확실)
 * 블록 색 = 관제 상태: 초록 내 관제, 노랑 점멸 이양 대기, 하늘색 통제사에게 이양 제의 중, 보라 항공통제사, 흰색 출발관제, 회색 ACC
-* 데이터블록은 다른 블록·심볼·라벨과 **겹치지 않도록 자동 배치**된다. 자리가 없으면 호출부호만, 그래도 없으면 숨기고(선택한 항적은 항상 표시), 수동으로 옮긴 블록은 그 위치를 유지한다
+* 데이터블록은 다른 블록·심볼·라벨과 **겹치지 않도록 자동 배치**된다. 빈 자리 가운데 **자기 속도 벡터와 항적 이력을 가리지 않는 쪽**을 먼저 고른다. 자리가 없으면 호출부호만, 그래도 없으면 숨기고(선택한 항적은 항상 표시), 수동으로 옮긴 블록은 그 위치를 유지한다
 * 링: 주황 = 충돌 예측(STCA), 빨강 = 분리 상실
 * 민항기 목적지는 adsb.lol 경로 DB(`/api/0/routeset`)의 추정값이며, 경유지가 있는 노선은 현재 비행 중인 구간의 도착 공항을 표시한다
+
+#### 표시 설정 (시인성)
+
+`F3` 또는 레이어 버튼 아래 `F3 DISPLAY`로 패널을 열고 `-` `+`로 바꾼다. 바꾸는 즉시 적용되고 사용자별로 저장되어 다음 실행에도 유지된다 (`~/.atc_simulator/display.json`, 환경변수 `ATC_SIM_DISPLAY`로 경로 변경). `DEFAULT`는 기본값으로 되돌린다.
+
+| 설정 | 선택지 | 기본 |
+| --- | --- | --- |
+| SPEED VECTOR | 끔 / 15초 / 30초 / 1 / 2 / 4분 | 30초 |
+| HISTORY (이력 표시 시간) | 끔 / 12 / 24 / 40 / 60 / 90 / 120초 | 40초 |
+| SYMBOL SIZE (심볼 글자 크기) | S 12 px / M 15 px / L 18 px / XL 22 px | M |
+
+* 이력 점 = 지정 시간 안의 **레이더 탐지점(plot) 하나하나**. 여러 사이트가 겹쳐 보는 곳에서는 점이 촘촘하고, 한 사이트만 보는 곳은 12초 간격, 전파수평선 아래로 내려가면 끊긴다. `Shift`+클릭으로 탐지 사이트 확인
+* 이력 점 크기는 심볼 크기를 따른다 (S 2 px 사각점, M·L 반지름 2 px, XL 3 px)
+* 심볼에는 어두운 테두리가 있어 공역선·라벨 위에서도 보인다
+* 화면 오른쪽 아래에 현재 값이 표시된다 (`VECTOR 30 s   HIST 40 s`)
+* 예전 설정 파일의 점 개수·점 간격 값은 무시되고 이력은 기본 40초로 시작한다
+* 표시 설정은 화면에만 적용되며 시뮬레이션·세션 기록·리플레이 결과에는 영향이 없다
 
 ### 실시간 민항 교통 (ADS-B)
 
@@ -337,20 +381,38 @@ python -m ui.main --replay logs/session_WAO1_<시각>.jsonl   # 기록된 실시
 * 수신 위치는 데이터 나이만큼 외삽해 현재 위치로 표시하고, 다음 수신까지 보고된 항적·속도·상승률로 추측항법. 60초 갱신이 없으면 제거
 * 민항기는 ACC 소유라 견습생이 명령할 수 없고, 분리·STCA 계산에는 포함된다
 * 실시간 모드에서는 배속이 x1로 고정된다
-* 수신한 원본 스냅샷은 세션 로그에 `LIVE_TRAFFIC_SNAPSHOT` 이벤트로 저장되어, 같은 교통을 `--replay`로 그대로 재현할 수 있다(학습 데이터 결정성)
+* 수신한 원본 스냅샷은 세션 로그에 `LIVE_TRAFFIC_SNAPSHOT` 이벤트로 저장되어, 같은 교통을 `--replay`로 그대로 재현할 수 있다(학습 데이터 결정성). 보고 한 줄은 `traffic.reports.REPORT_FIELDS` 순서이며 스키마 1.4부터 군용 표시(`military`)를 포함한다
+* 스냅샷 사이 민항 항적의 "실제값"은 실측이 아니라 추측항법이다. 항적예측 라벨은 원본 스냅샷(데이터셋 `adsb_reports`)을 쓴다
 * 회사망 프록시나 SSL 인증서 문제로 실패하면 상단에 오류가 표시된다. macOS python.org 빌드는 `pip install certifi` 또는 `Install Certificates.command` 실행
+
+### 분리 훈련 항적 투입 (`--encounters`)
+
+내 쏘티가 MOA로 이동하는 동안 마주 오는 민항기를 넣어 분리가 필요한 상황을 만든다(`operations/encounters.py`).
+
+* 조건: 쏘티가 훈련생 포지션 소유, MOA 진입점으로 Direct 비행 중이고 그 방향을 향함, 만나기 40초 전까지 허가 고도에 도달 가능, 만남이 무기통제관 인계(진입점 16 NM 전)보다 앞섬
+* 투입: 90초 뒤 허가 고도에서 만나는 정면·사선·교차(상대 각 180°/150°/210°/90°/270°) 민항기 1대(`ENC01`, `ENC02` …, ACC 소유, A320, 450 kt). 쏘티가 순항 속도로 가속하는 것을 반영해 만남 지점을 잡는다. 쏘티당 한 번
+* 분리 조치가 없으면 분리 상실로 이어지고(헤드리스 HARD 5개 포지션 60분: 9건 중 8건), STCA는 투입 직후 경보한다. 규칙 기반 AI는 2,000 ft 상승·강하로 9건 모두 분리했다
+* 기하 선택은 세션 seed로 정해지고 투입 파라미터가 세션 설정에 기록되어(`encounter_params`) 리플레이가 같은 항적을 넣는다
+* 헤드리스: `python -m tools.run_headless --position WAO1 --encounters` (`--no-separation`과 함께 쓰면 충돌 예측 평가용 라벨 세션)
+
+### 점수
+
+점수·감점은 기본으로 꺼져 있다(점수 규칙 정리 전). 콘솔·헤드리스 모두 `--scoring`으로 켠다. 꺼져 있으면 레이더 기록의 `score`와 footer의 `final_score`가 `null`이고 헤더 `metadata.scoring`이 `false`다. 리플레이는 기록된 설정을 따른다(이전 로그는 점수 있음).
 
 ### 세션 기록 (학습 데이터)
 
 콘솔은 기본으로 `logs/session_<시나리오>_<시각>.jsonl` 에 세션을 기록한다 (`--no-record` 로 끔).
 
-* `header` : 스키마 버전(1.3), 시나리오, seed, 포지션, 관제 주체, 세션 설정·확정 비행계획 전체, `event_catalog`(이벤트 종류 → 온톨로지 이름·분류)
+* `header` : 스키마 버전(1.5), 시나리오, seed, 포지션, 관제 주체, 세션 설정·확정 비행계획 전체, `event_catalog`(이벤트 종류 → 온톨로지 이름·분류), `models`(시뮬 실제값의 충실도: 항공기 성능 `PLACEHOLDER`, 바람 `NONE`, 조종사 반응 `IMMEDIATE`, 민항 실제값 `ADSB_DEAD_RECKONED`)
 * `event`  : 이양, 명령(누가·무엇·결과), MOA 지연·재배정, 임무 시작, STCA, 분리 상실, 상태 변화 …
   * 모든 이벤트는 결정적 `id`(`<tick>.<n>`), `target`(호출부호 등), 다른 이벤트가 원인이면 `cause`(원인 이벤트 id)를 가진다
   * **명령 생명주기**: `COMMAND_EXECUTED`(발령·적용) → `COMMAND_COMPLETED`(목표 heading·고도·속도 도달, Direct 지점 도달, 체공 진입) 또는 `COMMAND_SUPERSEDED`(같은 축의 새 명령으로 대체). 이양·재배정·식별 명령은 즉시 효과라 같은 틱에 `COMMAND_COMPLETED`. 명령 이벤트는 모두 `command_id`를 가진다
   * **상태 변화 이벤트**: `TURN_STARTED`/`HEADING_CHANGED`(10° 이상 선회, 체공 중 제외), `CLIMB_STARTED`/`DESCENT_STARTED`/`ALTITUDE_CHANGED`(수평 진입), `SPEED_CHANGED`(10 kt 이상), `HOLDING_STARTED`, `WIND_CHANGED`
   * 인과 예: `COMMAND_EXECUTED(Heading 270)` → `TURN_STARTED` → `HEADING_CHANGED` → `COMMAND_COMPLETED` (모두 cause = 명령 이벤트 id)
 * `radar`  : 4초(레이더 갱신 주기)마다 전 항적 상태, MOA 현황판, 경보
+  * 항적마다 고정 키 `id`(항공기 UUID: 시나리오 항공기는 seed·호출부호, 민항은 ADS-B hex로 결정)와 실제값 출처 `src`(`SIM` 시뮬 동역학 / `ADSB` 실측 민항). `ADSB` 항적은 `hex`와 마지막 실측 이후 추측항법 시간 `rpt_age_s`도 기록
+  * 경보(`alerts`)는 호출부호 쌍과 함께 `ids` 쌍을 기록
+  * `RADAR_NET` 세션의 `seen`에는 마지막 플롯의 레이더 사이트 `site`(스키마 1.5). 세션 설정(`metadata.session.radar_sites`)에 사이트 목록(위치·고도·거리·회전·위상)을 기록해, 사이트 파일이 바뀌어도 리플레이는 같은 레이더로 재현된다
 * `catalog` : 정적 Entity(기지·활주로·공역·섹터·관제 포지션·지점)와 구조 관계 (첫 checkpoint 전 1회)
 * `checkpoint` : 5분마다 전체 상태 스냅샷(항적의 목표값·항법 모드·순항 여부, 이양 상태, 쏘티 상태, MOA 현황판, 식별, 활주로·바람, Flight 목록·단계, 동적 Relationship)
 * `note`   : AI on/off, 관제 지시 R/T 문구 등 콘솔 조작
@@ -378,6 +440,73 @@ python -m tools.run_headless --position WAO1 --plan plans/x.json --start 13:00  
 python -m tools.run_headless --script --seeds 1-50     # 고정 WAO1 시나리오
 ```
 
+### 데이터셋 내보내기 (ML)
+
+세션 로그를 학습용 테이블로 바꾼다(`ml/dataset`, 설계: `docs/runtime/20_dataset_generation_engine.md`). 테이블마다 세션당 파일 하나와 `manifest.json`을 만든다.
+
+```bash
+pip install -r requirements-ml.txt                     # Parquet 출력(pyarrow). 없으면 .jsonl.gz
+python -m tools.export_dataset logs/batch logs --out-dir data/dataset
+python -m tools.export_dataset logs/x.jsonl --tables track_points,decisions --no-replay
+```
+
+| 테이블 | 한 행 | 내용 |
+| --- | --- | --- |
+| `track_points` | 항적 × 레이더 스윕 | 실제값, 관측값(`seen_*`), 비행자료(허가 고도·지정 heading·목표 속도·선회 방향·다음 fix·체공 fix·비행 단계), 소유·MOA, `src`·`truth_quality` |
+| `adsb_reports` | 실측 ADS-B 보고 | 원본 스냅샷의 민항 보고(같은 보고 중복 제거), 보고 시각(epoch·sim) |
+| `decisions` | `DECISION_MADE` 1건 | 목표, 근거, 후보, 선택, 신뢰도, 결정이 낸 명령과 최종 상태, 300초 내 분리 상실 여부 |
+| `events` | 이벤트 1건 | 종류, 온톨로지 이름·분류, 원인(`cause`), 데이터(JSON) |
+
+* `track_points`는 기본으로 세션을 리플레이해 로그에는 5분 checkpoint에만 있는 비행자료를 매 스윕 채우고, 리플레이가 로그의 실제값을 재현하는지 오차를 manifest에 남긴다(`replay_max_error_nm`). 스키마 1.3 미만 로그는 건너뛴다(`--min-schema`)
+* `truth_quality`: `SIM_PLACEHOLDER`(임시 성능값·무풍 시뮬 항적: 관제 정책 학습용, 실제 항적예측 라벨로 쓰지 말 것), `ADSB_DEAD_RECKONED`(실측 민항의 보고 사이 구간: 라벨은 `adsb_reports`)
+
+### ADS-B 상시 수집
+
+콘솔은 세션이 열려 있을 때만 실시간 교통을 기록한다. 항적예측 학습용 실측 데이터는 수집기로 계속 모은다.
+
+```bash
+python -m tools.collect_adsb --once                    # 접속 확인(1회 수신)
+python -m tools.collect_adsb --out-dir data/adsb       # Ctrl+C까지 10초 간격 수집
+python -m tools.export_dataset data/adsb --out-dir data/dataset   # adsb_reports 테이블
+```
+
+* KADIZ 두 원을 콘솔과 같은 방식으로 조회하고, 민항만 UTC 일자별 파일(`data/adsb/adsb_YYYYMMDD.jsonl`)에 원본 그대로 덧붙인다. 수신 실패 시 간격을 늘려 재시도한다
+* 보고 나이(`age_s`)는 서버 데이터 시각(`now`) 기준으로 다시 계산해 캐시된 응답의 지연을 반영한다(`server_lag_s` 기록). 로컬 시계와 30초 넘게 차이 나면 시계 차이로 보고 보정하지 않는다
+* 데이터 출처 adsb.lol(ODbL 1.0): 파생 데이터셋에도 출처 표기를 유지한다
+* `data/`는 git에서 제외된다
+
+### 항적예측 샘플 · 기준선 (로드맵 2단계)
+
+실측 ADS-B 보고를 항적예측 학습 샘플로 자르고, 학습 모델이 이겨야 할 기준선 예측기의 오차를 잰다(`ml/trajectory`).
+
+```bash
+python -m tools.export_dataset logs data/adsb --tables adsb_reports --out-dir data/dataset
+python -m tools.build_tp_samples                 # data/dataset/adsb_reports -> data/tp/tp_samples.parquet
+python -m tools.eval_tp_baselines                # 표 출력 + data/tp/baseline_all.json
+python -m tools.eval_tp_baselines --split test
+```
+
+* 항적 정리: 여러 파일의 같은 보고는 한 번만, 불가능한 이동(900 kt 초과, 보고된 대지속도와 0.5 NM·30 % 넘게 어긋남)은 버리고, 보고가 30초 넘게 끊기면 항적을 나눈 뒤 10초 격자로 보간한다(외삽 없음)
+* 샘플: 과거 2분(12스텝, t0 포함) → 미래 10분(60스텝), t0 간격 30초. 좌표는 t0 위치 중심 방위등거리 투영(NM, 동·북). 미래가 끊긴 부분은 `future_mask` False(값 NaN). 분할은 t0의 UTC 시(hour) 단위 8:1:1
+* 기준선: `cv` 등속 직선 외삽(STCA와 같은 방식), `turn60` 현재 선회율을 60초 유지 후 직진, `stationary` 정지(검증용)
+* 지표: 지평 60·120·300·600초의 FDE(그 시점 수평 오차), ADE(그때까지 평균), 고도 오차. 상황별(수평·상승·강하, 선회 중·직진, 앞으로 선회 있음·없음)로도 나눈다
+
+### 실제 민항 교통으로 헤드리스 실행 · 내 항적 충돌 예측 평가
+
+플레이하며 기록된 실제 민항 교통을 규칙 기반 WAO 세션에 다시 넣어, 훈련생이 맡는 군용기와 민항기가 만나는 상황을 대량으로 만든다.
+
+```bash
+python -m tools.run_headless --position WAO1 --difficulty SURGE --civil logs/session_WAO1_<시각>.jsonl --no-separation --seeds 1-5 --out-dir logs/encounters
+python -m tools.run_headless --position WAO6 --civil data/adsb/adsb_20261212.jsonl --civil-start 10 --no-separation
+python -m tools.eval_conflicts logs/encounters
+```
+
+* `--civil`: 세션 로그(`--live`로 플레이한 기록) 또는 수집기 파일의 실제 민항 교통으로 생성 민항을 대체한다. 스냅샷을 새 로그에 다시 기록하므로 새 로그만으로 리플레이된다. `--civil-start`(분)는 기록 앞부분을 건너뛰어 다른 교통 구간을 쓴다
+* `--no-separation`: 규칙 기반 WAO가 분리 조치를 하지 않는다(open-loop). 조치를 하면 맞는 경보도 오경보처럼 보이므로, 충돌 예측 평가는 이 세션으로 한다
+* `eval_conflicts`: 레이더 스윕마다 훈련생 포지션이 소유한 군용기(내 항적)와 40 NM·10,000 ft 안의 다른 항적 쌍을 관측값으로 120초 앞까지 예측(STCA와 같은 등속 외삽, 허가 고도에서 정지)해 분리 기준(5 NM / 1,000 ft, FL410 초과 2,000 ft) 침범을 실제값과 비교한다. 정밀도·재현율(침입기 민항/군용별), 분리 상실 시작 전 경보 여부와 경보 지속 시간, 인수 순간 이미 충돌 상태였던 쌍(예측 불가)을 낸다
+* 콘솔 `--replay` 모드도 재생한 스냅샷을 세션 로그에 기록해, 그 로그만으로 리플레이된다
+* 플레이할 때만 실측 교통이 필요하면 수집기 없이 `python -m ui.main --live`로 충분하다(세션 로그에 같은 ADS-B가 기록된다)
+
 ### 공역 데이터 갱신 (AIRAC)
 
 공역·항로 데이터는 공개 eAIP(현재 AIP AMDT 12/26, 2026-11-12 발효)에서 만든 `operations/data/kr_airspace.json` 을 사용한다.
@@ -386,11 +515,34 @@ python -m tools.run_headless --script --seeds 1-50     # 고정 WAO1 시나리�
 2. `pip install -r requirements-dev.txt`
 3. `python -m tools.build_airspace_data` → 좌표 파싱, 개정 삭제분(AmdtDeleted) 제거, 호(arc) 보간, 결과 요약·경고 출력
 
+### 레이더 사이트
+
+`RADAR SITE` 레이어(기본 켬)는 장거리 레이더 사이트를 ◇와 코드로 표시한다. 사이트를 클릭하면 탐지 범위 링(계기 거리 점선, 10 000 ft·3 000 ft 전파수평선)이 켜진다.
+
+기본 목록 `operations/data/radar_sites.json`은 **공개 자료에 이름이 나온 사이트만** 담고, 위치는 그 산 정상(공개 지도 자료)으로 둔다. 코드는 산·섬 이름 기준이라 실제 부호와 다를 수 있다.
+
+| 코드 | 사이트 | 표고 | 위치 근거 |
+| --- | --- | --- | --- |
+| YMS | 용문산 | 1 157 m | 위키백과 정상 좌표 |
+| PPS | 파평산 | 496 m | 근사(수 km) |
+| HAS | 화악산 | 1 468 m | 위키백과 정상 좌표 |
+| HBS | 황병산 | 1 407 m | 근사 |
+| IWS | 일월산 | 1 219 m | 근사 |
+| PGS | 팔공산 | 1 193 m | 위키백과 정상 좌표 |
+| MSB | 모슬봉(제주) | 181 m | 근사 |
+| ULD | 울릉도 | 약 900 m(가정) | 근사(섬 고지대) |
+| BRD | 백령도 | 약 150 m(가정) | 근사 |
+
+* 공개 자료: 아시아경제(2020, 팔공산·용문산·화악산·의성·제주·일월 장거리 레이더), 주간경향(2008, 황병산 제314방공관제대대), 경향신문(2023, 일월산 레이더기지), 위키백과(화악산 레이더 사이트), 2010년 공개 분석(백령도·울릉도·제주 조기경보 사이트), 서울신문(1996, 전국 약 20개소). 의성은 공개 자료에 이름만 있고 위치를 찾지 못해 넣지 않았다
+* **가정값**: 계기 거리 250 NM(실제 250~350 NM), 회전 12초, 안테나 높이 지상 20 m, 사이트별 회전 위상(코드로 정한 고정값)
+* **실제 사이트 자료는 이 공개 모듈에 넣지 않는다**: `operations/data/radar_sites.local.json`(git 제외) 또는 환경변수 `ATC_SIM_RADAR_SITES`가 가리키는 파일이 있으면 기본 목록 대신 쓴다. 형식은 기본 파일과 같고(`sites`: `code`, `name`, `lat`, `lon`, `elevation_m`, 선택 `antenna_m`·`range_nm`·`rotation_s`·`phase_s`·`max_elevation_deg`, `defaults`), 사이트를 더하거나 빼면 된다
+
 ### 데이터 관련 주의
 
 * 공개 데이터: MOA·P/R/D·TCA·항로·KADIZ(eAIP), 활주로(OurAirports), 해안선(Natural Earth). 운용 목적 사용 금지
 * **가상 값**: MOA 진입점·holding fix(MOA 경계에서 계산), 항공통제사 포지션(WC-MOA x), 항공기 성능값, 시나리오 지상풍
 * 여러 원으로 정의된 구역(P73 등)은 볼록 껍질로 근사(`approx`)
+* 레이더 사이트: 공개 자료에 이름이 나온 곳을 산 정상 좌표로 근사, 거리·회전 주기는 가정값 (실제 자료는 `radar_sites.local.json`)
 * 실제 부대 절차·내부 데이터(보안 대상일 수 있음)는 이 공개 데이터 모듈에 넣지 말 것
 
 ---
@@ -534,7 +686,7 @@ AI와 견습생의 모든 명령은 **의사결정(Decision)**에서 나오고, 
 * 기록 항목: `decision_id`, `decision_maker`(`RuleBasedWAO@WAO1` / `HUMAN@WAO1`), 대상 호출부호, `objective`, `rationale`, `observation_id`(판단에 쓴 관측), `candidates`(검토한 대안: 가능 여부·점수·메모), `selected`(선택한 명령들), `confidence`, `situation`(대기 시간·거리·STCA 상대 등)
 * 목표(objective): `ACCEPT_HANDOFF` `TRANSIT` `SEPARATION` `HOLD_FOR_MOA` `MOA_REASSIGNMENT` `HANDOFF` `IDENTIFICATION` `VECTOR`
 * AI 예: `MOA_REASSIGNMENT` — "MOA 1: expected wait 25 min > 10 min -> nearest available MOA 19H", 후보 `HOLD for MOA 1`(대기 1,500 s) / `REASSIGN MOA 19H`(도착까지 410 s), 신뢰도 = 대기 초과 정도
-* 견습생: 콘솔에서 보낸 명령마다 결정이 기록된다. 관제 지시(CLEARANCE)는 한 번의 송신이 한 결정(근거 = R/T 문구), 패널의 `INTENT`(AUTO/SEP/TRANSIT/HOLD/OTHER)로 목표를 지정하고 AUTO면 STCA 대상이면 SEPARATION, 아니면 VECTOR로 추론. 버튼 명령(수락·이양·재배정·Direct·Hold·식별)은 목표가 정해져 있다
+* 견습생: 콘솔에서 보낸 명령마다 결정이 기록된다. 관제 지시(CLEARANCE)는 한 번의 송신이 한 결정(근거 = R/T 문구), 명령 창의 `INTENT`(AUTO/SEP/TRANSIT/HOLD/OTHER)로 목표를 지정하고 AUTO면 STCA 대상이면 SEPARATION, 아니면 VECTOR로 추론. 버튼 명령(수락·이양·재배정·Direct·Hold·식별)은 목표가 정해져 있다
 * 이벤트 로그에 AI 결정이 `AI > 호출부호 목표: 근거`로 표시된다
 * 리플레이는 결정 이벤트도 다시 기록해 그대로 재현한다
 
@@ -546,7 +698,7 @@ AI와 견습생의 모든 명령은 **의사결정(Decision)**에서 나오고, 
 * 수신자: 비행 명령 → 조종사(호출부호), 이양 제의 → 받는 포지션, 이양 수락 → 넘겨주는 포지션(DEP-·WAO·APP), 식별 → `MCRC`
 * 우선순위: 결정 목표가 `SEPARATION`이면 `HIGH`, 그 외 `NORMAL`
 * 상태: `VALIDATED` → `ISSUED` → `ACKNOWLEDGED` → `EXECUTING`(명령이 일으킨 첫 기동: 선회·상승·강하·가감속) → `COMPLETED` / 검증 실패 `REJECTED` / 같은 축 새 명령으로 대체되거나 항공기가 사라지면 `CANCELLED`
-  * 조종사 복창(readback)은 모델링하지 않아 발령과 같은 틱에 `ACKNOWLEDGED`. 작성 중(Draft) 단계는 콘솔의 CLEARANCE 패널
+  * 조종사 복창(readback)은 모델링하지 않아 발령과 같은 틱에 `ACKNOWLEDGED`. 작성 중(Draft) 단계는 콘솔의 명령 창 입력
 * 명령 이벤트(`COMMAND_EXECUTED`/`REJECTED`/`COMPLETED`/`SUPERSEDED`)의 `data`에 `command_id`, `receiver`, `objective`, `priority`, `status`가 기록된다
 
 ### Entity · Relationship (온톨로지 01 · 02)
@@ -567,7 +719,7 @@ AI와 견습생의 모든 명령은 **의사결정(Decision)**에서 나오고, 
 | Lifecycle | `AIRCRAFT_SPAWNED`→AircraftSpawned, `AIRCRAFT_REMOVED`→AircraftRemoved, `MISSION_STARTED`→MissionStarted, `MISSION_COMPLETED`→MissionCompleted |
 | Decision | `DECISION_MADE`→DecisionMade |
 | Command | `COMMAND_EXECUTED`→CommandIssued, `COMMAND_REJECTED`→CommandRejected, `COMMAND_COMPLETED`→CommandCompleted, `COMMAND_SUPERSEDED`→CommandCancelled |
-| Operational | `CONTROLLER_STAFFED`→ControllerStaffed, `HANDOFF_OFFERED`→HandoffOffered, `HANDOFF_ACCEPTED`→HandoffAccepted, `MOA_DELAY_REPORTED`→MoaDelayReported, `MOA_RELEASED`→MoaReleased, `MOA_REASSIGNED`→MoaReassigned, `HOLDING_STARTED`→HoldingEntered, `TRACK_IDENTITY_CHANGED`→TrackIdentified |
+| Operational | `CDCM`→CommandMissionChanged, `CDCM_OVERDUE`→CommandMissionOverdue, `COMMIT_ASSIGNED`→CommitAssigned, `COMMIT_CANCELLED`→CommitCancelled, `CONTROLLER_STAFFED`→ControllerStaffed, `HANDOFF_OFFERED`→HandoffOffered, `HANDOFF_ACCEPTED`→HandoffAccepted, `MOA_DELAY_REPORTED`→MoaDelayReported, `MOA_RELEASED`→MoaReleased, `MOA_REASSIGNED`→MoaReassigned, `HOLDING_STARTED`→HoldingEntered, `TRACK_IDENTITY_CHANGED`→TrackIdentified |
 | StateChange | `TURN_STARTED`→AircraftTurnStarted, `HEADING_CHANGED`, `CLIMB_STARTED`, `DESCENT_STARTED`, `ALTITUDE_CHANGED`, `SPEED_CHANGED` |
 | Safety | `CONFLICT_PREDICTED`→ConflictDetected, `LOSS_OF_SEPARATION`→SeparationLost, `SEPARATION_RESTORED`→SeparationRestored |
 | Environment | `ACTIVE_RUNWAY_CHANGED`→ActiveRunwayChanged, `WIND_CHANGED`→WindChanged |
@@ -575,14 +727,29 @@ AI와 견습생의 모든 명령은 **의사결정(Decision)**에서 나오고, 
 
 ### 관측 모델 (온톨로지 05)
 
-견습생 콘솔과 AI WAO는 **실제 상태(GroundTruth)가 아니라 관측(Observation)**을 보고 판단한다. WAO 세션 기본값은 `RADAR` (설정 화면 "관측(레이더)" 또는 `--observation IDEAL`로 실제값).
+견습생 콘솔과 AI WAO는 **실제 상태(GroundTruth)가 아니라 관측(Observation)**을 보고 판단한다. WAO 세션 기본값은 `RADAR_NET`(장거리 레이더 사이트망). 설정 화면 "관측(레이더)"의 `RADAR NET` / `RADAR 4s` / `IDEAL` 또는 `--observation RADAR_NET|RADAR|IDEAL`로 고른다. `RADAR`(이전 단일 레이더 모델)는 예전 세션 로그 리플레이용으로 남겨 두었다.
+
+#### 장거리 레이더 사이트망 (`RADAR_NET`, 기본)
+
+
+* **사이트마다 회전 탐지**: 각 사이트(기본 12초 회전, 계기 거리 250 NM)는 안테나가 표적 방위를 지날 때 한 번 플롯을 만든다. 사이트끼리 회전 위상이 달라, 여러 사이트가 겹치는 곳(내륙 중·고고도는 보통 5~9개소)은 플롯이 거의 매초 들어오고 한 사이트만 보는 곳은 12초마다 들어온다
+* **탐지 조건**: 계기 거리 이내, **전파수평선**(4/3 지구 반경: `1.23 × (√레이더 높이 ft + √표적 고도 ft)` NM) 위, 사이트 바로 위 원뿔형 사각(앙각 40° 초과) 밖. 예: 용문산(1 157 m)에서 3 000 ft 표적은 약 144 NM, 10 000 ft는 약 199 NM까지. 산 그림자에 의한 음영(지형 차폐)은 아직 모델링하지 않는다
+* **시스템 항적**: 어느 사이트든 가장 새 플롯으로 갱신(같은 순간 여러 개면 가까운 사이트). 위치 오차 σ = √(0.03² + (거리 × 0.03°)²) NM(가정: 100 NM에서 약 0.06 NM, 250 NM에서 약 0.14 NM), heading σ 1°, 대지속도 σ 3 kt, 고도 Mode C 100 ft 단위, 수직속도는 8초 이상 앞선 플롯과의 고도 차. 처음 잡힌 항적은 가장 가까운 사이트가 즉시 개시하고, 36초(3회전) 동안 플롯이 없으면 소실
+* 노이즈는 (seed, 항공기, 사이트, 회전 번호)로 정해지는 난수라 리플레이에서 똑같이 재현된다
+* 사이트 목록과 위치 근거는 아래 [레이더 사이트](#레이더-사이트) 참고
+
+#### 단일 레이더 (`RADAR`, 이전 모델)
+
 
 * **갱신 주기**: 레이더 1회전 4초마다 항적 갱신. 항적마다 커버리지 중심 기준 방위각에 따라 갱신 시점이 다르고, 사이에는 마지막 플롯을 표시
 * **플롯 정확도**: 위치 오차 σ 0.08 NM, heading σ 1°, 대지속도 σ 3 kt, 고도는 Mode C처럼 100 ft 단위, 수직속도는 직전 두 플롯의 고도 차로 계산
 * **커버리지**: 커버리지(가정: ADS-B 조회와 같은 두 원) 밖의 항적은 표시되지 않고, 12초 동안 플롯이 없으면 항적 소실
+
+#### 공통
+
 * **비행자료**(허가 고도·지정 heading·속도 지시·선회 방향·순항 여부, 소유·이양 정보)는 비행자료처리 정보라 정확
 * 노이즈는 (seed, 항공기, 회전 번호)로 정해지는 난수라 리플레이에서도 똑같이 재현된다
-* Observation에는 `observer`(포지션), `observation_id`, 항적별 품질(`quality`: 출처, 플롯 경과 시간, 정확도, 신뢰도), 모델명이 들어간다. 선택 항적 패널에 `RADAR plot 2s ago ±0.08NM` 표시
+* Observation에는 `observer`(포지션), `observation_id`, 항적별 품질(`quality`: 출처, 플롯 경과 시간, 정확도, 신뢰도, 마지막 플롯 사이트), 모델명이 들어간다. 선택 항적 패널에 `RADAR YMS plot 2s ago ±0.06NM` 표시
 * 콘솔의 항적 심볼·데이터블록·트레일·선택 패널·팝업·PICK·재배정 ETA는 모두 관측값으로 그린다. 레이더에 없는 항적은 `NO RADAR CONTACT`
 * 세션 로그의 `radar` 항적에는 실제값과 함께 `seen`(견습생이 본 값·플롯 경과 시간)이 기록되어, 학습 데이터에서 "본 것"과 "실제"를 모두 쓸 수 있다
 * **STCA(충돌 예측)도 관측 기준**: 실제 STCA처럼 시스템 항적(마지막 레이더 플롯을 플롯 경과 시간만큼 heading·대지속도·수직속도로 외삽, 허가 고도에서 정지)으로 예측한다. 레이더 항적이 없는 항공기는 경보 대상이 아니다. 레이더 잡음으로 경보가 깜빡이지 않게 마지막 예측 후 8초간 경보 유지(`engine.stca_hold_s`). `CONFLICT_PREDICTED`에 `source: OBSERVED` 기록 (`engine.stca_source = "TRUTH"`로 실제값 기준 비교 가능)
@@ -839,7 +1006,9 @@ ui/plan_editor.py              # 비행계획 편성 화면
 tools/make_day_plan.py         # 비행계획 JSON 생성
 runtime/state_events.py        # 상태 변화·명령 생명주기 이벤트
 runtime/world_state.py         # WorldState(상태 소유)·불변 스냅샷 이력
-runtime/observation_model.py   # 관측 모델(이상적 / 레이더: 갱신 주기·오차·커버리지)
+runtime/observation_model.py   # 관측 모델(이상적 / 장거리 레이더 사이트망 / 이전 단일 레이더)
+operations/radar_sites.py      # 레이더 사이트(위치·높이·거리·회전·위상), 전파수평선·탐지 조건
+operations/data/radar_sites.json # 공개 자료 기반 사이트 목록 (실제 자료: radar_sites.local.json, git 제외)
 runtime/decision.py            # 의사결정 기록(목표·후보·선택·근거·신뢰도)
 replay/replay_session.py       # 세션 로그 리플레이·검증 (이벤트 소싱)
 tools/replay_session.py        # 리플레이 CLI
@@ -850,7 +1019,8 @@ operations/flight_plan.py      # 비행계획 스트립·ETA·예상 대기·MOA
 ui/strip_bay.py                # 스트립 / MOA 타임라인 패널
 ui/clearance.py                # 관제 지시 입력(HDG/ALT/SPD)·R/T 문구
 knowledge/atmosphere.py        # ISA 음속, 마하↔노트, 뱅크각 선회율
-ui/tracks.py, ui/labels.py     # 항적 심볼·속도벡터·데이터블록 배치(겹침 방지)
+ui/tracks.py, ui/labels.py     # 항적 심볼·속도벡터·항적 이력·데이터블록 배치(겹침 방지)
+ui/display_settings.py         # 표시 설정 (벡터 길이·이력 점·심볼 크기, 사용자별 저장)
 traffic/                       # ADS-B 파서·제공자(adsb.lol, 재생)·피드(백그라운드 폴링)
 operations/live_traffic.py     # 실 항적 → 시뮬레이터 민항기 생성·갱신·외삽·제거
 
@@ -1086,7 +1256,7 @@ Pygame Rendering
 # Current Test Status
 
 ```text
-451 passed
+459 passed
 ```
 
 ---

@@ -8,6 +8,7 @@ from knowledge.aircraft_category import AircraftCategory
 from knowledge.aircraft_state import AircraftState
 from knowledge.geodesy import distance_nm, initial_bearing_deg
 from operations.adiz import build_adiz_zones, civil_identity_at, adiz_name_at
+from operations.cdcm import CDCM_CODES, CDCM_DUE_S, SIM_CDCM_DELAY_S, assess_sortie
 from knowledge.location import Location
 from knowledge.nav_mode import NavMode
 from knowledge.route import Route
@@ -66,6 +67,8 @@ class CivilFlight:
     destination: str | None = None
     spawned: bool = False
     aircraft_id: UUID | None = None
+    # copied to the aircraft's metadata (e.g. encounter_for)
+    metadata: dict | None = None
 
 
 @dataclass(slots=True)
@@ -95,6 +98,15 @@ class TrackInfo:
     sortie_kind: str | None = None          # MOA / TEST / TRANSIT
     destination_base: str | None = None     # TRANSIT
     next_position: str | None = None        # who the owner hands it to
+    mission_duration_s: float | None = None
+    cdcm_responsible: str | None = None     # WAO that does the CDCM
+    commit_target: str | None = None        # callsign of the commit target
+    # Where the ground truth of this track comes from: SIM (simulated
+    # dynamics) or ADSB (a real civil report, dead-reckoned between
+    # snapshots). report_time = sim time the last ADS-B report was valid.
+    track_source: str = "SIM"
+    adsb_hex: str | None = None
+    report_time: float | None = None
 
 
 @dataclass(slots=True)
@@ -149,6 +161,8 @@ class Operations:
         self.sorties: dict[str, Sortie] = {s.callsign: s for s in sorties}
         self.trainee_position = trainee_position
         self.civil_flights = list(civil_flights or [])
+        # operations.encounters.EncounterInjector (separation training), optional
+        self.encounters = None
         self.delays = list(delays or [])
         self.seed = seed
         self.config = config or OperationsConfig()
@@ -171,6 +185,8 @@ class Operations:
         # setup-screen settings of a generated session (for the log)
         self.session_config: dict | None = None
         self.runways: dict[str, RunwayState] = {}
+        # Commit: divert-capable asset -> target track
+        self.commits: dict[UUID, UUID] = {}
         default_wind = SurfaceWind(0.0, 0.0)
         for base_id in airspace.bases:
             wind = (winds or {}).get(base_id, default_wind)
@@ -232,6 +248,11 @@ class Operations:
                 automatic=auto,
                 **extra,
             )
+        sortie = self.sortie_for(aircraft_id)
+        if sortie is not None and code in CDCM_CODES and code != sortie.cdcm_code:
+            self._record_cdcm(world, sortie, code, source)
+        if code != "I" and aircraft_id in self.commits:
+            self.cancel_commit(world, aircraft_id, source, reason="CDCM")
 
     def clear_manual_identity(
         self, world: World, aircraft_id: UUID, source: str | None = None
@@ -480,6 +501,10 @@ class Operations:
         if release is None:
             release = max(self.now, sortie.takeoff_time) + sortie.mission_duration_s
             sortie.occupant_release_time = release
+        # another unit's sortie already on its mission: CDCM done
+        self._assess_cdcm(sortie, aircraft)
+        self.identities[aircraft.id] = sortie.cdcm_expected or "F"
+        sortie.cdcm_code, sortie.cdcm_time, sortie.cdcm_by = sortie.cdcm_expected, self.now, "SIM"
         self.board.occupy(moa.identifier, sortie.callsign, release)
         sortie.status = SortieStatus.WEAPONS_CONTROL
         if self.now > 0.0:
@@ -536,7 +561,10 @@ class Operations:
         self._reserve_upcoming()
         self._place_late_occupants(world)
         self._spawn_sorties(world)
+        self._cdcm(world)
         self._transit_traffic(world)
+        if self.encounters is not None:
+            self.encounters.update(world, self)
         self._spawn_civil(world)
         if self.live_traffic is not None:
             self.live_traffic.update(world, self)
@@ -621,6 +649,7 @@ class Operations:
             aircraft.state.target_heading = heading
             aircraft.state.target_altitude = climb_limit
             world.add_entity(aircraft)
+            self._assess_cdcm(sortie, aircraft)
 
             dep = departure_position(base.identifier)
             self.handoff.assign(aircraft.id, dep)
@@ -794,12 +823,16 @@ class Operations:
                 aircraft.metadata["destination"] = flight.destination
             if flight.origin:
                 aircraft.metadata["origin"] = flight.origin
+            if flight.metadata:
+                aircraft.metadata.update(flight.metadata)
             world.add_entity(aircraft)
             flight.spawned = True
             flight.aircraft_id = aircraft.id
             self._callsigns[aircraft.id] = flight.callsign
             self.identities[aircraft.id] = self.civil_identity_for(aircraft)
             self.handoff.assign(aircraft.id, ACC_POSITION)
+            extra = {"encounter_for": flight.metadata["encounter_for"]} \
+                if flight.metadata and flight.metadata.get("encounter_for") else {}
             self.emit(
                 world,
                 EventKind.AIRCRAFT_SPAWNED,
@@ -807,6 +840,7 @@ class Operations:
                 callsign=flight.callsign,
                 category="CIVIL",
                 aircraft_type=flight.aircraft_type,
+                **extra,
             )
 
     # ------------------------------------------------------------------
@@ -968,6 +1002,89 @@ class Operations:
     # Agent-facing actions (used by commands)
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # CDCM / Commit (operations.cdcm)
+    # ------------------------------------------------------------------
+
+    def cdcm_responsible(self, sortie: Sortie) -> str | None:
+        """The WAO of the departure base does the CDCM."""
+        return self.airspace.position_for_base(sortie.base_id)
+
+    def _assess_cdcm(self, sortie: Sortie, aircraft: Aircraft) -> None:
+        result = assess_sortie(self, sortie, aircraft, self.now)
+        sortie.airborne_time = self.now
+        sortie.cdcm_expected = result.code
+        sortie.cdcm_margin_min = result.margin_min
+        sortie.cdcm_reason = result.reason
+
+    def _record_cdcm(self, world: World, sortie: Sortie, code: str, source: str | None) -> None:
+        first = sortie.cdcm_code is None
+        sortie.cdcm_code, sortie.cdcm_time, sortie.cdcm_by = code, self.now, source
+        responsible = self.cdcm_responsible(sortie)
+        self.emit(
+            world,
+            EventKind.CDCM,
+            source=source,
+            callsign=sortie.callsign,
+            code=code,
+            expected=sortie.cdcm_expected,
+            correct=code == sortie.cdcm_expected,
+            margin_min=sortie.cdcm_margin_min,
+            delay_s=None if sortie.airborne_time is None else round(self.now - sortie.airborne_time, 1),
+            responsible=responsible,
+            first=first,
+        )
+
+    def _cdcm(self, world: World) -> None:
+        """
+        Simulated WAOs do the CDCM of their sorties; the trainee's
+        overdue CDCM is reported once; commits on lost tracks end.
+        """
+
+        for sortie in self.sorties.values():
+            if sortie.cdcm_code is not None or sortie.airborne_time is None or sortie.aircraft_id is None:
+                continue
+            if sortie.status is SortieStatus.COMPLETE or not world.has_entity(sortie.aircraft_id):
+                continue
+            responsible = self.cdcm_responsible(sortie)
+            elapsed = self.now - sortie.airborne_time
+            if responsible != self.trainee_position:
+                if elapsed >= SIM_CDCM_DELAY_S:
+                    self.set_identity(world, sortie.aircraft_id, sortie.cdcm_expected or "A", source=responsible)
+            elif elapsed >= CDCM_DUE_S and not sortie.cdcm_overdue_reported:
+                sortie.cdcm_overdue_reported = True
+                self.emit(world, EventKind.CDCM_OVERDUE, source=responsible, callsign=sortie.callsign,
+                          expected=sortie.cdcm_expected, elapsed_s=round(elapsed, 1), responsible=responsible)
+        for asset, target in list(self.commits.items()):
+            if not world.has_entity(asset) or not world.has_entity(target):
+                self.cancel_commit(world, asset, None, reason="TRACK_LOST")
+
+    def commit(self, world: World, aircraft_id: UUID, target_id: UUID, source: str | None) -> None:
+        previous = self.commits.get(aircraft_id)
+        self.commits[aircraft_id] = target_id
+        self.emit(
+            world,
+            EventKind.COMMIT_ASSIGNED,
+            source=source,
+            callsign=self.callsign_for(aircraft_id),
+            target_callsign=self.callsign_for(target_id),
+            target_identity=self.identity_of(target_id),
+            previous_target=None if previous is None else self.callsign_for(previous),
+        )
+
+    def cancel_commit(self, world: World, aircraft_id: UUID, source: str | None, reason: str = "CONTROLLER") -> None:
+        target = self.commits.pop(aircraft_id, None)
+        if target is None:
+            return
+        self.emit(
+            world,
+            EventKind.COMMIT_CANCELLED,
+            source=source,
+            callsign=self.callsign_for(aircraft_id),
+            target_callsign=self.callsign_for(target),
+            reason=reason,
+        )
+
     def accept_handoff(self, world: World, aircraft_id: UUID, position: str) -> None:
         offered_at = self.handoff.offered_at(aircraft_id) or self.now
         previous = self.handoff.accept(aircraft_id, position)
@@ -1058,6 +1175,12 @@ class Operations:
             sortie_kind=sortie.kind if sortie else None,
             destination_base=sortie.destination_base if sortie else None,
             next_position=self.next_position(aircraft.id) if sortie else None,
+            mission_duration_s=sortie.mission_duration_s if sortie else None,
+            cdcm_responsible=self.cdcm_responsible(sortie) if sortie else None,
+            commit_target=self.callsign_for(self.commits[aircraft.id]) if aircraft.id in self.commits else None,
+            track_source="ADSB" if "adsb_hex" in aircraft.metadata else "SIM",
+            adsb_hex=aircraft.metadata.get("adsb_hex"),
+            report_time=aircraft.metadata.get("adsb_report_time"),
         )
 
     def all_sorties_done(self) -> bool:

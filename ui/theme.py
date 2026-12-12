@@ -56,3 +56,8 @@ RUNWAY = (170, 180, 190)
 RUNWAY_ACTIVE = (90, 230, 120)
 LAYER_ON = (46, 82, 64)
 LAYER_OFF = (30, 36, 44)
+
+# commit line (asset -> target)
+COMMIT = (80, 235, 150)
+RADAR_SITE = (230, 120, 175)      # long-range radar site
+RADAR_COVER = (175, 92, 138)      # its coverage rings

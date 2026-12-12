@@ -18,6 +18,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# Fidelity of PERFORMANCE_TABLE, written to session log headers so that
+# dataset tools do not mistake simulated tracks for real behaviour.
+# Change to "CALIBRATED" only after SME / operator data review.
+MODEL_STATUS = "PLACEHOLDER"
+
 
 @dataclass(frozen=True, slots=True)
 class AircraftPerformance:

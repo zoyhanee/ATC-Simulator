@@ -56,6 +56,8 @@ class FlightStrip:
     kind: str = "MOA"                     # MOA / TEST / TRANSIT
     destination_icao: str | None = None   # TRANSIT
     owner: str | None = None
+    # mission symbol (CDCM): F not yet done, I divert-capable, A RTB
+    cdcm: str | None = None
 
     @property
     def reassigned(self) -> bool:
@@ -238,6 +240,7 @@ def build_flight_plan(operations, world, now: float, include_done: bool = False,
                     if sortie.kind == "TRANSIT" and sortie.destination_base in airspace.bases else None
                 ),
                 owner=operations.handoff.owner(aircraft.id) if aircraft is not None else None,
+                cdcm=operations.identity_of(aircraft.id) if aircraft is not None else None,
             )
         )
 

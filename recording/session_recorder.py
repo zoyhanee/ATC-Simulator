@@ -9,7 +9,14 @@ One JSON object per line:
    "alerts": [...]}                              every radar sweep; a
                                                  track holds the ground
                                                  truth and "seen" (what
-                                                 the controller saw)
+                                                 the controller saw);
+                                                 "id" = stable track key,
+                                                 "src" = SIM / ADSB (ADSB:
+                                                 "hex", "rpt_age_s" since
+                                                 the last real report);
+                                                 seen "site" = radar site
+                                                 of the last plot
+                                                 (RADAR_NET, schema 1.5)
   {"type": "catalog", "entities": [...], "relationships": [...]}
                                                  static entities and
                                                  structural relationships
@@ -28,6 +35,14 @@ and status (runtime.command_registry). The header's "event_catalog"
 maps every event kind to its ontology name and category
 (runtime.event_catalog).
 
+A RADAR_NET session keeps its radar sites (position, range,
+rotation, phase) in metadata.session.radar_sites, so a replay sees
+the same radars even after the site list changes.
+
+The header's "models" states the fidelity of the simulated truth
+(placeholder aircraft performance, no wind): train trajectory
+predictors on real reports, not on simulated tracks.
+
 Timestamps are simulation seconds; the file is deterministic for a
 given scenario, seed and command sequence (wall-clock values only
 appear in the header).
@@ -40,9 +55,28 @@ import os
 from datetime import datetime, timezone
 from typing import Any, TextIO
 
+from knowledge.aircraft_performance import MODEL_STATUS as PERFORMANCE_MODEL_STATUS
+from knowledge.atmosphere import WIND_MODEL
 from runtime.event_catalog import catalog_record as event_catalog_record
 
-SCHEMA_VERSION = "1.3"
+SCHEMA_VERSION = "1.5"
+
+
+def model_record() -> dict[str, Any]:
+    """
+    Fidelity of the models behind the recorded ground truth (header
+    "models"), so dataset tools can tell simulated truth from real
+    measurements: simulated tracks follow placeholder performance with
+    no wind; civil tracks are real ADS-B reports dead-reckoned between
+    snapshots; pilots respond on the tick a command is issued.
+    """
+
+    return {
+        "aircraft_performance": PERFORMANCE_MODEL_STATUS,
+        "wind": WIND_MODEL,
+        "pilot_response": "IMMEDIATE",
+        "civil_traffic_truth": "ADSB_DEAD_RECKONED",
+    }
 
 
 class SessionRecorder:
@@ -79,6 +113,7 @@ class SessionRecorder:
                 "radar_interval_s": radar_interval_s,
                 "checkpoint_interval_s": checkpoint_interval_s,
                 "created_utc": datetime.now(timezone.utc).isoformat(),
+                "models": model_record(),
                 "metadata": metadata or {},
                 "event_catalog": event_catalog_record(),
             }
@@ -143,43 +178,54 @@ class SessionRecorder:
             info = tracks_info.get(aircraft_id)
             seen = seen_states.get(aircraft_id)
             q = quality.get(aircraft_id)
-            tracks.append(
-                {
-                    # what the controller saw (observation model)
-                    "seen": None if seen is None else {
-                        "lat": round(seen.location.latitude, 5),
-                        "lon": round(seen.location.longitude, 5),
-                        "alt_ft": round(seen.location.altitude),
-                        "hdg": round(seen.heading, 1),
-                        "gs_kt": round(seen.ground_speed, 1),
-                        "vs_fpm": round(seen.vertical_speed),
-                        "age_s": round(getattr(q, "age_s", 0.0), 1),
-                    },
-                    "callsign": getattr(info, "callsign", str(aircraft_id)[:8]),
-                    "category": getattr(info, "category", None),
-                    "type": getattr(info, "aircraft_type", None),
-                    "lat": round(state.location.latitude, 5),
-                    "lon": round(state.location.longitude, 5),
-                    "alt_ft": round(state.location.altitude),
-                    "hdg": round(state.heading, 1),
-                    "gs_kt": round(state.ground_speed, 1),
-                    "vs_fpm": round(state.vertical_speed),
-                    "cfl_ft": state.target_altitude,
-                    "sel_hdg": state.target_heading,
-                    "fuel_min": (
-                        round(state.fuel_minutes, 1)
-                        if state.fuel_minutes is not None
-                        else None
-                    ),
-                    "owner": getattr(info, "owner", None),
-                    "offered_to": getattr(info, "offered_to", None),
-                    "nav_mode": getattr(info, "nav_mode", None),
-                    "assigned_moa": getattr(info, "assigned_moa", None),
-                    "identity": getattr(info, "identity", None),
-                    "destination": getattr(info, "destination", None),
-                    "planned_moa": getattr(info, "planned_moa", None),
-                }
-            )
+            source = getattr(info, "track_source", "SIM")
+            track = {
+                # stable track key (aircraft UUID; deterministic for
+                # scenario aircraft and ADS-B hex) and truth source
+                "id": str(aircraft_id),
+                "src": source,
+                # what the controller saw (observation model)
+                "seen": None if seen is None else {
+                    "lat": round(seen.location.latitude, 5),
+                    "lon": round(seen.location.longitude, 5),
+                    "alt_ft": round(seen.location.altitude),
+                    "hdg": round(seen.heading, 1),
+                    "gs_kt": round(seen.ground_speed, 1),
+                    "vs_fpm": round(seen.vertical_speed),
+                    "age_s": round(getattr(q, "age_s", 0.0), 1),
+                    **({"site": q.site} if getattr(q, "site", None) else {}),
+                },
+                "callsign": getattr(info, "callsign", str(aircraft_id)[:8]),
+                "category": getattr(info, "category", None),
+                "type": getattr(info, "aircraft_type", None),
+                "lat": round(state.location.latitude, 5),
+                "lon": round(state.location.longitude, 5),
+                "alt_ft": round(state.location.altitude),
+                "hdg": round(state.heading, 1),
+                "gs_kt": round(state.ground_speed, 1),
+                "vs_fpm": round(state.vertical_speed),
+                "cfl_ft": state.target_altitude,
+                "sel_hdg": state.target_heading,
+                "fuel_min": (
+                    round(state.fuel_minutes, 1)
+                    if state.fuel_minutes is not None
+                    else None
+                ),
+                "owner": getattr(info, "owner", None),
+                "offered_to": getattr(info, "offered_to", None),
+                "nav_mode": getattr(info, "nav_mode", None),
+                "assigned_moa": getattr(info, "assigned_moa", None),
+                "identity": getattr(info, "identity", None),
+                "destination": getattr(info, "destination", None),
+                "planned_moa": getattr(info, "planned_moa", None),
+            }
+            if source == "ADSB":
+                # the truth above is dead reckoning for rpt_age_s seconds
+                # since the last real report (labels: LIVE_TRAFFIC_SNAPSHOT)
+                report_time = getattr(info, "report_time", None)
+                track["hex"] = getattr(info, "adsb_hex", None)
+                track["rpt_age_s"] = None if report_time is None else round(max(0.0, time - report_time), 1)
+            tracks.append(track)
 
         moas = []
         alerts = []
@@ -199,6 +245,7 @@ class SessionRecorder:
                 second = tracks_info.get(alert.second_aircraft_id)
                 alerts.append(
                     {
+                        "ids": [str(alert.first_aircraft_id), str(alert.second_aircraft_id)],
                         "pair": [
                             getattr(first, "callsign", None),
                             getattr(second, "callsign", None),
@@ -283,8 +330,11 @@ def checkpoint_record(engine) -> dict[str, Any]:
                 for a in world.aircraft()
             },
             "sorties": {
-                c: {"status": s.status.value, "assigned_moa": s.assigned_moa}
+                c: {"status": s.status.value, "assigned_moa": s.assigned_moa, "cdcm": s.cdcm_code}
                 for c, s in operations.sorties.items()
+            },
+            "commits": {
+                operations.callsign_for(a): operations.callsign_for(t) for a, t in operations.commits.items()
             },
             "moa_board": {
                 m: {"occupant": st.occupant, "release_time": st.expected_release_time,

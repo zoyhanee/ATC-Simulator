@@ -193,7 +193,11 @@ def test_strip_bay_docks_under_the_scope_and_selects(app) -> None:
     app.bay.toggle()
 
 
-def test_clearance_panel_sends_heading_altitude_speed(app) -> None:
+def _key(app, key=0, ch="", mod=0):
+    app._key(type("E", (), {"key": key, "unicode": ch, "mod": mod})())
+
+
+def test_command_window_sends_heading_altitude_speed_in_one_go(app) -> None:
     import pygame as pg
 
     from commands.mcrc_commands import AcceptHandoffCommand
@@ -207,28 +211,55 @@ def test_clearance_panel_sends_heading_altitude_speed(app) -> None:
         target = next((a for a in app.engine.world.aircraft() if ops.handoff.offered_to(a.id) == "WAO1"), None)
         if target:
             break
-    app.submit(AcceptHandoffCommand(aircraft_id=target.id, issuer="WAO1"))
-    app.step()
     app.selected_id = target.id
+    window = app.command_window
+    # C opens the window; before the hand-off it is read-only
+    _key(app, pg.K_c, "c")
     app._draw()
-    labels = {b.label for b in app.buttons}
-    assert {"PICK", "CRZ", "SEND (Enter)"} <= labels
-    composer = app.clearance
-    composer.nudge_altitude(target, 6000)
-    composer.nudge_heading(target, 20)
-    # Enter sends the pending clearance
-    app._key(type("E", (), {"key": pg.K_RETURN, "unicode": "\r"})())
-    assert not composer.pending
+    assert window.visible and window.rect is not None and not window.can_command(target)
+    assert app.view.rect.contains(window.rect)
+    _key(app, 0, "2")
+    assert not window.values["HDG"]                       # no entry without control
+    labels = {b.label: b for b in app.buttons}
+    assert labels["ACCEPT K"].enabled and not labels["SEND Enter"].enabled
+    labels["ACCEPT K"].action()
     app.step()
-    assert target.state.target_altitude == composer.current_altitude(target)
-    assert any(text.startswith("ME ") and "MAINTAIN" in text for _t, text, _c in app.event_log)
-    # typed speed with S: Mach
-    app._key(type("E", (), {"key": pg.K_s, "unicode": "s"})())
-    for ch in "M80":
-        app._key(type("E", (), {"key": 0, "unicode": ch})())
-    app._key(type("E", (), {"key": pg.K_RETURN, "unicode": "\r"})())
+    app._draw()
+    assert window.can_command(target)
+    # one transmission: heading, altitude and speed
+    for ch in "270L":
+        _key(app, 0, ch)
+    _key(app, pg.K_TAB)
+    for ch in "200":
+        _key(app, 0, ch)
+    _key(app, pg.K_s, "s")                                  # jump to SPD
+    for ch in "M.80":
+        _key(app, 0, ch)
+    assert window.values == {"HDG": "270L", "ALT": "200", "SPD": "M.80"}
+    app._draw()
+    _key(app, pg.K_RETURN, "\r")
+    assert not window.pending
     app.step()
-    assert target.state.target_mach == 0.80
+    assert target.state.target_heading == 270.0 and target.state.turn_direction == "L"
+    assert target.state.target_altitude == 20000.0 and target.state.target_mach == 0.80
+    log = [text for _t, text, _c in app.event_log if text.startswith("ME ")]
+    assert log and "TURN LEFT HEADING 270" in log[-1] and "FL200" in log[-1]
+    # wheel on a field steps it, Esc clears then closes
+    app._draw()
+    window.wheel(window.field_rects["ALT"].center, 1)
+    assert window.values["ALT"] == "210"
+    _key(app, pg.K_ESCAPE)
+    assert window.visible and not window.pending
+    _key(app, pg.K_ESCAPE)
+    assert not window.visible
+    # bad entry is not sent
+    _key(app, pg.K_a, "a")
+    assert window.visible and window.focus == 1
+    for ch in "99999":
+        _key(app, 0, ch)
+    _key(app, pg.K_RETURN, "\r")
+    assert window.pending                                   # kept for correction
+    window.close()
 
 
 def test_console_draws_the_radar_picture_not_the_truth(app) -> None:
@@ -240,7 +271,7 @@ def test_console_draws_the_radar_picture_not_the_truth(app) -> None:
     app.view.set_range(400)
     app._draw()
     observation = app.engine.last_observation
-    assert observation.model == "RADAR"
+    assert observation.model == "RADAR_NET"
     shown = 0
     for aircraft_id, layout in app.tracks.layouts.items():
         seen = observation.aircraft_states[aircraft_id]
@@ -286,3 +317,38 @@ def test_console_commands_are_recorded_as_human_decisions(app) -> None:
     assert decisions[0].data["objective"] == "SEPARATION"
     assert decisions[0].data["rationale"].startswith(target.callsign + ", TURN")
     assert all(c.cause == decisions[0].id for c in commands)
+
+
+def test_cdcm_buttons_and_commit_pick(app) -> None:
+    from scenario.sortie_plan import WAOSessionConfig
+
+    app.apply_setup("WAO1", WAOSessionConfig(position="WAO1", start_clock_s=10 * 3600, seed=3), "SIM", False)
+    ops = app.operations
+    sortie = None
+    for _ in range(1500):
+        app.step()
+        sortie = next((s for s in ops.sorties.values()
+                       if s.airborne_time is not None and not s.initial_moa_occupant and s.cdcm_code is None
+                       and app.seen(app.engine.world.get_entity(s.aircraft_id)) is not None), None)
+        if sortie:
+            break
+    app.selected_id = sortie.aircraft_id
+    app._draw()
+    buttons = {b.label: b for b in app.buttons}
+    assert buttons["CDCM I"].enabled and buttons["CDCM A"].enabled
+    assert not buttons["COMMIT"].enabled             # only for I
+    buttons["CDCM I"].action()
+    app.step()
+    assert ops.identity_of(sortie.aircraft_id) == "I" and sortie.cdcm_by == "WAO1"
+    app._draw()
+    buttons = {b.label: b for b in app.buttons}
+    assert buttons["COMMIT"].enabled
+    buttons["COMMIT"].action()
+    assert app.commit_pick
+    target = next(a for a in app.engine.world.aircraft()
+                  if a.id != sortie.aircraft_id and app.seen(a) is not None)
+    app.cmd_commit(target.id)
+    app.step()
+    assert ops.commits.get(sortie.aircraft_id) == target.id and not app.commit_pick
+    app._draw()
+    assert "CNX CMT" in {b.label for b in app.buttons}

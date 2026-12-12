@@ -14,6 +14,13 @@ from typing import Any
 MILITARY_FLAG = 1  # dbFlags bit 0
 
 
+# Row layout of a report in LIVE_TRAFFIC_SNAPSHOT events and collector files
+REPORT_FIELDS = (
+    "hex", "callsign", "lat", "lon", "alt_ft", "gs_kt", "trk_deg", "vs_fpm",
+    "type", "reg", "age_s", "squawk", "military",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class TrafficReport:
     hex: str
@@ -35,7 +42,7 @@ class TrafficReport:
             self.hex, self.callsign, round(self.latitude, 6), round(self.longitude, 6),
             round(self.altitude_ft, 1), round(self.ground_speed_kt, 2), round(self.track_deg, 3),
             round(self.vertical_rate_fpm, 1), self.aircraft_type, self.registration,
-            round(self.age_s, 3), self.squawk,
+            round(self.age_s, 3), self.squawk, int(self.military),
         ]
 
     @staticmethod
@@ -45,6 +52,8 @@ class TrafficReport:
             altitude_ft=row[4], ground_speed_kt=row[5], track_deg=row[6],
             vertical_rate_fpm=row[7], aircraft_type=row[8], registration=row[9],
             age_s=row[10], squawk=row[11] if len(row) > 11 else "",
+            # military flag recorded since session schema 1.4
+            military=bool(row[12]) if len(row) > 12 else False,
         )
 
 
@@ -65,6 +74,9 @@ class TrafficSnapshot:
     # download -> application delay used for extrapolation (recorded
     # so that a replay reproduces the same positions)
     applied_delay_s: float = 0.0
+    # how old the server's data was when it arrived (largest of the
+    # query circles; already added to every report's age_s)
+    server_lag_s: float | None = None
 
 
 def _number(value: Any, default: float | None = None) -> float | None:

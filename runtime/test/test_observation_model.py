@@ -79,7 +79,7 @@ def test_wao_session_observes_through_the_radar() -> None:
     for _ in range(300):
         engine.tick()
     observation = engine.last_observation
-    assert observation.model == "RADAR" and observation.observer == "WAO1"
+    assert observation.model == "RADAR_NET" and observation.observer == "WAO1"
     assert observation.observation_id == f"{engine.clock.tick}:WAO1"
     errors = []
     for aircraft in engine.world.aircraft():

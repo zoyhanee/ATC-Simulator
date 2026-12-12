@@ -1,0 +1,26 @@
+{
+  "note": "Long-range air-defence radar sites feeding the MCRC picture (public sources only). Position = summit of the named mountain / high ground of the named island from public map data ('wikipedia': Wikipedia summit coordinates; 'approx': estimated, a few km). range_nm, rotation_s and antenna_m are ASSUMED (typical values: 250-350 NM, 12 s). Site codes follow the mountain / island name and may differ from the real ones. Real site data belongs in operations/data/radar_sites.local.json (git-ignored) or a file named by ATC_SIM_RADAR_SITES, which replaces this list.",
+  "sources": [
+    "Asia Economy 2020-08-24: long-range radars at Palgongsan, Yongmunsan, Hwaaksan (1988), Uiseong, Jeju, Ilwol (1992), Hwangbyeongsan (1987)",
+    "Weekly Kyunghyang 2008-01-15: ROKAF 314th Air Control Battalion on Hwangbyeongsan (1,400 m)",
+    "Kyunghyang 2023-05-19: ROKAF radar base on Ilwolsan since 1965",
+    "Wikipedia 'Hwaaksan': ROKAF radar site on the summit",
+    "News 2019: radar base on Moseulbong, Daejeong-eup, Seogwipo (Jeju)",
+    "geimint 2010: EW sites on Baengnyeong-do, Ulleung-do, Jeju-do and along the DMZ",
+    "Seoul Shinmun 1996-05-25: about 20 radar sites nationwide incl. Palgongsan",
+    "User (MCRC): YMS, PPS, HBS, ULD; 12 s rotation; 250-350 NM detection range"
+  ],
+  "not_located": ["Uiseong (named in Asia Economy 2020; mountain not identified)"],
+  "sites": [
+    {"code": "YMS", "name": "용문산", "name_en": "Yongmunsan", "lat": 37.5611, "lon": 127.5467, "elevation_m": 1157, "position": "wikipedia"},
+    {"code": "PPS", "name": "파평산", "name_en": "Papyeongsan", "lat": 37.926, "lon": 126.866, "elevation_m": 496, "position": "approx"},
+    {"code": "HAS", "name": "화악산", "name_en": "Hwaaksan", "lat": 37.9950, "lon": 127.5031, "elevation_m": 1468, "position": "wikipedia"},
+    {"code": "HBS", "name": "황병산", "name_en": "Hwangbyeongsan", "lat": 37.762, "lon": 128.717, "elevation_m": 1407, "position": "approx"},
+    {"code": "IWS", "name": "일월산", "name_en": "Ilwolsan", "lat": 36.805, "lon": 129.095, "elevation_m": 1219, "position": "approx"},
+    {"code": "PGS", "name": "팔공산", "name_en": "Palgongsan", "lat": 36.0169, "lon": 128.6950, "elevation_m": 1193, "position": "wikipedia"},
+    {"code": "MSB", "name": "모슬봉(제주)", "name_en": "Moseulbong (Jeju)", "lat": 33.236, "lon": 126.275, "elevation_m": 181, "position": "approx"},
+    {"code": "ULD", "name": "울릉도", "name_en": "Ulleungdo", "lat": 37.505, "lon": 130.865, "elevation_m": 900, "position": "approx"},
+    {"code": "BRD", "name": "백령도", "name_en": "Baengnyeongdo", "lat": 37.955, "lon": 124.665, "elevation_m": 150, "position": "approx"}
+  ],
+  "defaults": {"range_nm": 250.0, "rotation_s": 12.0, "antenna_m": 20.0}
+}

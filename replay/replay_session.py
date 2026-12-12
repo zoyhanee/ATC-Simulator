@@ -29,7 +29,9 @@ from dataclasses import dataclass, field
 from commands.altitude_command import AltitudeCommand
 from commands.heading_command import HeadingCommand
 from commands.identity_command import SetIdentityCommand
-from commands.mcrc_commands import AcceptHandoffCommand, OfferHandoffCommand, ReassignMOACommand
+from commands.mcrc_commands import (
+    AcceptHandoffCommand, CancelCommitCommand, CommitCommand, OfferHandoffCommand, ReassignMOACommand,
+)
 from commands.navigation_commands import DirectToCommand, HoldCommand, ResumeNavigationCommand
 from commands.speed_command import ResumeCruiseCommand, SpeedCommand
 from commands.vertical_speed_command import VerticalSpeedCommand
@@ -45,7 +47,7 @@ COMMANDS = {
     for cls in (
         AltitudeCommand, HeadingCommand, SetIdentityCommand, AcceptHandoffCommand, OfferHandoffCommand,
         ReassignMOACommand, DirectToCommand, HoldCommand, ResumeNavigationCommand, ResumeCruiseCommand,
-        SpeedCommand, VerticalSpeedCommand,
+        SpeedCommand, VerticalSpeedCommand, CommitCommand, CancelCommitCommand,
     )
 }
 COMMAND_EVENTS = ("COMMAND_EXECUTED", "COMMAND_REJECTED")
@@ -154,6 +156,9 @@ class ReplaySession:
                 seed=int(session.get("seed", seed or 0)),
                 observation=session.get("observation", "IDEAL"),
                 day_plan=plan,
+                encounters=bool(session.get("encounters", False)),
+                encounter_params=session.get("encounter_params"),
+                radar_sites=session.get("radar_sites"),
             )
             return WAOTrainingScenario(config=config, live_traffic=live)
         if name in ("WAO1-SCRIPT", "WAO1") or name in WAO_IDS:
@@ -176,6 +181,8 @@ class ReplaySession:
             live.reset()
         self.engine = SimulationEngine(world=World(), scenario=scenario)
         self.engine.auto_staffing = False     # recorded CONTROLLER_STAFFED
+        # sessions recorded before scoring could be switched off were scored
+        self.engine.scoring_enabled = bool((self.header.get("metadata") or {}).get("scoring", True))
         self.commands_replayed = 0
         return self.engine
 
@@ -274,9 +281,12 @@ class ReplaySession:
             sweep = radar.get(t)
             if sweep is not None:
                 report.radar_sweeps += 1
-                by_callsign = {a.callsign: a for a in engine.world.aircraft() if isinstance(a, Aircraft)}
+                live = [a for a in engine.world.aircraft() if isinstance(a, Aircraft)]
+                by_id = {str(a.id): a for a in live}
+                by_callsign = {a.callsign: a for a in live}
                 for track in sweep["tracks"]:
-                    aircraft = by_callsign.get(track["callsign"])
+                    # schema >= 1.4 tracks carry the stable id; older logs only the callsign
+                    aircraft = by_id.get(track.get("id")) or by_callsign.get(track["callsign"])
                     if aircraft is None:
                         report.missing_tracks += 1
                         continue
@@ -305,9 +315,11 @@ class ReplaySession:
                     report.checkpoint_mismatches.append((t, "relationships"))
                 if "flights" in checkpoint and mine["flights"] != checkpoint["flights"]:
                     report.checkpoint_mismatches.append((t, "flights"))
+                ours_by_id = {a["id"]: a for a in mine["aircraft"]}
                 ours = {a["callsign"]: a for a in mine["aircraft"]}
                 for a in checkpoint["aircraft"]:
-                    b = ours.get(a["callsign"])
+                    # by id: real traffic can carry the same callsign twice
+                    b = ours_by_id.get(a.get("id")) or ours.get(a["callsign"])
                     if b is None or abs(a["lat"] - b["lat"]) > 1e-5 or abs(a["lon"] - b["lon"]) > 1e-5 \
                             or a["nav_mode"] != b["nav_mode"] or a["target_alt"] != b["target_alt"]:
                         report.checkpoint_mismatches.append((t, a["callsign"]))

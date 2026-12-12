@@ -96,7 +96,13 @@ class WAOTrainingScenario(BaseScenario):
             live_traffic=self.live_traffic,
         )
         operations.clock_offset_s = cfg.start_clock_s
+        if cfg.encounters:
+            from operations.encounters import EncounterInjector
+
+            operations.encounters = EncounterInjector(seed=f"{cfg.position}/{cfg.seed}", **(cfg.encounter_params or {}))
         operations.session_config = cfg.to_record(wao.base_ids, plan)
+        if operations.encounters is not None:
+            operations.session_config["encounter_params"] = operations.encounters.params()
         operations.day_plan = plan
         return operations
 
@@ -107,8 +113,14 @@ class WAOTrainingScenario(BaseScenario):
             self.live_traffic.reset()
         from runtime.observation_model import make_observation_model
 
-        self.observation_model = make_observation_model(self.config.observation, seed=self.config.seed)
+        self.observation_model = make_observation_model(
+            self.config.observation, seed=self.config.seed, radar_sites=self.config.radar_sites,
+        )
         operations = self.build_operations()
+        sites = getattr(self.observation_model, "sites", None)
+        if sites and operations.session_config is not None:
+            # recorded with the session: a replay sees the same radars
+            operations.session_config["radar_sites"] = [site.to_record() for site in sites]
         world.operations = operations
         operations.initialize(world)
 

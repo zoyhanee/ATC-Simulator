@@ -75,6 +75,11 @@ class SimulationEngine:
         default_factory=ScoringEngine,
     )
 
+    # False: no score is kept (step results carry no score_result and
+    # the final score is None). The console and headless runs start
+    # with scoring off until the score rules are settled.
+    scoring_enabled: bool = True
+
     controllers: list[BaseController] = field(
         default_factory=list,
     )
@@ -274,7 +279,7 @@ class SimulationEngine:
             conflicts,
             domain_events,
             dt,
-        )
+        ) if self.scoring_enabled else None
 
         scenario_result = self._get_scenario_result()
 
@@ -834,13 +839,15 @@ class SimulationEngine:
     def result(self) -> SimulationResult:
         scenario_result = self._get_scenario_result()
 
+        final_score = self.scoring_engine.score if self.scoring_enabled else None
+
         if scenario_result is None:
             return SimulationResult(
-                final_score=self.scoring_engine.score,
+                final_score=final_score,
             )
 
         return SimulationResult(
-            final_score=self.scoring_engine.score,
+            final_score=final_score,
             scenario_result=scenario_result,
         )
 

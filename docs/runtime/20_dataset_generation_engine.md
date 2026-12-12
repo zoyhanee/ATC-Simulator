@@ -397,3 +397,36 @@ Dataset Generation Engine은
 - Counterfactual Dataset
 - Digital Twin Dataset
 - Benchmark Dataset Suite
+
+---
+
+## 15. Implementation (ml/dataset)
+
+현재 구현은 `ml/dataset` 패키지와 `tools/export_dataset.py`이다.
+Replay를 소비하고 Simulation Runtime에는 영향을 주지 않는다.
+
+```
+Session Log (JSONL, schema >= 1.3)
+
+↓
+
+SessionLog (read only)
+
+↓
+
+Extractors ── track_points   (Replay로 비행자료 보강 + 재현 오차 검사)
+           ├─ adsb_reports   (LIVE_TRAFFIC_SNAPSHOT / collector 원본)
+           ├─ decisions      (DECISION_MADE + 명령 결과 + 분리 상실 여부)
+           └─ events         (온톨로지 이름·분류)
+
+↓
+
+Dataset Writer (Parquet zstd, 없으면 JSONL.gz) + manifest.json
+```
+
+Ground truth quality:
+
+- `SIM_PLACEHOLDER` : 시뮬 동역학(임시 성능값, 무풍). 관제 정책 학습용
+- `ADSB_DEAD_RECKONED` : 실측 민항의 보고 사이 추측항법. 라벨은 `adsb_reports`
+
+미구현: Episode Builder, Reward Generator(`ScorePolicy` 분해), 항적예측 윈도 샘플(`tp_samples`), RL 전이(`transitions`).

@@ -194,12 +194,22 @@ class WAOSessionConfig:
     start_clock_s: float = 9 * 3600.0                # local time at T+0
     duration_s: float = 3600.0
     seed: int = 7
-    # observation model of the trainee / AI: RADAR (sweep, noise,
-    # coverage) or IDEAL (ground truth)
-    observation: str = "RADAR"
+    # observation model of the trainee / AI (runtime.observation_model):
+    # RADAR_NET (long-range radar sites), RADAR (single radar of older
+    # sessions) or IDEAL (ground truth)
+    observation: str = "RADAR_NET"
+    # RADAR_NET sites as recorded with a session (None: the default
+    # list, operations.radar_sites) - a replay uses the recorded ones
+    radar_sites: list | None = None
     # confirmed day flight plan (operations.day_plan.DayPlan);
     # None: generated from difficulty / seed / daily_sorties
     day_plan: object | None = None
+    # inject a converging civil flight for every trainee sortie in
+    # transit (operations.encounters) - separation training
+    encounters: bool = False
+    # EncounterInjector parameters (None: its defaults); recorded with
+    # the session so a replay injects the same traffic
+    encounter_params: dict | None = None
 
     def resolved_daily(self, base_ids: list[str]) -> dict[str, float]:
         daily = default_daily(base_ids, self.difficulty)
@@ -216,6 +226,7 @@ class WAOSessionConfig:
             "observation": self.observation,
             "duration_s": self.duration_s,
             "seed": self.seed,
+            "encounters": self.encounters,
         }
         if plan is None:
             daily = self.resolved_daily(base_ids)

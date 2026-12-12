@@ -98,6 +98,17 @@ class ScoringEngine:
                             breakdown.get("late_accept", 0.0)
                             - policy.handoff_accept_delay_per_second * late
                         )
+            elif kind == EventKind.CDCM and data.get("first") and trainee_position \
+                    and data.get("responsible") == trainee_position:
+                if data.get("correct"):
+                    breakdown["cdcm"] = breakdown.get("cdcm", 0.0) + policy.cdcm_correct
+                else:
+                    breakdown["cdcm"] = breakdown.get("cdcm", 0.0) - policy.cdcm_wrong
+                late = max(0.0, float(data.get("delay_s") or 0.0) - policy.cdcm_grace_s)
+                if late:
+                    breakdown["cdcm_late"] = breakdown.get("cdcm_late", 0.0) - policy.cdcm_delay_per_second * late
+            elif kind == EventKind.CDCM_OVERDUE and trainee_position and data.get("responsible") == trainee_position:
+                breakdown["cdcm_overdue"] = breakdown.get("cdcm_overdue", 0.0) - policy.cdcm_overdue
             elif kind == EventKind.COMMAND_REJECTED:
                 breakdown["rejected"] = (
                     breakdown.get("rejected", 0.0) - policy.command_rejected

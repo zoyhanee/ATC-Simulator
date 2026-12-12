@@ -23,3 +23,9 @@ class ScorePolicy:
     holding_per_second: float = 0.05
     command_rejected: float = 5.0
     moa_double_occupancy: float = 200.0
+    # CDCM of the trainee's sorties (operations.cdcm)
+    cdcm_correct: float = 10.0
+    cdcm_wrong: float = 30.0
+    cdcm_grace_s: float = 90.0
+    cdcm_delay_per_second: float = 0.1
+    cdcm_overdue: float = 20.0

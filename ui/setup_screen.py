@@ -332,12 +332,12 @@ class SetupScreen:
             text("LIVE: 실시간 진행(x1 고정), 시작 시각은 표시용입니다.", (x0 + 400, y - 4), theme.ALERT, small)
             y += 14
         text("관측(레이더)", (x0, y + 3), theme.TEXT_DIM, small)
-        app._button((x0 + 110, y, 80, 24), "RADAR", lambda: setattr(self.config, "observation", "RADAR"),
-                    enabled=self.generated, active=self.generated and self.config.observation == "RADAR")
-        app._button((x0 + 194, y, 80, 24), "IDEAL", lambda: setattr(self.config, "observation", "IDEAL"),
-                    enabled=self.generated, active=self.generated and self.config.observation == "IDEAL")
-        text("RADAR: 4초 갱신(방위각별 시차), 위치 오차 0.08 NM, 고도 100 ft 단위, 커버리지 밖 미표시 · IDEAL: 실제값",
-             (x0 + 290, y + 4), theme.TEXT_DIM, small)
+        for bx, bw, kind, label in ((110, 96, "RADAR_NET", "RADAR NET"), (210, 84, "RADAR", "RADAR 4s"),
+                                     (298, 64, "IDEAL", "IDEAL")):
+            app._button((x0 + bx, y, bw, 24), label, lambda k=kind: setattr(self.config, "observation", k),
+                        enabled=self.generated, active=self.generated and self.config.observation == kind)
+        text("RADAR NET: 장거리 레이더 사이트(12초 회전·250 NM·전파수평선) 탐지 융합 · RADAR 4s: 이전 단일 레이더 · IDEAL: 실제값",
+             (x0 + 372, y + 4), theme.TEXT_DIM, small)
         y += 34
 
         # -- actions ----------------------------------------------------

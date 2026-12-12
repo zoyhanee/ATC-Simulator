@@ -65,6 +65,10 @@ coverage.xml
 # Session logs (training data)
 # =========================
 logs/
+# Exported datasets and collected ADS-B (tools/export_dataset, tools/collect_adsb)
+/data/
 
 # Raw eAIP source bundle (rebuild with tools/build_airspace_data.py)
 operations/data/source/
+# Real radar site data (operations/radar_sites.py) stays local
+operations/data/radar_sites.local.json

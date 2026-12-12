@@ -49,6 +49,16 @@ class Sortie:
     destination_base: str | None = None
     handoff_chain: list[str] = field(default_factory=list)
     history: list[str] = field(default_factory=list)
+    # CDCM (operations.cdcm): expected mission symbol (I / A) assessed
+    # when airborne, and the symbol set by the responsible WAO
+    airborne_time: float | None = None
+    cdcm_expected: str | None = None
+    cdcm_margin_min: float | None = None
+    cdcm_reason: str = ""
+    cdcm_code: str | None = None
+    cdcm_time: float | None = None
+    cdcm_by: str | None = None
+    cdcm_overdue_reported: bool = False
 
     def __post_init__(self) -> None:
         if not self.assigned_moa:

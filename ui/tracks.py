@@ -4,7 +4,11 @@ Track symbols, speed vectors and data blocks.
 * Symbol: the identification letter (F, J, C, R, P, H, S, U, I, A,
   T, N, K) in its identity colour. Alerts add a thin ring.
 * Speed: the leader (velocity vector) from the symbol; its length is
-  the distance flown in the selected number of minutes.
+  the distance flown in the selected time (DISPLAY settings; none when
+  the vector is off).
+* History: the radar plots of the last N seconds (DISPLAY settings,
+  default 40 s) as dots in the track's colour, the oldest faintest.
+  Each dot knows the radar site that made it (Shift+click a dot).
 * Data block: callsign / altitude, trend, cleared level, ground speed
   (tens of kt) / destination
   (military: assigned MOA). Colour = control state. Blocks are placed
@@ -17,6 +21,7 @@ from __future__ import annotations
 import math
 import time as wallclock
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 import pygame
@@ -29,6 +34,42 @@ from ui.labels import LabelPlacer
 
 SYMBOL_HIT_RADIUS = 9
 GAP = 8
+HALO = (4, 8, 12)
+
+
+DOT_HIT_RADIUS = 6
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryDot:
+    """A past radar plot of a track (scope coordinates in NM)."""
+    time: float
+    x: float
+    y: float
+    plot: Any = None     # runtime.observation_model.RadarPlot (site, range, bearing, altitude)
+
+    @property
+    def site(self) -> str | None:
+        return getattr(self.plot, "site", None)
+
+
+def history_window(trail, now: float, seconds: float) -> list:
+    """
+    The dots to draw from a trail (oldest first, newest last - the
+    newest is the plot under the symbol): plots of the last `seconds`,
+    without the newest, nearest first.
+    """
+
+    if seconds <= 0 or not trail:
+        return []
+    start = now - seconds - 1e-6
+    shown = []
+    points = list(trail)
+    for dot in reversed(points[:-1]):
+        if dot.time < start:
+            break
+        shown.append(dot)
+    return shown
 
 
 def fmt_fl(altitude_ft) -> str:
@@ -49,29 +90,43 @@ class TrackLayout:
     block_rect: pygame.Rect | None
     ring: tuple | None
     selected: bool
+    history_end: tuple[float, float] | None = None   # oldest history dot shown (screen)
+
+    def own_lines(self) -> list:
+        """Screen segments of the track's own vector and history."""
+        lines = [(self.pos, self.vector_end)]
+        if self.history_end is not None:
+            lines.append((self.pos, self.history_end))
+        return lines
+
+    def covers_own_lines(self, rect: pygame.Rect) -> bool:
+        return any(rect.clipline(a, b) for a, b in self.own_lines() if a != b)
 
 
 class TrackRenderer:
-    def __init__(self, font, font_small, font_symbol) -> None:
+    def __init__(self, font, font_small, font_symbol, symbol_px: int = 12) -> None:
         self.font = font
         self.font_small = font_small
         self.font_symbol = font_symbol
+        self.symbol_px = symbol_px
         self.manual_offsets: dict[UUID, tuple[int, int]] = {}
         self._auto_choice: dict[UUID, int] = {}
         self.layouts: dict[UUID, TrackLayout] = {}
         self.hidden_blocks = 0
+        self.drawn_dots: list = []
 
     def reset(self) -> None:
         self.manual_offsets.clear()
         self._auto_choice.clear()
         self.layouts.clear()
+        self.drawn_dots = []
 
     # ------------------------------------------------------------------
     # Hit testing (screen coordinates of the last frame)
     # ------------------------------------------------------------------
 
     def symbol_at(self, px: float, py: float) -> UUID | None:
-        best, best_d = None, SYMBOL_HIT_RADIUS + 1
+        best, best_d = None, max(SYMBOL_HIT_RADIUS, self.symbol_px * 0.75) + 1
         for layout in self.layouts.values():
             d = math.hypot(layout.pos[0] - px, layout.pos[1] - py)
             if d < best_d:
@@ -124,6 +179,8 @@ class TrackRenderer:
                 line3 = destination + ("" if aircraft.metadata.get("route_plausible", True) else "?")
             elif aircraft.aircraft_type:
                 line3 = aircraft.aircraft_type
+        if info is not None and info.commit_target:
+            line3 = (line3 + " " if line3 else "") + f"CMT>{info.commit_target}"
         return [name, line2] + ([line3] if line3 else [])
 
     def _candidates(self, pos, size, distance: int) -> list[pygame.Rect]:
@@ -142,7 +199,12 @@ class TrackRenderer:
         ]
         return [pygame.Rect(int(x + ox), int(y + oy), w, h) for ox, oy in offsets]
 
-    def layout(self, app, placer: LabelPlacer, minutes: int) -> None:
+    def layout(self, app, placer: LabelPlacer, minutes: float, trails=None, history_s: float = 0.0) -> None:
+        """
+        Place symbols and data blocks. A data block goes where it covers
+        neither another block nor a symbol; among the free places, those
+        clear of the track's own speed vector and history come first.
+        """
         view = app.view
         operations = app.operations
         world = app.engine.world
@@ -173,6 +235,11 @@ class TrackRenderer:
                 x + length_nm * math.sin(heading), y + length_nm * math.cos(heading)
             )
             ring = theme.LOS if aircraft.id in los_ids else theme.ALERT if aircraft.id in alert_ids else None
+            history_end = None
+            if trails is not None and history_s > 0:
+                shown = history_window(trails.get(aircraft.id, ()), app.engine.time, history_s)
+                if shown:
+                    history_end = view.nm_to_screen(shown[-1].x, shown[-1].y)
             entries.append(TrackLayout(
                 aircraft_id=aircraft.id,
                 pos=(sx, sy),
@@ -184,11 +251,13 @@ class TrackRenderer:
                 block_rect=None,
                 ring=ring,
                 selected=aircraft.id == app.selected_id,
+                history_end=history_end,
             ))
 
         # Symbols reserve their space first.
+        half = self.symbol_px // 2 + 1
         for entry in entries:
-            placer.reserve(pygame.Rect(int(entry.pos[0]) - 6, int(entry.pos[1]) - 7, 12, 14))
+            placer.reserve(pygame.Rect(int(entry.pos[0]) - half, int(entry.pos[1]) - half, 2 * half, 2 * half))
 
         def priority(entry):
             info_owner = operations.handoff.owner(entry.aircraft_id) if operations else None
@@ -200,6 +269,7 @@ class TrackRenderer:
             )
 
         self.hidden_blocks = 0
+        gap = max(GAP, self.symbol_px // 2 + 3)
         line_h = self.font_small.get_linesize()
         for entry in sorted(entries, key=priority):
             if not show_blocks and not entry.selected:
@@ -212,19 +282,20 @@ class TrackRenderer:
                 placer.reserve(rect)
                 entry.block_rect = rect
                 continue
-            candidates = self._candidates(entry.pos, (width, height), GAP) + self._candidates(
-                entry.pos, (width, height), GAP * 4
+            candidates = self._candidates(entry.pos, (width, height), gap) + self._candidates(
+                entry.pos, (width, height), gap * 4
             )
             previous = self._auto_choice.get(entry.aircraft_id)
-            order = list(range(len(candidates)))
-            if previous is not None:
-                order.remove(previous)
-                order.insert(0, previous)
+            # keep the last place (no jumping), but not over the track's own vector / history
+            order = sorted(
+                range(len(candidates)),
+                key=lambda i: (entry.covers_own_lines(candidates[i]), i != previous, i),
+            )
             chosen = next((i for i in order if placer.free(candidates[i])), None)
             if chosen is None:
                 # fall back to the callsign alone
                 short = pygame.Rect(0, 0, self.font_small.size(entry.lines[0])[0] + 4, line_h + 2)
-                small = self._candidates(entry.pos, short.size, GAP)
+                small = self._candidates(entry.pos, short.size, gap)
                 index = placer.first_free(small)
                 if index is None:
                     self.hidden_blocks += 1
@@ -245,14 +316,21 @@ class TrackRenderer:
         screen = app.screen
         for entry in self.layouts.values():
             sx, sy = entry.pos
-            pygame.draw.line(screen, entry.symbol_color, (sx, sy), entry.vector_end, 1)
+            if math.hypot(entry.vector_end[0] - sx, entry.vector_end[1] - sy) >= 1.0:
+                pygame.draw.line(screen, entry.symbol_color, (sx, sy), entry.vector_end, 1)
 
+        ring_r = max(9, int(self.symbol_px * 0.75))
+        box = self.symbol_px + 5
         for entry in self.layouts.values():
             sx, sy = entry.pos
             if entry.ring is not None:
-                pygame.draw.circle(screen, entry.ring, (int(sx), int(sy)), 9, 1)
+                pygame.draw.circle(screen, entry.ring, (int(sx), int(sy)), ring_r, 1)
             if entry.selected:
-                pygame.draw.rect(screen, theme.SELECT, pygame.Rect(int(sx) - 8, int(sy) - 9, 17, 18), 1)
+                pygame.draw.rect(screen, theme.SELECT, pygame.Rect(int(sx) - box // 2, int(sy) - box // 2, box, box), 1)
+            # dark halo so the letter stands out over chart lines and labels
+            halo = self.font_symbol.render(entry.symbol, True, HALO)
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                screen.blit(halo, halo.get_rect(center=(int(sx) + dx, int(sy) + dy)))
             surface = self.font_symbol.render(entry.symbol, True, entry.symbol_color)
             screen.blit(surface, surface.get_rect(center=(int(sx), int(sy))))
 
@@ -263,25 +341,75 @@ class TrackRenderer:
             # leader line to the nearest point of the block
             nx = min(max(sx, rect.left), rect.right)
             ny = min(max(sy, rect.top), rect.bottom)
-            if math.hypot(nx - sx, ny - sy) > 7:
+            clear = max(7, self.symbol_px * 0.6)
+            if math.hypot(nx - sx, ny - sy) > clear:
                 angle = math.atan2(ny - sy, nx - sx)
-                start = (sx + math.cos(angle) * 7, sy + math.sin(angle) * 7)
+                start = (sx + math.cos(angle) * clear, sy + math.sin(angle) * clear)
                 pygame.draw.line(screen, color, start, (nx, ny), 1)
             y = rect.y + 1
             for line in entry.lines:
                 screen.blit(self.font_small.render(line, True, color), (rect.x + 2, y))
                 y += self.font_small.get_linesize()
 
-    def draw_trails(self, app, trails) -> None:
+    def draw_trails(self, app, trails, seconds: float = 40.0, radius: int = 2) -> None:
+        """
+        Track history: the plots of the last `seconds` as dots in the
+        track's colour, fading with age. Remembers where each dot was
+        drawn (dot_at) for Shift+click.
+        """
+
+        self.drawn_dots = []
+        if seconds <= 0:
+            return
         world = app.engine.world
+        background = theme.RADAR_BG
+        now = app.engine.time
+        rect = app.view.rect
         for aircraft_id, trail in trails.items():
             if world.get_entity(aircraft_id) is None:
                 continue
-            count = len(trail)
-            for i, (x, y) in enumerate(trail):
-                px, py = app.view.nm_to_screen(x, y)
-                shade = 45 + int(110 * (i + 1) / count)
-                app.screen.set_at((int(px), int(py)), (shade, shade, shade))
+            layout = self.layouts.get(aircraft_id)
+            base = layout.symbol_color if layout is not None else theme.TEXT_DIM
+            for dot in history_window(trail, now, seconds):
+                age = max(0.0, now - dot.time)
+                fade = 1.0 - 0.6 * min(1.0, age / seconds)
+                color = tuple(int(c * fade + b * (1.0 - fade)) for c, b in zip(base, background))
+                px, py = app.view.nm_to_screen(dot.x, dot.y)
+                if not rect.collidepoint(px, py):
+                    continue
+                if radius <= 1:
+                    app.screen.fill(color, pygame.Rect(int(px) - 1, int(py) - 1, 2, 2))
+                else:
+                    pygame.draw.circle(app.screen, color, (int(px), int(py)), radius)
+                self.drawn_dots.append((px, py, aircraft_id, dot))
+
+    def dot_at(self, px: float, py: float):
+        """(aircraft id, HistoryDot) of the drawn history dot nearest to a point."""
+        best, best_d = None, DOT_HIT_RADIUS + 0.5
+        for x, y, aircraft_id, dot in getattr(self, "drawn_dots", ()):
+            d = math.hypot(x - px, y - py)
+            if d < best_d:
+                best, best_d = (aircraft_id, dot), d
+        return best
+
+    def draw_commit_lines(self, app) -> None:
+        """Dashed line from each committed asset to its target."""
+        operations = app.operations
+        if operations is None:
+            return
+        for asset, target in operations.commits.items():
+            a = self.layouts.get(asset)
+            b = self.layouts.get(target)
+            if a is None or b is None:
+                continue
+            (x0, y0), (x1, y1) = a.pos, b.pos
+            length = max(1.0, math.hypot(x1 - x0, y1 - y0))
+            steps = int(length // 8)
+            for i in range(0, steps, 2):
+                t0, t1 = i / steps, min(1.0, (i + 1) / steps)
+                pygame.draw.line(app.screen, theme.COMMIT,
+                                 (x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0),
+                                 (x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1), 1)
 
     def draw_alert_lines(self, app) -> None:
         world = app.engine.world

@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import math
 
+# Wind aloft model used by the dynamics (written to session log headers).
+WIND_MODEL = "NONE"
+
 SEA_LEVEL_SOUND_KT = 661.47
 SEA_LEVEL_TEMP_K = 288.15
 LAPSE_K_PER_FT = 0.0019812

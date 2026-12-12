@@ -5,6 +5,10 @@ AdsbLolProvider    : live ADS-B from https://api.adsb.lol (ODbL data,
                      free, no key at the time of writing)
 JsonlReplayProvider: snapshots recorded in a console session log
                      (deterministic replay / tests)
+CollectorReplayProvider: snapshots of a tools.collect_adsb file
+open_replay_provider: either, by the file's first line; start_s skips
+                     the first part of the recording (other traffic for
+                     another headless run)
 """
 
 from __future__ import annotations
@@ -13,11 +17,15 @@ import json
 import ssl
 import time
 import urllib.request
+from dataclasses import replace
 from typing import Iterable, Protocol
 
 from traffic.reports import TrafficSnapshot, parse_adsb_v2
 
 ADSB_LOL_URL = "https://api.adsb.lol"
+# A server timestamp further from the local clock than this is taken as
+# clock skew, not data age, and ignored.
+MAX_SERVER_LAG_S = 30.0
 ATTRIBUTION = "ADS-B data: adsb.lol (ODbL 1.0)"
 
 # Query circles (lat, lon, radius NM <= 250) covering the KADIZ.
@@ -81,17 +89,38 @@ class AdsbLolProvider:
             return json.loads(response.read().decode("utf-8"))
 
     def fetch(self) -> TrafficSnapshot:
-        merged = {}
+        """
+        Report ages (seen_pos) count from the server's `now`, which can be
+        seconds older than the download (cached responses, one request per
+        circle); the age is re-based on the local time of the snapshot so
+        that fetched_at - age_s is when the position was valid.
+        """
+
+        responses = []
         for lat, lon, radius in self.circles:
             url = f"{self.base_url}/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/{min(radius, 250.0):.0f}"
-            for report in parse_adsb_v2(self._get(url)):
+            payload = self._get(url)
+            responses.append((payload.get("now"), parse_adsb_v2(payload)))
+        fetched_at = time.time()
+        merged = {}
+        lags = []
+        for server_now, reports in responses:
+            lag = 0.0
+            if isinstance(server_now, (int, float)):
+                lag = fetched_at - server_now / 1000.0
+                lag = lag if 0.0 <= lag <= MAX_SERVER_LAG_S else 0.0
+            lags.append(lag)
+            for report in reports:
+                if lag:
+                    report = replace(report, age_s=report.age_s + lag)
                 current = merged.get(report.hex)
                 if current is None or report.age_s < current.age_s:
                     merged[report.hex] = report
         return TrafficSnapshot(
             source=self.name,
-            fetched_at=time.time(),
+            fetched_at=fetched_at,
             reports=list(merged.values()),
+            server_lag_s=round(max(lags), 3) if lags else None,
         )
 
 
@@ -99,12 +128,13 @@ class JsonlReplayProvider:
     """
     Replays LIVE_TRAFFIC_SNAPSHOT events recorded in a session JSONL.
     Snapshots are returned in order; `due(sim_time)` tells whether the
-    next one should be applied.
+    next one should be applied. start_s: the recording from that sim
+    time on is replayed from sim time 0.
     """
 
     name = "replay"
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, start_s: float = 0.0) -> None:
         from traffic.reports import TrafficReport
 
         self.snapshots: list[TrafficSnapshot] = []
@@ -119,10 +149,12 @@ class JsonlReplayProvider:
                         source=f"replay:{data.get('provider')}",
                         fetched_at=data.get("fetched_at", 0.0),
                         reports=[TrafficReport.from_row(row) for row in data["aircraft"]],
-                        sim_time=record["time"],
+                        sim_time=record["time"] - start_s,
                         applied_delay_s=data.get("delay_s", 0.0),
                     )
                 )
+        if start_s:
+            self.snapshots = [s for s in self.snapshots if s.sim_time >= -1e-9]
         self._index = 0
 
     def due(self, sim_time: float) -> bool:
@@ -138,3 +170,50 @@ class JsonlReplayProvider:
 
     def reset(self) -> None:
         self._index = 0
+
+
+class CollectorReplayProvider(JsonlReplayProvider):
+    """
+    Replays the snapshots of a tools.collect_adsb file: the snapshot
+    downloaded start_s seconds after the first one is applied at sim
+    time 0, the next ones as far apart as they were downloaded.
+    """
+
+    name = "collector"
+
+    def __init__(self, path: str, start_s: float = 0.0) -> None:
+        from traffic.reports import TrafficReport
+
+        self.snapshots = []
+        first = None
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                if record.get("type") != "snapshot":
+                    continue
+                fetched = record.get("fetched_at", 0.0)
+                first = fetched if first is None else first
+                sim_time = fetched - first - start_s
+                if sim_time < -1e-9:
+                    continue
+                self.snapshots.append(
+                    TrafficSnapshot(
+                        source=f"replay:{record.get('provider')}",
+                        fetched_at=fetched,
+                        reports=[TrafficReport.from_row(row) for row in record.get("aircraft") or []],
+                        sim_time=round(sim_time, 3),
+                        server_lag_s=record.get("server_lag_s"),
+                    )
+                )
+        self._index = 0
+
+
+def open_replay_provider(path: str, start_s: float = 0.0) -> JsonlReplayProvider:
+    """Replay provider for a session log or a collector file."""
+    with open(path, encoding="utf-8") as handle:
+        first = json.loads(handle.readline() or "{}")
+    if str(first.get("schema", "")).startswith("adsb-raw/"):
+        return CollectorReplayProvider(path, start_s)
+    return JsonlReplayProvider(path, start_s)

@@ -10,12 +10,14 @@ from commands.mcrc_commands import (
     OfferHandoffCommand,
     ReassignMOACommand,
 )
+from commands.identity_command import SetIdentityCommand
 from commands.navigation_commands import DirectToCommand, HoldCommand
 from commands.speed_command import ResumeCruiseCommand, SpeedCommand
 from controller.base_controller import BaseController
 from knowledge.aircraft_performance import get_performance
 from knowledge.geodesy import distance_nm, initial_bearing_deg
 from operations.airspace import MOA, Airspace
+from operations.cdcm import DIVERT_MARGIN_MIN, assess
 from knowledge.waypoint import Waypoint
 from operations.data.korea_mcrc import sector_margin_nm, transit_altitude, vfr_altitude
 from runtime.decision import Candidate, Decision, summarize
@@ -73,6 +75,7 @@ class RuleBasedWAO(BaseController):
         transit_above_floor_ft: float = 2000.0,
         holding_speed_kt: float = 300.0,
         enabled: bool = True,
+        resolve_conflicts: bool = True,
     ) -> None:
         super().__init__(enabled=enabled)
         self.airspace = airspace
@@ -82,6 +85,9 @@ class RuleBasedWAO(BaseController):
         self.hold_radius_nm = hold_radius_nm
         self.transit_above_floor_ft = transit_above_floor_ft
         self.holding_speed_kt = holding_speed_kt
+        # False: no SEPARATION decisions (open-loop runs, in which
+        # predicted conflicts play out and can label conflict probes)
+        self.resolve_conflicts = resolve_conflicts
         self._memory: dict[str, _Memory] = {}
         self._pending = None
         # Last decision rationale per callsign (shown in the UI / logs)
@@ -135,6 +141,8 @@ class RuleBasedWAO(BaseController):
 
         for aircraft_id, track in observation.tracks.items():
             self._pending = None
+            if track.cdcm_responsible == self.position and track.identity == "F" and track.sortie_status:
+                commands.extend(self._record(observation, track, self._cdcm(aircraft_id, track, observation)))
             if track.offered_to == self.position and track.owner != self.position:
                 self._note(track.callsign, "ACCEPT_HANDOFF", f"hand-off offered by {track.owner}", offered_by=track.owner)
                 commands.extend(self._record(observation, track, [
@@ -157,6 +165,38 @@ class RuleBasedWAO(BaseController):
         return commands
 
     # ------------------------------------------------------------------
+
+    def _cdcm(self, aircraft_id: UUID, track, observation: Observation):
+        """
+        CDCM right after airborne: I (divert-capable) or A (RTB on
+        endurance) from the endurance left over after the mission.
+        """
+
+        state = observation.aircraft_states.get(aircraft_id)
+        if state is None:
+            return []
+        moa = self.airspace.moas.get(track.assigned_moa or "")
+        base = self.airspace.bases.get(track.base_id or "")
+        result = assess(
+            kind=track.sortie_kind or "MOA", aircraft_type=track.aircraft_type,
+            fuel_min=state.fuel_minutes if state.fuel_minutes is not None else track.fuel_minutes,
+            location=state.location, moa_entry=moa.entry.location if moa else None,
+            mission_remaining_s=track.mission_duration_s or 0.0, home=base.location if base else None,
+        )
+        other = "A" if result.code == "I" else "I"
+        confidence = 1.0
+        if result.margin_min is not None:
+            confidence = min(1.0, 0.5 + abs(result.margin_min - DIVERT_MARGIN_MIN) / 30.0)
+        self._note(
+            track.callsign, "CDCM", f"CDCM {result.code}: {result.reason}",
+            candidates=[
+                Candidate(f"CDCM {result.code}", True, result.margin_min, result.reason),
+                Candidate(f"CDCM {other}", result.margin_min is not None, result.margin_min,
+                          f"divert needs margin >= {DIVERT_MARGIN_MIN:.0f} min"),
+            ],
+            confidence=round(confidence, 2), margin_min=result.margin_min, **result.breakdown,
+        )
+        return [SetIdentityCommand(aircraft_id=aircraft_id, code=result.code, issuer=self.position)]
 
     def _control(self, aircraft_id: UUID, track, observation: Observation, now: float):
         state = observation.aircraft_states[aircraft_id]
@@ -184,7 +224,7 @@ class RuleBasedWAO(BaseController):
             ]
 
         # Conflict resolution (vertical).
-        resolution = self._resolve_conflict(aircraft_id, observation, memory, moa)
+        resolution = self._resolve_conflict(aircraft_id, observation, memory, moa) if self.resolve_conflicts else None
         if resolution is not None:
             return [resolution]
 

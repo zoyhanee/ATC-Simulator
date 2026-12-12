@@ -16,7 +16,12 @@ T                      airspace / route / fix labels on-off
 1-0                    chart layers on-off
 Space                  pause / run      N  single step (paused)
 , .                    slower / faster  I  toggle AI WAO
-V                      speed vector length 1/2/4 min
+V                      speed vector length OFF / 15 s / 30 s / 1 / 2 / 4 min
+F3                     display settings: speed vector, track history
+                       (seconds of radar plots), symbol size -- kept
+Shift + left click     on a history dot: which radar site plotted it
+                       (time, range / bearing from the site, Mode C)
+Left click radar site  coverage rings of the site (RADAR SITE layer)
 B                      flight strips / MOA timeline on-off (click a strip: select)
 F                      centre the scope on the selected track
 Clearance (selected own aircraft): HDG / ALT / SPD fields in the panel,
@@ -45,6 +50,8 @@ from commands.altitude_command import AltitudeCommand
 from commands.heading_command import HeadingCommand
 from commands.mcrc_commands import (
     AcceptHandoffCommand,
+    CancelCommitCommand,
+    CommitCommand,
     OfferHandoffCommand,
     ReassignMOACommand,
 )
@@ -74,19 +81,21 @@ from ui.plan_editor import PlanEditor
 from operations.day_plan import DayPlan
 from ui.strip_bay import BAY_H, StripBay
 from ui.clearance import ClearanceComposer
+from ui.command_window import CommandWindow
 from knowledge.atmosphere import kt_to_mach
 from ui import theme
 from operations.data.korea_mcrc import transit_altitude
 from operations.live_traffic import ADSB_SOURCE, LiveTrafficManager
 from traffic.feed import ScheduledFeed, ThreadedFeed
-from traffic.providers import ATTRIBUTION, AdsbLolProvider, JsonlReplayProvider
+from traffic.providers import ATTRIBUTION, AdsbLolProvider, open_replay_provider
 from ui.chart_layers import LAYERS, ChartLayers
 from commands.identity_command import SetIdentityCommand
 from knowledge.identity import IDENTITIES, identity
 from traffic.routes import RouteLookup
 from ui.geodata import load_coastline, project_polygon
 from ui.labels import LabelPlacer, place_text
-from ui.tracks import TrackRenderer
+from ui.tracks import HistoryDot, TrackRenderer
+from ui.display_settings import HISTORY_SECONDS, DisplaySettings
 from ui.radar_view import RadarView
 
 DEFAULT_SIZE = (1600, 900)
@@ -94,9 +103,9 @@ TOP_BAR_H = 34
 PANEL_W = 400
 FPS = 30
 SPEEDS = [1, 2, 4, 8, 16, 32]
-VECTOR_MINUTES = [1, 2, 4]
-TRAIL_INTERVAL_S = 8.0
-TRAIL_LENGTH = 8
+TRAIL_SAMPLE_S = 4.0                       # history sampling without radar plots (IDEAL)
+HISTORY_KEEP_S = max(HISTORY_SECONDS) + 2.0
+DISPLAY_PANEL_W = 236
 WAO_IDS = [p.identifier for p in WAO_POSITIONS]
 SCENARIOS = WAO_IDS + ["WAO1-SCRIPT", "ARRIVAL", "CONFLICT"]
 KOREAN_FONTS = "applesdgothicneo,malgungothic,nanumgothic,notosanscjkkr,notosanscjksc,unifont"
@@ -149,6 +158,7 @@ class ConsoleApp:
         session: WAOSessionConfig | None = None,
         show_setup: bool = False,
         replay_session: str | None = None,
+        scoring: bool = False,
     ) -> None:
         pygame.init()
         pygame.display.set_caption("MCRC WAO Training Console")
@@ -160,12 +170,15 @@ class ConsoleApp:
         self.font_small = pygame.font.SysFont(mono, 11)
         self.font_big = pygame.font.SysFont(mono, 16, bold=True)
         self.font_tiny = pygame.font.SysFont(mono, 10)
-        self.font_symbol = pygame.font.SysFont(mono, 12, bold=True)
+        self._mono = mono
+        self.display = DisplaySettings.load()
+        self.show_display = False
+        self.font_symbol = pygame.font.SysFont(mono, self.display.symbol_px, bold=True)
         # Hangul-capable fonts (setup screen)
         self.font_ko = pygame.font.SysFont(KOREAN_FONTS, 14)
         self.font_ko_small = pygame.font.SysFont(KOREAN_FONTS, 12)
         self.font_ko_big = pygame.font.SysFont(KOREAN_FONTS, 18, bold=True)
-        self.tracks = TrackRenderer(self.font, self.font_small, self.font_symbol)
+        self.tracks = TrackRenderer(self.font, self.font_small, self.font_symbol, self.display.symbol_px)
         # right-click popup / right-drag state
         self.popup_id = None
         self._right = None
@@ -177,6 +190,8 @@ class ConsoleApp:
             self.session.position = scenario_name
         self.record = record
         self.ai_enabled = ai_enabled
+        # score and penalties: off until the score rules are settled (--scoring)
+        self.scoring = scoring
         # Civil traffic: SIM (scripted), LIVE (adsb.lol), REPLAY (session log)
         self.traffic_mode = traffic_mode
         self.replay_path = replay_path
@@ -193,12 +208,13 @@ class ConsoleApp:
         self.running = True
         self.paused = False
         self.speed_index = 2
-        self.vector_index = 0
         self._accumulator = 0.0
 
         self.selected_id = None
+        self.commit_pick = False
         self.input_mode: str | None = None
         self.clearance = ClearanceComposer(observe=self.seen)
+        self.command_window = CommandWindow(self)
         self.input_buffer = ""
         self.show_reassign = False
         self.message = ""
@@ -206,8 +222,15 @@ class ConsoleApp:
 
         self.buttons: list[Button] = []
         self.event_log: deque = deque(maxlen=16)
+        # track history: aircraft id -> deque of HistoryDot (radar plots)
         self.trails: dict = {}
         self._next_trail = 0.0
+        self._next_trail_prune = 0.0
+        # Shift+click on a history dot: (aircraft id, HistoryDot)
+        self.plot_info = None
+        # radar site whose coverage is shown (click on the site)
+        self.radar_site_selected: str | None = None
+        self._radar_sites = None
         self._dragging = False
         self._drag_moved = False
         self._drag_last = (0, 0)
@@ -261,7 +284,8 @@ class ConsoleApp:
             routes = RouteLookup(base_url=self.live_url) if self.live_url else RouteLookup()
             return LiveTrafficManager(feed, routes=routes)
         if self.traffic_mode == "REPLAY" and self.replay_path:
-            return LiveTrafficManager(ScheduledFeed(JsonlReplayProvider(self.replay_path)))
+            # record the replayed snapshots: the new log replays on its own
+            return LiveTrafficManager(ScheduledFeed(open_replay_provider(self.replay_path)), record=True)
         return None
 
     def _stop_live(self) -> None:
@@ -302,6 +326,7 @@ class ConsoleApp:
             self.scenario_name = self.replay.scenario_name
         else:
             self.engine = SimulationEngine(world=World(), scenario=self._make_scenario())
+            self.engine.scoring_enabled = self.scoring
         self.agent = None
         if self.operations is not None and self.replay is None:
             self.agent = RuleBasedWAO(self.operations.airspace, self.position)
@@ -324,6 +349,9 @@ class ConsoleApp:
         self.event_log.clear()
         self.trails.clear()
         self._next_trail = 0.0
+        self._next_trail_prune = 0.0
+        self.plot_info = None
+        self._radar_sites = None
         self._accumulator = 0.0
         if self.speed_locked:
             self.speed_index = 0
@@ -402,6 +430,7 @@ class ConsoleApp:
                 "session": getattr(self.operations, "session_config", None),
                 "traffic_source": ATTRIBUTION if self.traffic_mode != "SIM" else None,
                 "replay_of": self.replay_path if self.traffic_mode == "REPLAY" else None,
+                "scoring": self.engine.scoring_enabled,
             },
         )
         self.engine.recorder = self.recorder
@@ -419,6 +448,8 @@ class ConsoleApp:
         "HoldCommand": ("HOLD_FOR_MOA", "hold"),
         "ResumeNavigationCommand": ("TRANSIT", "resume own navigation"),
         "SetIdentityCommand": ("IDENTIFICATION", "identify"),
+        "CommitCommand": ("COMMIT", "commit"),
+        "CancelCommitCommand": ("COMMIT", "cancel commit"),
     }
 
     def human_decision(self, commands, objective=None, rationale=None):
@@ -434,6 +465,12 @@ class ConsoleApp:
         aircraft = self.engine.world.get_entity(getattr(first, "aircraft_id", None))
         callsign = getattr(aircraft, "callsign", None)
         default_objective, action = self.HUMAN_OBJECTIVES.get(type(first).__name__, ("VECTOR", "clearance"))
+        if type(first).__name__ == "SetIdentityCommand" and getattr(first, "code", "") in ("I", "A") \
+                and self.operations is not None and aircraft is not None \
+                and self.operations.sortie_for(aircraft.id) is not None:
+            default_objective, action = "CDCM", "CDCM"
+        if type(first).__name__ == "CommitCommand" and self.operations is not None:
+            action = f"commit against {self.operations.callsign_for(first._target())}"
         alerts = [
             p for p in self.engine.last_predictions
             if aircraft is not None and aircraft.id in (p.first_aircraft_id, p.second_aircraft_id)
@@ -481,15 +518,65 @@ class ConsoleApp:
         result = self.engine.tick()
         for event in result.events:
             self._log_event(event)
-        if self.engine.time >= self._next_trail:
-            self._next_trail = self.engine.time + TRAIL_INTERVAL_S
+        self._collect_history()
+
+    def _collect_history(self) -> None:
+        """
+        Track history from the radar plots of this tick (each knows its
+        site); without radar plots (IDEAL picture) the picture is sampled
+        every TRAIL_SAMPLE_S.
+        """
+
+        now = self.engine.time
+        plots = getattr(self.engine.observation_model, "last_plots", None)
+        if plots is not None:
+            for aircraft_id, plot in plots:
+                x, y = self.view.project(plot.latitude, plot.longitude)
+                self._add_history(aircraft_id, HistoryDot(plot.time, x, y, plot), now)
+        elif now >= self._next_trail:
+            self._next_trail = now + TRAIL_SAMPLE_S
             for aircraft in self.engine.world.aircraft():
                 seen = self.seen(aircraft)
                 if seen is None:
                     continue
-                trail = self.trails.setdefault(aircraft.id, deque(maxlen=TRAIL_LENGTH))
-                location = seen.location
-                trail.append(self.view.project(location.latitude, location.longitude))
+                x, y = self.view.project(seen.location.latitude, seen.location.longitude)
+                self._add_history(aircraft.id, HistoryDot(now, x, y, None), now)
+        if now >= self._next_trail_prune:
+            self._next_trail_prune = now + 30.0
+            world = self.engine.world
+            for aircraft_id in [a for a in self.trails if world.get_entity(a) is None]:
+                del self.trails[aircraft_id]
+
+    def _add_history(self, aircraft_id, dot: HistoryDot, now: float) -> None:
+        trail = self.trails.get(aircraft_id)
+        if trail is None:
+            trail = self.trails[aircraft_id] = deque()
+        trail.append(dot)
+        while trail and trail[0].time < now - HISTORY_KEEP_S:
+            trail.popleft()
+
+    @property
+    def radar_sites(self) -> tuple:
+        """Radar sites of the picture (the default list without a radar network)."""
+        sites = getattr(self.engine.observation_model, "sites", None)
+        if sites:
+            return sites
+        if self._radar_sites is None:
+            from operations.radar_sites import load_radar_sites
+
+            try:
+                self._radar_sites = load_radar_sites()
+            except (OSError, ValueError, KeyError):
+                self._radar_sites = ()
+        return self._radar_sites
+
+    def radar_site(self, code: str | None):
+        return next((s for s in self.radar_sites if s.code == code), None) if code else None
+
+    def show_plot_info_at(self, pos) -> bool:
+        """Shift+click: details of the history dot under the cursor."""
+        self.plot_info = self.tracks.dot_at(*pos)
+        return self.plot_info is not None
 
     # ------------------------------------------------------------------
     # Event log
@@ -525,10 +612,14 @@ class ConsoleApp:
                           + (f" ({conf:.0%})" if conf is not None and conf < 1 else ""), theme.OFFERED_OUT)
             return
         if kind == EventKind.COMMAND_EXECUTED:
-            if d.get("command") in ("AcceptHandoffCommand", "OfferHandoffCommand", "ReassignMOACommand"):
-                return
+            if d.get("command") in ("AcceptHandoffCommand", "OfferHandoffCommand", "ReassignMOACommand",
+                                    "CommitCommand", "CancelCommitCommand"):
+                return      # shown as their own events
             if d.get("origin") == "RuleBasedWAO" and d.get("decision"):
                 return      # shown as its decision
+            if d.get("origin") == "HUMAN" and d.get("command") in (
+                    "HeadingCommand", "AltitudeCommand", "SpeedCommand", "ResumeCruiseCommand"):
+                return      # shown as the R/T line of the clearance
             params = " ".join(
                 f"{k}={v['identifier'] if isinstance(v, dict) and 'identifier' in v else v}"
                 for k, v in d.get("params", {}).items() if v is not None
@@ -558,8 +649,20 @@ class ConsoleApp:
             rwy = f" RWY {d['runway']}" if d.get("runway") else ""
             self._log(t, f"{d.get('callsign')} airborne {d.get('base') or ''}{rwy}", theme.TEXT_DIM)
         elif kind == EventKind.TRACK_IDENTITY_CHANGED:
+            if d.get("identity") in ("I", "A") and self.operations is not None \
+                    and d.get("callsign") in self.operations.sorties:
+                return      # shown as the CDCM event
             why = f" ({d['adiz'] or 'no ADIZ'})" if d.get("automatic") else ""
             self._log(t, f"ID {d.get('callsign')} {d.get('previous')} -> {d.get('identity')}{why}", identity(d.get('identity')).color)
+        elif kind == EventKind.CDCM:
+            mark = "" if d.get("correct") or d.get("responsible") != self.position else f" (expected {d.get('expected')})"
+            self._log(t, f"CDCM {d.get('callsign')} {d.get('code')} by {event.source}{mark}", identity(d.get('code')).color)
+        elif kind == EventKind.CDCM_OVERDUE:
+            self._log(t, f"CDCM OVERDUE {d.get('callsign')} ({d.get('elapsed_s'):.0f}s after airborne)", theme.ALERT)
+        elif kind == EventKind.COMMIT_ASSIGNED:
+            self._log(t, f"COMMIT {d.get('callsign')} > {d.get('target_callsign')} ({d.get('target_identity')})", theme.COMMIT)
+        elif kind == EventKind.COMMIT_CANCELLED:
+            self._log(t, f"COMMIT CNX {d.get('callsign')} > {d.get('target_callsign')} ({d.get('reason')})", theme.TEXT)
         elif kind == EventKind.ACTIVE_RUNWAY_CHANGED:
             self._log(t, f"{d.get('base')} RWY {d.get('previous')} -> {d.get('active')} ({d.get('source') or event.source}, {d.get('wind')})", theme.RUNWAY_ACTIVE)
 
@@ -622,6 +725,8 @@ class ConsoleApp:
                     self.setup.key(event)
             elif self.setup.visible and event.type in (pygame.MOUSEWHEEL, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
                 continue
+            elif event.type == pygame.MOUSEWHEEL and self.command_window.wheel(pygame.mouse.get_pos(), event.y):
+                pass
             elif event.type == pygame.MOUSEWHEEL and self._clearance_wheel(pygame.mouse.get_pos(), event.y):
                 pass
             elif event.type == pygame.MOUSEWHEEL and self.bay.contains(pygame.mouse.get_pos()):
@@ -654,9 +759,18 @@ class ConsoleApp:
             return
         if self.setup.visible:
             return
+        if self.show_display and self._display_rect().collidepoint(event.pos):
+            return
         if self.bay.contains(event.pos):
             if event.button == 1:
                 self.bay.click(event.pos)
+            return
+        window = self.command_window
+        if window.picking and event.button == 1 and self.view.contains_screen(*event.pos) \
+                and not window.contains(event.pos):
+            window.pick_at(*self.view.screen_to_latlon(*event.pos))
+            return
+        if window.mouse_down(event.pos, event.button):
             return
         if self.clearance.picking and event.button == 1 and self.view.contains_screen(*event.pos):
             aircraft = self._selected()
@@ -667,6 +781,9 @@ class ConsoleApp:
             return
         if not self.view.contains_screen(*event.pos):
             return
+        if event.button == 1 and pygame.key.get_mods() & pygame.KMOD_SHIFT:
+            if self.show_plot_info_at(event.pos):
+                return
         if event.button == 3:
             block = self.tracks.block_at(*event.pos)
             symbol = self.tracks.symbol_at(*event.pos)
@@ -683,6 +800,8 @@ class ConsoleApp:
         self._last_click = (event.button, event.pos)
 
     def _mouse_motion(self, event) -> None:
+        if self.command_window.mouse_motion(event.pos):
+            return
         if self._right is not None:
             kind, aircraft_id, grab, start, moved = self._right
             if math.hypot(event.pos[0] - start[0], event.pos[1] - start[1]) > 3:
@@ -703,6 +822,8 @@ class ConsoleApp:
             self._drag_last = event.pos
 
     def _mouse_up(self, event) -> None:
+        if self.command_window.mouse_up():
+            return
         if self._right is not None and event.button == 3:
             kind, aircraft_id, _grab, _start, moved = self._right
             self._right = None
@@ -717,15 +838,26 @@ class ConsoleApp:
         self._dragging = False
         if event.button == 1 and not self._drag_moved:
             self.popup_id = None
+            self.plot_info = None
+            if self.commit_pick:
+                self.cmd_commit(self.tracks.symbol_at(*event.pos) or self.tracks.block_at(*event.pos))
+                return
             self._select_at(*event.pos)
 
     def _select_at(self, px: float, py: float) -> None:
         best_id = self.tracks.symbol_at(px, py) or self.tracks.block_at(px, py)
         best = self.engine.world.get_entity(best_id) if best_id is not None else None
         self.selected_id = best.id if best else None
+        self.commit_pick = False
         self.input_mode = None
         self.show_reassign = False
         self.selected_base = None
+        if best is None and self.layers.enabled.get("RADAR"):
+            site = self.radar_site_at(px, py)
+            if site is not None:
+                # click a radar site: its coverage on / off
+                self.radar_site_selected = None if self.radar_site_selected == site.code else site.code
+                return
         if best is None and self.operations is not None:
             for base in self.operations.airspace.bases.values():
                 bx, by = self.view.to_screen(base.location.latitude, base.location.longitude)
@@ -733,7 +865,24 @@ class ConsoleApp:
                     self.selected_base = base.identifier
                     break
 
+    def radar_site_at(self, px: float, py: float):
+        best, best_d = None, 10.0
+        for site in self.radar_sites:
+            sx, sy = self.view.to_screen(site.latitude, site.longitude)
+            d = math.hypot(sx - px, sy - py)
+            if d < best_d:
+                best, best_d = site, d
+        return best
+
     def _key(self, event) -> None:
+        if event.key == pygame.K_ESCAPE and self.commit_pick:
+            self.commit_pick = False
+            return
+        if event.key == pygame.K_ESCAPE and self.plot_info is not None:
+            self.plot_info = None
+            return
+        if self.command_window.handle_key(event):
+            return
         if self.input_mode is not None:
             if event.key == pygame.K_RETURN or event.key == pygame.K_KP_ENTER:
                 self._submit_input()
@@ -746,6 +895,9 @@ class ConsoleApp:
             return
         if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and self.clearance.pending:
             self.send_clearance()
+            return
+        if event.key == pygame.K_ESCAPE and self.commit_pick:
+            self.commit_pick = False
             return
         if event.key == pygame.K_ESCAPE and (self.clearance.pending or self.clearance.picking):
             self.clearance.clear()
@@ -774,6 +926,8 @@ class ConsoleApp:
             self.bay.toggle()
         elif key == pygame.K_F2:
             self.setup.open()
+        elif key == pygame.K_F3:
+            self.show_display = not self.show_display
         elif key == pygame.K_LEFT:
             self.view.pan_pixels(pan, 0)
         elif key == pygame.K_RIGHT:
@@ -789,7 +943,9 @@ class ConsoleApp:
         elif key == pygame.K_f:
             self.center_on_selected()
         elif key == pygame.K_v:
-            self.vector_index = (self.vector_index + 1) % len(VECTOR_MINUTES)
+            self.display.cycle_vector()
+            self.display_changed()
+            self.flash(f"SPEED VECTOR {self.display.vector_label()}")
         elif key == pygame.K_ESCAPE:
             self.selected_id = None
             self.show_reassign = False
@@ -798,13 +954,14 @@ class ConsoleApp:
             self.layers.toggle("LABELS")
         elif self.selected_id is not None:
             shortcuts = {
-                pygame.K_h: lambda: self._start_input("HDG"),
-                pygame.K_a: lambda: self._start_input("FL"),
-                pygame.K_s: lambda: self._start_input("SPD"),
+                pygame.K_c: lambda: self.command_window.open(0),
+                pygame.K_h: lambda: self.command_window.open(0),
+                pygame.K_a: lambda: self.command_window.open(1),
+                pygame.K_s: lambda: self.command_window.open(2),
                 pygame.K_d: self.cmd_direct_moa,
                 pygame.K_l: self.cmd_hold,
                 pygame.K_o: self.cmd_offer_handoff,
-                pygame.K_c: self.cmd_accept,
+                pygame.K_k: self.cmd_accept,
                 pygame.K_m: self.toggle_reassign,
                 pygame.K_r: self.cmd_resume,
             }
@@ -882,6 +1039,31 @@ class ConsoleApp:
         if sortie is None:
             return None
         return operations.airspace.moas.get(sortie.assigned_moa)
+
+    def cmd_cdcm(self, code: str) -> None:
+        """CDCM: mission symbol I (divert-capable) / A (RTB on endurance)."""
+        aircraft = self._selected()
+        if aircraft is None:
+            return
+        self.submit(SetIdentityCommand(aircraft_id=aircraft.id, code=code, issuer=self._issuer() or "MCRC"))
+
+    def toggle_commit_pick(self) -> None:
+        self.commit_pick = not self.commit_pick
+        if self.commit_pick:
+            self.flash("COMMIT: click the target track")
+
+    def cmd_commit(self, target_id) -> None:
+        aircraft = self._selected()
+        self.commit_pick = False
+        if aircraft is None or target_id is None or target_id == aircraft.id:
+            return
+        self.submit(CommitCommand(aircraft_id=aircraft.id, target_id=target_id, issuer=self._issuer() or "MCRC"))
+
+    def cmd_cancel_commit(self) -> None:
+        aircraft = self._selected()
+        if aircraft is None:
+            return
+        self.submit(CancelCommitCommand(aircraft_id=aircraft.id, issuer=self._issuer() or "MCRC"))
 
     def cmd_accept(self) -> None:
         aircraft = self._selected()
@@ -1010,11 +1192,16 @@ class ConsoleApp:
         placer = LabelPlacer(self.view.rect.inflate(-2, -2))
         # fixed scope furniture first
         rect = self.view.rect
-        placer.reserve(pygame.Rect(rect.right - 108, rect.y + 4, 104, 21 * len(LAYERS) + 6))
+        placer.reserve(pygame.Rect(rect.right - 108, rect.y + 4, 104, 21 * (len(LAYERS) + 1) + 6))
+        if self.show_display:
+            placer.reserve(self._display_rect().inflate(8, 8))
         placer.reserve(pygame.Rect(rect.x, rect.bottom - 72, 320, 72))
         placer.reserve(pygame.Rect(rect.right - 300, rect.bottom - 40, 300, 40))
         # tracks claim their space before any chart label
-        self.tracks.layout(self, placer, VECTOR_MINUTES[self.vector_index])
+        self.tracks.layout(
+            self, placer, self.display.vector_minutes,
+            trails=self.trails, history_s=self.display.history_s,
+        )
 
         self.screen.set_clip(self.view.rect)
         if self.layers.enabled["GRID"]:
@@ -1024,15 +1211,24 @@ class ConsoleApp:
         self.layers.draw_background(self, placer)
         self._draw_airspace(placer)
         self.layers.draw_runways(self, self.operations, placer)
+        if self.layers.enabled.get("RADAR"):
+            highlight = self.plot_info[1].site if self.plot_info is not None else None
+            self.layers.draw_radar_sites(self, placer, self.radar_sites, self.radar_site(self.radar_site_selected), highlight)
         self._draw_routes()
-        self.tracks.draw_trails(self, self.trails)
+        self.tracks.draw_trails(self, self.trails, seconds=self.display.history_s, radius=self.display.dot_radius)
         self.tracks.draw_alert_lines(self)
+        self.tracks.draw_commit_lines(self)
         self.tracks.draw(self)
+        self._draw_plot_line()
         self._draw_clearance_preview()
         self._draw_scale()
         self.screen.set_clip(None)
         self._draw_layer_buttons()
+        if self.show_display:
+            self._draw_display_panel()
         self._draw_popup()
+        self._draw_plot_info()
+        self.command_window.draw()
         if self.bay.visible:
             self.bay.draw(self._bay_rect())
 
@@ -1196,7 +1392,8 @@ class ConsoleApp:
         label = f"{step:g} NM"
         self._text(label, (x0 + length / 2, y0 - 14), theme.TEXT, self.font_small, "center")
         self._text(
-            f"RANGE {self.view.range_nm:.0f} NM   VECTOR {VECTOR_MINUTES[self.vector_index]} MIN",
+            f"RANGE {self.view.range_nm:.0f} NM   VECTOR {self.display.vector_label()}   "
+            f"HIST {self.display.history_label()}",
             (self.view.rect.right - 10, self.view.rect.bottom - 18),
             theme.TEXT_DIM, self.font_small, "topright",
         )
@@ -1280,9 +1477,10 @@ class ConsoleApp:
             label = {"SIM": "TRAFFIC SIM", "LIVE": "TRAFFIC LIVE", "REPLAY": "TRAFFIC REPLAY"}[self.traffic_mode]
             self._button((x, 6, 116, 22), label, self.toggle_live_traffic, active=self.traffic_mode != "SIM")
             x += 122
-        score = self.engine.scoring_engine.score
-        self._text(f"SCORE {score:.0f}", (x, 9), theme.TEXT, self.font_big)
-        x += 128
+        if self.engine.scoring_enabled:
+            score = self.engine.scoring_engine.score
+            self._text(f"SCORE {score:.0f}", (x, 9), theme.TEXT, self.font_big)
+            x += 128
         if self.recorder is not None:
             self._text("REC", (x, 9), theme.LOS, self.font_big)
             x += 40
@@ -1343,7 +1541,8 @@ class ConsoleApp:
         observation = self.engine.last_observation
         quality = observation.quality.get(aircraft.id) if observation is not None else None
         if quality is not None and quality.source == "RADAR":
-            lines.append(f"RADAR plot {quality.age_s:.0f}s ago  ±{quality.sigma_nm:.2f}NM  conf {quality.confidence:.0%}")
+            site = f" {quality.site}" if quality.site else ""
+            lines.append(f"RADAR{site} plot {quality.age_s:.0f}s ago  ±{quality.sigma_nm:.2f}NM  conf {quality.confidence:.0%}")
         if state.fuel_minutes is not None:
             lines.append(f"FUEL {state.fuel_minutes:.0f} min")
         if aircraft.metadata.get("adsb_hex"):
@@ -1367,6 +1566,12 @@ class ConsoleApp:
                     eta = d / max(state.ground_speed, 1.0) * 3600.0
                     moa_line += f"  {d:.0f}NM ETA {fmt_time(eta)}"
                 lines.append(moa_line)
+            if info.sortie_status:
+                mission = f"  MSN {info.mission_duration_s / 60:.0f}m" if info.mission_duration_s else ""
+                pending_cdcm = info.identity == "F" and info.cdcm_responsible == self.position
+                cdcm = "CDCM PENDING" if pending_cdcm else f"CDCM {info.identity}"
+                lines.append(f"{cdcm}  by {info.cdcm_responsible or '-'}{mission}"
+                             + (f"  COMMIT > {info.commit_target}" if info.commit_target else ""))
             if self.agent is not None and aircraft.callsign in self.agent.rationale:
                 lines.append(f"AI: {self.agent.rationale[aircraft.callsign]}")
         for line in lines:
@@ -1380,23 +1585,35 @@ class ConsoleApp:
         has_next = info is not None and info.next_position is not None
         bw, bh, gap = 88, 24, 6
         specs = [
-            ("ACCEPT C", self.cmd_accept, pending),
+            ("ACCEPT K", self.cmd_accept, pending),
             ("DCT DEST D" if transit else "DCT MOA D", self.cmd_direct_moa, own and (has_moa or transit)),
             ("HOLD L", self.cmd_hold, own and has_moa),
             ("REASSIGN M", self.toggle_reassign, own and has_moa and info.sortie_kind == "MOA"),
             (f"HO {_short_position(info.next_position)} O" if has_next else "HO WC O", self.cmd_offer_handoff, own and has_next),
             ("RESUME R", self.cmd_resume, own and aircraft.navigation is not None),
         ]
+        sortie_track = info is not None and bool(info.sortie_status)
+        cdcm_ok = sortie_track and self.position in (info.cdcm_responsible, info.owner)
+        if sortie_track:
+            committed = bool(info.commit_target)
+            specs += [
+                ("CDCM I", lambda: self.cmd_cdcm("I"), cdcm_ok, info.identity == "I"),
+                ("CDCM A", lambda: self.cmd_cdcm("A"), cdcm_ok, info.identity == "A"),
+                ("CNX CMT" if committed else "COMMIT", self.cmd_cancel_commit if committed else self.toggle_commit_pick,
+                 cdcm_ok and info.identity == "I", self.commit_pick),
+            ]
         y += 4
-        for index, (label, action, enabled) in enumerate(specs):
+        for index, spec in enumerate(specs):
+            label, action, enabled = spec[:3]
+            active = spec[3] if len(spec) > 3 else (self.input_mode is not None and label.startswith(self.input_mode))
             col, row = index % 4, index // 4
             self._button((x + col * (bw + gap), y + row * (bh + gap), bw, bh), label, action, enabled,
-                         active=self.input_mode is not None and label.startswith(self.input_mode))
+                         active=active)
         y += ((len(specs) + 3) // 4) * (bh + gap)
-        if own and info is not None:
-            y = self._draw_clearance(x, y + 2, w, aircraft)
-        else:
-            self.clearance.bind(None)
+        hint = "C: COMMAND WINDOW (HDG / ALT / SPD)" if own and info is not None else "C: TRACK WINDOW"
+        self._button((x, y + 2, 4 * (bw + gap) - gap, 24), hint, lambda: self.command_window.open(0),
+                     active=self.command_window.visible)
+        y += 30
 
         if self.show_reassign and operations is not None and info is not None:
             y = self._draw_reassign_menu(x, y, aircraft, info)
@@ -1414,7 +1631,7 @@ class ConsoleApp:
             return
         loc = self.seen(aircraft).location
         start = self.view.to_screen(loc.latitude, loc.longitude)
-        if composer.picking:
+        if composer.picking or self.command_window.picking:
             mouse = pygame.mouse.get_pos()
             if self.view.contains_screen(*mouse):
                 pygame.draw.line(self.screen, theme.ALERT, start, mouse, 1)
@@ -1606,6 +1823,80 @@ class ConsoleApp:
         )
         self.operations.set_wind(self.engine.world, self.selected_base, wind)
 
+    def _plot_site_screen(self):
+        """(HistoryDot screen pos, site screen pos, site) of the Shift+clicked dot."""
+        if self.plot_info is None:
+            return None
+        aircraft_id, dot = self.plot_info
+        if self.engine.world.get_entity(aircraft_id) is None:
+            self.plot_info = None
+            return None
+        dot_xy = self.view.nm_to_screen(dot.x, dot.y)
+        site = self.radar_site(dot.site)
+        site_xy = self.view.to_screen(site.latitude, site.longitude) if site is not None else None
+        return dot_xy, site_xy, site
+
+    def _draw_plot_line(self) -> None:
+        """Line of sight from the radar site to the Shift+clicked dot."""
+        found = self._plot_site_screen()
+        if found is None:
+            return
+        dot_xy, site_xy, _site = found
+        pygame.draw.circle(self.screen, theme.SELECT, (int(dot_xy[0]), int(dot_xy[1])), 5, 1)
+        if site_xy is not None:
+            self.layers.dashed_line(self.screen, theme.RADAR_SITE, site_xy, dot_xy, 1, dash_px=6)
+
+    def _draw_plot_info(self) -> None:
+        """
+        Shift+click on a history dot: which radar site plotted it, when,
+        range / bearing from the site and Mode C altitude.
+        """
+
+        found = self._plot_site_screen()
+        if found is None:
+            return
+        aircraft_id, dot = self.plot_info
+        dot_xy, _site_xy, site = found
+        aircraft = self.engine.world.get_entity(aircraft_id)
+        plot = dot.plot
+        name = aircraft.callsign + (f" x{aircraft.formation_size}" if aircraft.formation_size > 1 else "")
+        age = max(0.0, self.engine.time - dot.time)
+        offset = getattr(self.operations, "clock_offset_s", None)
+        when = f"T+{fmt_time(dot.time)}"
+        if offset is not None:
+            clock = offset + dot.time
+            when = f"{fmt_clock(clock)}:{int(clock) % 60:02d}L"
+        lines = [(f"{name}  RADAR PLOT", theme.TEXT_BRIGHT, self.font_small)]
+        if site is not None:
+            lines.append((f"SITE {site.code} {site.name}", theme.RADAR_SITE, self.font_ko_small))
+        elif dot.site:
+            lines.append((f"SITE {dot.site}", theme.RADAR_SITE, self.font_small))
+        else:
+            model = getattr(self.engine.observation_model, "name", "IDEAL")
+            lines.append((f"SITE - ({model} picture)", theme.TEXT_DIM, self.font_small))
+        lines.append((f"TIME {when}  ({age:.0f} s ago)", theme.TEXT, self.font_small))
+        if plot is not None and getattr(plot, "range_nm", None) is not None:
+            lines.append((f"FROM SITE {plot.range_nm:.1f} NM  BRG {plot.bearing_deg:03.0f}", theme.TEXT, self.font_small))
+        if plot is not None:
+            lines.append((f"MODE C FL{fmt_fl(plot.altitude_ft)}", theme.TEXT, self.font_small))
+        if site is not None:
+            lines.append((
+                f"{site.rotation_s:.0f} s ROT  {site.range_nm:.0f} NM  ELEV {site.elevation_m:.0f} m",
+                theme.TEXT_DIM, self.font_small,
+            ))
+        width = max(font.size(text)[0] for text, _c, font in lines) + 16
+        height = 8 + sum(font.get_linesize() for _t, _c, font in lines) + 6
+        rect = self.view.rect
+        x = min(max(rect.x + 4, dot_xy[0] + 14), rect.right - width - 4)
+        y = min(max(rect.y + 4, dot_xy[1] - height - 10), rect.bottom - height - 4)
+        box = pygame.Rect(int(x), int(y), width, height)
+        pygame.draw.rect(self.screen, theme.PANEL_BG, box)
+        pygame.draw.rect(self.screen, theme.RADAR_SITE, box, 1)
+        ty = box.y + 6
+        for text, color, font in lines:
+            self._text(text, (box.x + 8, ty), color, font)
+            ty += font.get_linesize()
+
     def _draw_popup(self) -> None:
         """
         Track details (right-click on a symbol) with identity buttons.
@@ -1700,6 +1991,59 @@ class ConsoleApp:
             text = f"{digit + ' ' if digit else '  '}{label}"
             button = self._button((x, y, 96, 18), text, lambda k=key: self.layers.toggle(k), active=on)
             y += 21
+        self._button((x, y, 96, 18), "F3 DISPLAY", self.toggle_display_panel, active=self.show_display)
+
+    # ------------------------------------------------------------------
+    # Display settings (speed vector, track history, symbol size)
+    # ------------------------------------------------------------------
+
+    def toggle_display_panel(self) -> None:
+        self.show_display = not self.show_display
+
+    def change_display(self, name: str, delta: int) -> None:
+        self.display.step(name, delta)
+        self.display_changed()
+
+    def reset_display(self) -> None:
+        self.display = DisplaySettings()
+        self.display_changed()
+
+    def display_changed(self) -> None:
+        """Apply the settings to the renderer and keep them for next time."""
+        px = self.display.symbol_px
+        if px != self.tracks.symbol_px:
+            self.font_symbol = pygame.font.SysFont(self._mono, px, bold=True)
+            self.tracks.font_symbol = self.font_symbol
+            self.tracks.symbol_px = px
+        self.display.save()
+
+    def _display_rect(self) -> pygame.Rect:
+        rect = self.view.rect
+        return pygame.Rect(rect.right - 112 - DISPLAY_PANEL_W, rect.y + 8, DISPLAY_PANEL_W, 152)
+
+    def _draw_display_panel(self) -> None:
+        box = self._display_rect()
+        self.screen.fill(theme.PANEL_BG, box)
+        pygame.draw.rect(self.screen, theme.PANEL_BORDER, box, 1)
+        x, y = box.x + 10, box.y + 6
+        self._text("DISPLAY  (F3)", (x, y), theme.TEXT_BRIGHT, self.font_small)
+        self._button((box.right - 24, y - 2, 18, 16), "x", self.toggle_display_panel)
+        y += 20
+        display = self.display
+        rows = (
+            ("SPEED VECTOR", "vector_s", display.vector_label()),
+            ("HISTORY", "history_s", display.history_label()),
+            ("SYMBOL SIZE", "symbol_size", display.symbol_size),
+        )
+        for label, name, value in rows:
+            self._text(label, (x, y + 4), theme.TEXT, self.font_small)
+            self._button((x + 112, y, 22, 20), "-", lambda n=name: self.change_display(n, -1))
+            self._text(value, (x + 166, y + 10), theme.OWN, self.font_small, "center")
+            self._button((x + 198, y, 22, 20), "+", lambda n=name: self.change_display(n, +1))
+            y += 25
+        self._button((x, y + 2, 70, 20), "DEFAULT", self.reset_display)
+        self._text("V: vector", (box.right - 10, y + 6), theme.TEXT_DIM, self.font_small, "topright")
+        self._text("Shift+click a dot: radar site", (x, y + 30), theme.TEXT_DIM, self.font_small)
 
     def _draw_reassign_menu(self, x, y, aircraft, info) -> int:
         operations = self.operations
@@ -1816,7 +2160,7 @@ def main(argv=None) -> None:
     parser.add_argument("--daily", action="append", default=[], metavar="BASE=N",
                         help="sorties (aircraft) per day of a base, e.g. SEOSAN=60 (default: national total split by BASE_SORTIE_WEIGHT)")
     parser.add_argument("--no-setup", action="store_true", help="skip the setup screen at start-up")
-    parser.add_argument("--observation", default="RADAR", choices=["RADAR", "IDEAL"],
+    parser.add_argument("--observation", default="RADAR_NET", choices=["RADAR_NET", "RADAR", "IDEAL"],
                         help="what the trainee / AI sees: radar picture (default) or ground truth")
     parser.add_argument("--plan", default=None, help="day flight plan JSON (plans/...) to fly")
     parser.add_argument("--replay-session", default=None, help="replay a recorded session log (read-only)")
@@ -1824,6 +2168,9 @@ def main(argv=None) -> None:
     parser.add_argument("--setup", action="store_true", help="show the setup screen (also in --screenshot)")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--ai", action="store_true", help="start with the AI WAO enabled")
+    parser.add_argument("--encounters", action="store_true",
+                        help="separation training: a converging civil flight for each of your sorties in transit")
+    parser.add_argument("--scoring", action="store_true", help="keep the score (off by default)")
     parser.add_argument("--no-record", action="store_true", help="do not write a session log")
     parser.add_argument("--screenshot", default=None, help="headless: save a PNG and exit")
     parser.add_argument("--sim-seconds", type=int, default=0)
@@ -1832,6 +2179,10 @@ def main(argv=None) -> None:
     parser.add_argument("--select", default=None, help="callsign to select (headless)")
     parser.add_argument("--select-base", default=None, help="base to select (headless)")
     parser.add_argument("--popup", default=None, help="callsign whose detail popup is shown (headless)")
+    parser.add_argument("--display-panel", action="store_true", help="show the DISPLAY settings panel (headless)")
+    parser.add_argument("--plot-info", default=None,
+                        help="callsign: show the radar site of its ~20 s old history dot (headless, = Shift+click)")
+    parser.add_argument("--radar-site", default=None, help="radar site code whose coverage is shown (headless)")
     parser.add_argument("--layers", default=None, help="comma separated layers to enable (others off)")
     parser.add_argument("--live", action="store_true", help="real civil traffic from adsb.lol (real time)")
     parser.add_argument("--replay", default=None, help="replay civil traffic recorded in a session .jsonl")
@@ -1860,6 +2211,7 @@ def main(argv=None) -> None:
         duration_s=args.duration * 60.0,
         seed=args.seed,
         observation=args.observation,
+        encounters=args.encounters,
     )
     app = ConsoleApp(
         session=session,
@@ -1873,6 +2225,7 @@ def main(argv=None) -> None:
         replay_path=args.replay,
         live_interval_s=args.live_interval,
         live_url=args.live_url,
+        scoring=args.scoring,
     )
     if args.plan_editor and args.scenario in WAO_IDS:
         app.setup.visible = False
@@ -1898,6 +2251,8 @@ def main(argv=None) -> None:
                         app.center_on_selected()
         if args.select_base:
             app.selected_base = args.select_base
+        app.show_display = args.display_panel
+        app.radar_site_selected = args.radar_site
         if args.popup:
             for aircraft in app.engine.world.aircraft():
                 if aircraft.callsign == args.popup:
@@ -1909,6 +2264,13 @@ def main(argv=None) -> None:
         app._draw()
         if args.popup:
             app._draw()  # popup needs the track layout of the first frame
+        if args.plot_info:
+            aircraft = next((a for a in app.engine.world.aircraft() if a.callsign == args.plot_info), None)
+            dots = [(x, y, d) for x, y, a, d in app.tracks.drawn_dots if aircraft is not None and a == aircraft.id]
+            if dots:
+                x, y, _dot = min(dots, key=lambda e: abs(app.engine.time - e[2].time - 20.0))
+                app.show_plot_info_at((x, y))
+                app._draw()
         pygame.image.save(app.screen, args.screenshot)
         app._close_recorder()
         app._stop_live()

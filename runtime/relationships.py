@@ -38,6 +38,8 @@ Operational (dynamic)
     Aircraft    locatedIn       Sector | Airspace (MOA block, ADIZ)
     Flight      conflictsWith   Flight       Active (separation lost) /
                                              Predicted (STCA)
+    Flight      committedTo     Flight       Active (Commit of a CDCM I
+                                             asset against a target)
 
 States: Planned, Assigned, Active, Suspended, Predicted; an ended
 relationship keeps its last state as Completed or Cancelled with
@@ -74,6 +76,7 @@ PREDICATES = {
     "follows": ("Flight", "Route"),
     "locatedIn": ("Aircraft", "Sector|Airspace"),
     "conflictsWith": ("Flight", "Flight"),
+    "committedTo": ("Flight", "Flight|Aircraft"),
 }
 
 
@@ -272,6 +275,10 @@ class RelationshipGraph:
             if aircraft is None:
                 continue
             want(fid, "operates", ref("Aircraft", aircraft.id))
+            target = operations.commits.get(aircraft.id)
+            if target is not None:
+                target_flight = catalog.flight_for(target)
+                want(fid, "committedTo", target_flight.entity_id if target_flight else ref("Aircraft", target))
             want(ref("Pilot", flight.callsign), "flies", fid)
             owner = handoff.owner(aircraft.id)
             if owner:

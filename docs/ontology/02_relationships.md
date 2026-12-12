@@ -145,6 +145,7 @@ World의 정적 구조를 표현한다. 세션 동안 변하지 않는다.
 | Route | contains | Waypoint | |
 | Flight | navigatesTo | Waypoint | Active (Direct 지점) |
 | Flight | holdsAt | Waypoint | Active (대기 체공) |
+| Flight | committedTo | Flight | Active (CDCM I 전력의 Commit) |
 
 ### Spatial Relationship
 
@@ -200,6 +201,7 @@ Relationship는 Event에 의해 생성·변경·종료된다.
 | MISSION_COMPLETED / AIRCRAFT_REMOVED | Flight 관련 Relationship 종료 |
 | COMMAND_EXECUTED (DirectTo) | Flight navigatesTo Waypoint |
 | CONFLICT_PREDICTED / LOSS_OF_SEPARATION | Flight conflictsWith Flight |
+| COMMIT_ASSIGNED / COMMIT_CANCELLED | Flight committedTo Flight |
 | (위치 변화) | Aircraft locatedIn Sector / Airspace |
 
 시뮬레이터는 Relationship를 레이더 갱신 주기(4초)마다 World에서 도출한다.

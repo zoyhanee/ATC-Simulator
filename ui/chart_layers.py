@@ -2,7 +2,8 @@
 Chart layers for the radar scope (published Korean airspace).
 
 Layers can be toggled individually: routes, fixes, MOA, ACMI/AAR,
-P/R/D, alert areas, TCA, CTR zones, runways, KADIZ/FIR, coast, grid.
+P/R/D, alert areas, TCA, CTR zones, runways, KADIZ/FIR, long-range
+radar sites (operations.radar_sites), coast, grid.
 """
 
 from __future__ import annotations
@@ -32,6 +33,8 @@ LAYERS = [
     ("CTR", "CTR", False, "8"),
     ("RWY", "RUNWAY", True, "9"),
     ("ADIZ", "ADIZ/FIR", True, "0"),
+    # long-range radar sites; click one for its coverage
+    ("RADAR", "RADAR SITE", True, None),
     ("COAST", "COAST", True, None),
     ("GRID", "GRID", True, None),
     # names / altitude limits of airspace, routes and fixes (key T)
@@ -60,6 +63,7 @@ class ChartLayers:
         self.view = view
         self.chart: ChartData = load_chart()
         self.enabled = {key: default for key, _label, default, _digit in LAYERS}
+        self._rings: dict = {}
         self._project()
 
     # ------------------------------------------------------------------
@@ -336,6 +340,81 @@ class ChartLayers:
                         break
             elif labels and r <= 300:
                 place_text(app, placer, icao, (ax + 6, ay - 6), theme.RUNWAY, font)
+
+    # ------------------------------------------------------------------
+    # Radar sites
+    # ------------------------------------------------------------------
+
+    def _ring(self, site, radius_nm: float) -> ProjectedPolyline:
+        key = (site.code, site.latitude, site.longitude, round(radius_nm, 1))
+        ring = self._rings.get(key)
+        if ring is None:
+            centre = Location(site.latitude, site.longitude)
+            points = []
+            for i in range(121):
+                p = destination(centre, i * 3.0, radius_nm)
+                points.append(self.view.project(p.latitude, p.longitude))
+            ring = self._rings[key] = ProjectedPolyline(points)
+        return ring
+
+    def draw_radar_sites(self, app, placer: LabelPlacer, sites, selected=None, highlight: str | None = None) -> None:
+        """
+        Radar site symbols (diamond) with their codes. The selected site
+        also shows its instrumented range and the radar horizon for
+        targets at 10 000 ft and 3 000 ft (4/3 earth, no terrain).
+        """
+
+        screen = app.screen
+        font = app.font_tiny
+        area = self.view.rect.inflate(40, 40)
+        if selected is not None:
+            bounds = self.view.visible_bounds(5.0)
+            rings = [(selected.range_nm, f"{selected.range_nm:.0f} NM", True)]
+            for altitude in (10000.0, 3000.0):
+                radius = min(selected.range_nm, selected.horizon_nm(altitude))
+                rings.append((radius, f"{altitude / 1000:.0f}k ft {radius:.0f} NM", False))
+            for radius, label, dashed in rings:
+                ring = self._ring(selected, radius)
+                if not ring.visible(bounds):
+                    continue
+                self._lines(screen, ring, theme.RADAR_COVER, 1, dashed=dashed)
+                # label on the first point of the ring that is on the scope
+                centre = Location(selected.latitude, selected.longitude)
+                for bearing in (0.0, 180.0, 90.0, 270.0, 45.0, 135.0, 225.0, 315.0):
+                    p = destination(centre, bearing, radius)
+                    nx, ny = self.view.to_screen(p.latitude, p.longitude)
+                    if self.view.rect.inflate(-30, -30).collidepoint(nx, ny) and place_text(
+                        app, placer, label, (nx, ny - 2), theme.RADAR_COVER, font, "midbottom"
+                    ):
+                        break
+        for site in sites:
+            sx, sy = self.view.to_screen(site.latitude, site.longitude)
+            if not area.collidepoint(sx, sy):
+                continue
+            lit = site.code == highlight or (selected is not None and site.code == selected.code)
+            diamond = [(sx, sy - 5), (sx + 5, sy), (sx, sy + 5), (sx - 5, sy)]
+            if lit:
+                pygame.draw.polygon(screen, theme.RADAR_SITE, diamond)
+                pygame.draw.circle(screen, theme.RADAR_SITE, (int(sx), int(sy)), 9, 1)
+            else:
+                pygame.draw.polygon(screen, theme.RADAR_SITE, diamond, 1)
+                pygame.draw.circle(screen, theme.RADAR_SITE, (int(sx), int(sy)), 1)
+            label = site.code
+            if selected is not None and site.code == selected.code:
+                label = f"{site.code} {site.name_en or site.name}  {site.rotation_s:.0f}s {site.range_nm:.0f}NM"
+            for dx, dy, anchor in ((8, 0, "midleft"), (-8, 0, "midright"), (0, -8, "midbottom"), (0, 8, "midtop")):
+                if place_text(app, placer, label, (sx + dx, sy + dy), theme.RADAR_SITE, font, anchor):
+                    break
+
+    def dashed_line(self, screen, color, a, b, width: int = 1, dash_px: int = 6) -> None:
+        x1, y1 = a
+        x2, y2 = b
+        length = math.hypot(x2 - x1, y2 - y1)
+        dashes = max(1, int(length / dash_px))
+        for i in range(0, dashes, 2):
+            s, e = i / dashes, min(1.0, (i + 1) / dashes)
+            pygame.draw.line(screen, color, (x1 + (x2 - x1) * s, y1 + (y2 - y1) * s),
+                             (x1 + (x2 - x1) * e, y1 + (y2 - y1) * e), width)
 
     def _dash(self, screen, a, b, color):
         x1, y1 = a

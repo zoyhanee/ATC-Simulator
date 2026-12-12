@@ -368,6 +368,15 @@ SCHEDULED → DEPARTURE → ENROUTE (WAO 관제) [→ HOLDING]
           → COMPLETED
 ```
 
+### CDCM (Create/Delete Command Mission)
+
+이륙한 Flight의 임무 심볼을 바꾸는 WAO의 행위. divert 가능 전력을 빠르게 파악하기 위함이다.
+
+* F → I : 실상황 divert 가능 전력 (Commit 가능)
+* F → A : 체공시간상 임무 후 RTB하는 전력
+* 출발 기지 담당 WAO가 이륙 직후 수행한다
+* Commit : I 전력을 대상 항적에 할당 (Relationship `Flight committedTo Flight`)
+
 ### Controller와 Agent
 
 Controller는 포지션(책임과 권한)이고 Agent는 그 포지션을 맡는 주체다.

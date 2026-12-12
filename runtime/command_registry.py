@@ -29,11 +29,12 @@ from typing import Any
 FLIGHT_COMMANDS = {
     "HeadingCommand", "AltitudeCommand", "SpeedCommand", "ResumeCruiseCommand", "DirectToCommand",
     "HoldCommand", "ResumeNavigationCommand", "VerticalSpeedCommand", "ReassignMOACommand",
+    "CommitCommand", "CancelCommitCommand",
 }
 CONTINUOUS = {
     "HeadingCommand", "AltitudeCommand", "SpeedCommand", "ResumeCruiseCommand", "DirectToCommand",
 }
-PRIORITY_BY_OBJECTIVE = {"SEPARATION": "HIGH"}
+PRIORITY_BY_OBJECTIVE = {"SEPARATION": "HIGH", "COMMIT": "HIGH"}
 
 
 @dataclass

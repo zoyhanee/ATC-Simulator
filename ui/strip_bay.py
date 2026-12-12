@@ -2,7 +2,7 @@
 Strip bay: flight-plan strips of the trainee WAO (left) and the MOA
 timeline (right), docked under the scope. Toggle with B / STRIPS.
 
-Strip:  CALLSIGN xN  TYPE  BASE  T/O  PLAN>ASGN  ETA  END  PHASE  WAIT
+Strip:  CDCM(I / A / ? pending)  CALLSIGN xN  TYPE  BASE  T/O  PLAN>ASGN  ETA  END  PHASE  WAIT
 Phases: SCHED  DEP (base departure)  PREV (another WAO, transit)
         OFFER (hand-off offered to the WAO)  WAO  HOLD  >WC (offered to
         the weapons controller / test area)  >NEXT (transit offered to
@@ -126,7 +126,7 @@ class StripBay:
             (x, y), theme.TEXT_DIM, font,
         )
         y += 16
-        app._text(" CALLSIGN    TYPE BASE  T/O   MOA        ETA   END   PHASE  WAIT", (x, y), theme.TEXT_DIM, font)
+        app._text("  CALLSIGN    TYPE BASE  T/O   MOA        ETA   END   PHASE  WAIT", (x, y), theme.TEXT_DIM, font)
         y += 15
         rows = max(1, (rect.bottom - y - 4) // ROW_H)
         self.scroll = min(self.scroll, max(0, len(strips) - rows))
@@ -151,8 +151,9 @@ class StripBay:
             end = clock(strip.end_time)[:5] if strip.end_time is not None else "  -  "
             tko = clock(strip.takeoff_time)[:5] if strip.takeoff_time >= 0 else "  -  "
             wait = f"{strip.expected_wait_s / 60:.0f}m" if strip.expected_wait_s > 30 else ""
+            mark = {"I": "I", "A": "A", "F": "?"}.get(strip.cdcm or "", " ")
             text = (
-                f" {name:<11.11} {strip.aircraft_type:<4} {strip.base_icao or strip.base_id[:4]:<4}  {tko} "
+                f"{mark} {name:<11.11} {strip.aircraft_type:<4} {strip.base_icao or strip.base_id[:4]:<4}  {tko} "
                 f" {moa:<10} {eta} {end} {strip.phase:<5}"
             )
             app._text(text, (box.x + 4, box.y + 2), color, font)
