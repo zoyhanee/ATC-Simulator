@@ -1,0 +1,434 @@
+"""
+Core engine - the operational core's side of a tick (phase 0-2 slice E,
+docs/architecture/21_phase0_engine_split.md).
+
+Commands (through the control boundary), decisions, position staffing
+and control authority, scheduled events, the STCA and the flight-data
+publication. The coordinator (runtime.simulation_engine.SimulationEngine)
+calls these steps in the tick order; the simulator's side is
+sim.engine.SimulatorEngine.
+
+Still reaches the ground truth through `world` (command validation T8,
+STCA input T16, labels T9) - see docs/architecture/21 section 5.
+"""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from commands.authority import ControlAuthority
+from commands.base_command import BaseCommand
+from commands.command_processor import CommandProcessor
+from commands.command_queue import CommandQueue
+from commands.command_result import CommandResult
+from conflict.prediction import ConflictPredictor, system_tracks
+from core.stca import StcaMonitor
+from runtime.command_registry import CommandRegistry
+from runtime.control_boundary import ControlBoundary
+from runtime.event import BaseEvent
+from runtime.event_processor import EventProcessor
+from runtime.scheduler import Scheduler
+from runtime.sim_event import EventKind, SimEvent
+from runtime.state_events import AXIS as COMMAND_AXIS
+
+
+class CoreEngine:
+    def __init__(self, world, clock, bus) -> None:
+        self.world = world
+        self.clock = clock
+        self.bus = bus
+        self.scheduler = Scheduler(clock)
+        self.event_processor = EventProcessor(world)
+        self.command_processor = CommandProcessor(
+            world=world,
+            authority=ControlAuthority(
+                aircraft_ids=set(),
+            ),
+        )
+        self.command_queue = CommandQueue()
+        self.command_log = CommandRegistry()
+        self.control = ControlBoundary(
+            world=world,
+            bus=bus,
+            processor=self.command_processor,
+            registry=self.command_log,
+            clock=clock,
+        )
+        self.last_command_results: list[CommandResult] = []
+        # decisions (DECISION_MADE) and the commands they cause
+        self.pending_decisions: list = []
+        self._decision_events: dict = {}
+        self._decision_objectives: dict = {}
+        # who staffs which control position (CONTROLLER_STAFFED)
+        self.operators: dict = {}
+        self.auto_staffing = True
+        self.scheduled_staffing: list = []
+        # STCA input: "OBSERVED" (system tracks from the observation, like a
+        # real STCA) or "TRUTH"; an alert is held for stca_hold_s after the
+        # last prediction (hysteresis against radar noise)
+        self.conflict_predictor = ConflictPredictor()
+        self.stca = StcaMonitor()
+        self.stca_source = "OBSERVED"
+        self.stca_hold_s = 8.0
+        self.last_predictions: list = []
+        # set by the coordinator: the simulator follows executed flight commands
+        self.on_command_executed = None
+
+    def grant_scenario_authority(self, scenario) -> None:
+        """
+        Legacy scenarios without hand-off procedures give the
+        controller authority over every aircraft.
+        """
+
+        if scenario is None or self.world.operations is not None:
+            return
+
+        if not getattr(scenario, "grants_authority_on_spawn", True):
+            return
+
+        for aircraft in self.world.aircraft():
+            self.command_processor.authority.grant(aircraft.id)
+
+    def update_staffing(self, controllers) -> None:
+        for position, agent in self.scheduled_staffing:
+            self.staff(position, agent)
+        self.scheduled_staffing.clear()
+        operations = self.world.operations
+        if not self.auto_staffing or operations is None or not operations.trainee_position:
+            return
+        position = operations.trainee_position
+        agent = f"HUMAN@{position}"
+        for controller in controllers:
+            if getattr(controller, "position", None) == position and getattr(controller, "enabled", True):
+                agent = f"{type(controller).__name__}@{position}"
+                break
+        if self.operators.get(position) != agent:
+            self.staff(position, agent)
+
+    def staff(self, position: str, agent: str) -> None:
+        """
+        `agent` takes over control position `position`
+        (CONTROLLER_STAFFED; relationship Agent staffs Controller).
+        """
+
+        previous = self.operators.get(position)
+        self.operators[position] = agent
+        self.world.emit(SimEvent(
+            tick=self.clock.tick,
+            kind=EventKind.CONTROLLER_STAFFED,
+            sim_time=self.clock.time,
+            source=agent,
+            target=position,
+            data={"position": position, "agent": agent, "previous": previous,
+                  "type": "HUMAN" if agent.startswith("HUMAN@") else "AI"},
+        ))
+
+    def submit_decision(self, decision) -> None:
+        """
+        Record a decision (runtime.decision.Decision) made outside the
+        controllers (human console); its commands carry decision_id.
+        """
+
+        self.pending_decisions.append(decision)
+
+    def record_decisions(self, agent_decisions) -> None:
+        """DECISION_MADE for the decisions of this tick: the console's (submit_decision), then the agents'."""
+        decisions = list(self.pending_decisions)
+        self.pending_decisions.clear()
+        decisions.extend(agent_decisions)
+        self._decision_events = {}
+        for decision in decisions:
+            self._emit_decision(decision)
+
+    def _emit_decision(self, decision) -> None:
+        event = self.world.emit(SimEvent(
+            tick=self.clock.tick,
+            kind=EventKind.DECISION_MADE,
+            sim_time=self.clock.time,
+            source=decision.decision_maker,
+            target=decision.target,
+            data=decision.to_data(),
+        ))
+        self._decision_events[decision.decision_id] = event.id
+        self._decision_objectives[decision.decision_id] = decision.objective
+
+    def process_commands(self) -> None:
+        """
+        Process all queued commands through the control boundary
+        (runtime.control_boundary, phase 0-2 slice B): each is sent to
+        the core as a ControlInput message and handled as decoded from
+        it; a cleared flight command is flown by the simulator's
+        pseudo-pilot (ClearanceIssued). A failing command is recorded as
+        a failed CommandResult (and a COMMAND_REJECTED event);
+        processing continues with the next command. Results name the
+        command object that was submitted.
+        """
+
+        self.last_command_results.clear()
+
+        while not self.command_queue.empty():
+            submitted = self.command_queue.pop()
+            command = self.control.receive(submitted)
+            receiver = self._receiver_of(command)
+
+            try:
+                result = self.control.process(command)
+            except Exception as exc:  # noqa: BLE001 - recorded
+                result = CommandResult(
+                    success=False,
+                    command=command,
+                    error=str(exc),
+                )
+
+            self.last_command_results.append(
+                result if command is submitted
+                else CommandResult(success=result.success, command=submitted, error=result.error)
+            )
+            self._emit_command_event(result, receiver)
+            self.control.settle(submitted, command, result)
+
+    def _receiver_of(self, command) -> str | None:
+        """
+        Receiver of a command (ontology 07), read before it executes:
+        flight commands go to the pilot (callsign), a hand-off offer to
+        the receiving position, an acceptance to the transferring
+        position, identification to the MCRC track picture.
+        """
+
+        name = type(command).__name__
+        aircraft_id = getattr(command, "aircraft_id", None)
+        operations = self.world.operations
+        if name == "OfferHandoffCommand":
+            return getattr(command, "to_position", None)
+        if name == "AcceptHandoffCommand":
+            if operations is not None and aircraft_id is not None:
+                return operations.handoff.owner(aircraft_id)
+            return None
+        if name == "SetIdentityCommand":
+            return "MCRC"
+        if aircraft_id is None:
+            return None
+        if operations is not None:
+            callsign = operations.callsign_for(aircraft_id)
+            if callsign:
+                return callsign
+        entity = self.world.get_entity(aircraft_id)
+        return getattr(entity, "callsign", None)
+
+    def _emit_command_event(self, result: CommandResult, receiver: str | None = None) -> None:
+        command = result.command
+        operations = self.world.operations
+        callsign = None
+        aircraft_id = getattr(command, "aircraft_id", None)
+
+        if operations is not None and aircraft_id is not None:
+            callsign = operations.callsign_for(aircraft_id)
+        elif aircraft_id is not None:
+            entity = self.world.get_entity(aircraft_id)
+            callsign = getattr(entity, "callsign", None)
+
+        params = {}
+        parameters = getattr(command, "parameters", None)
+        if callable(parameters):
+            params = parameters()
+
+        decision_id = getattr(command, "decision_id", None)
+        objective = getattr(command, "objective", None) or self._decision_objectives.get(decision_id)
+        record = self.command_log.create(
+            command, self.clock.tick, self.clock.time, callsign, receiver, objective, params,
+        )
+        command.status = record.status
+        if result.success:
+            record.set_status("ISSUED", self.clock.tick)
+            record.set_status("ACKNOWLEDGED", self.clock.tick)
+        else:
+            record.set_status("REJECTED", self.clock.tick)
+
+        event = self.world.emit(
+            SimEvent(
+                tick=self.clock.tick,
+                kind=(
+                    EventKind.COMMAND_EXECUTED
+                    if result.success
+                    else EventKind.COMMAND_REJECTED
+                ),
+                sim_time=self.clock.time,
+                source=getattr(command, "issuer", None),
+                data={
+                    "callsign": callsign,
+                    "command": type(command).__name__,
+                    "origin": getattr(command, "origin", None),
+                    "params": params,
+                    "error": result.error,
+                    "decision": decision_id,
+                    **record.to_data(),
+                },
+                cause=self._decision_events.get(decision_id),
+            )
+        )
+        self.command_log.link_event(record, event.id)
+        if result.success:
+            if type(command).__name__ in COMMAND_AXIS:
+                # the simulator follows the manoeuvre (state-change events, command completion)
+                if self.on_command_executed is not None:
+                    self.on_command_executed(self.world, event, aircraft_id, record)
+            else:
+                # instant commands (hand-off, MOA reassignment, identity)
+                # take effect in the tick they are processed
+                record.set_status("COMPLETED", self.clock.tick)
+                self.world.emit(SimEvent(
+                    tick=self.clock.tick,
+                    kind=EventKind.COMMAND_COMPLETED,
+                    sim_time=self.clock.time,
+                    source=event.source,
+                    target=event.target,
+                    cause=event.id,
+                    data={"callsign": callsign, "command": record.command_type,
+                          "command_id": record.command_id, "status": "COMPLETED"},
+                ))
+        command.status = record.status
+
+    def process_events(self) -> list[BaseEvent]:
+        scheduled_events = (
+            self.scheduler.pop_ready_events()
+        )
+
+        processed_events: list[BaseEvent] = []
+
+        for scheduled in scheduled_events:
+            self.event_processor.process(
+                scheduled.event,
+            )
+
+            processed_events.append(
+                scheduled.event,
+            )
+
+        return processed_events
+
+    def excluded_pairs(self) -> set[frozenset]:
+        """
+        Pairs excluded from separation monitoring: sorties that are
+        both under weapons control are separated by their MOA blocks.
+        """
+
+        operations = self.world.operations
+
+        if operations is None:
+            return set()
+
+        mission = [
+            aircraft.id
+            for aircraft in self.world.aircraft()
+            if str(operations.handoff.owner(aircraft.id) or "").startswith("WC-")
+        ]
+
+        return {
+            frozenset((a, b))
+            for index, a in enumerate(mission)
+            for b in mission[index + 1:]
+        }
+
+    def _pair_callsigns(self, pair: frozenset) -> list[str]:
+        # labels from the simulated aircraft (truth bridge T9)
+        names = []
+        for aircraft_id in pair:
+            entity = self.world.get_entity(aircraft_id)
+            names.append(getattr(entity, "callsign", str(aircraft_id)[:8]))
+        return sorted(names)
+
+    def predict_conflicts(self, observation, losses: list) -> None:
+        """
+        STCA on the system tracks (ontology 05; core/stca.py): the
+        observation made at the start of the tick holds the radar plots
+        and the state before this tick's motion, so the tracks are
+        dead-reckoned over their age plus the tick. Aircraft without a
+        radar track get no alert.
+        """
+
+        aircraft = list(self.world.aircraft())
+        # truth bridge T16: an alert ends when the aircraft leaves the
+        # simulation, and pairs in loss of separation (ground truth) get none
+        present = {a.id for a in aircraft}
+        excluded = self.excluded_pairs() | {
+            frozenset((c.first_aircraft_id, c.second_aircraft_id))
+            for c in losses
+        }
+        tracks = aircraft
+        if self.stca_source == "OBSERVED" and observation is not None:
+            tracks = system_tracks(
+                observation, aircraft, self.clock.time + self.clock.delta_time,
+            )
+        now = self.clock.time
+        raised = self.stca.update(
+            now, self.conflict_predictor.predict(tracks, exclude=excluded), excluded, present, self.stca_hold_s,
+        )
+        self.last_predictions = self.stca.predictions()
+
+        for pair in raised:
+            prediction = self.stca.alerts[pair].prediction
+            self.world.emit(
+                SimEvent(
+                    tick=self.clock.tick,
+                    kind=EventKind.CONFLICT_PREDICTED,
+                    sim_time=self.clock.time,
+                    data={
+                        "callsigns": self._pair_callsigns(pair),
+                        "time_to_los_s": round(prediction.time_to_los_s, 0),
+                        "cpa_nm": round(prediction.cpa_distance_nm, 2),
+                        "source": self.stca_source,
+                    },
+                )
+            )
+        self.stca.publish(self.bus, now, self._pair_callsigns)
+
+    def publish_flight_data(self) -> None:
+        """End of tick: changed flight strips and MOA states (operations.flight_data)."""
+        publish = getattr(self.world.operations, "publish_flight_data", None)
+        if callable(publish):
+            publish(self.world)
+
+    def bind_operations(self) -> None:
+        operations = self.world.operations
+
+        if operations is None:
+            return
+
+        attach = getattr(operations, "attach_bus", None)
+        if callable(attach):
+            attach(self.bus)
+
+        authority = self.command_processor.authority
+        trainee = operations.trainee_position
+
+        def on_change(aircraft_id: UUID, owner: str) -> None:
+            if owner == trainee:
+                authority.grant(aircraft_id)
+            else:
+                authority.revoke(aircraft_id)
+
+        operations.handoff.set_callback(on_change)
+
+    def submit_command(self, command: BaseCommand) -> None:
+        """
+        Queue a command from an external controller (e.g. the GUI).
+        It is processed during the next tick.
+        """
+
+        self.command_queue.push(command)
+
+
+    def reset(self) -> None:
+        self.scheduler.clear()
+        self.command_queue.clear()
+        self.control.reset()
+        self.last_command_results.clear()
+        self.last_predictions = []
+        self.stca.reset()
+        self.pending_decisions.clear()
+        self._decision_events = {}
+        self._decision_objectives = {}
+        self.command_log.reset()
+        self.operators.clear()
+        self.scheduled_staffing.clear()
+        self.command_processor.authority.aircraft_ids.clear()

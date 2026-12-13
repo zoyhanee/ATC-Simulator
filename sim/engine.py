@@ -1,0 +1,118 @@
+"""
+Simulator engine - the simulator's side of a tick (phase 0-2 slice E,
+docs/architecture/21_phase0_engine_split.md).
+
+Scenario updates (spawns), guidance and aircraft dynamics, the
+state-change events of the manoeuvres (runtime.state_events), the
+training evaluation on the ground truth (loss of separation, score) and
+the scenario result. The coordinator (runtime.simulation_engine.
+SimulationEngine) calls these steps in the tick order; the operational
+core's side is runtime.core_engine.CoreEngine.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from conflict.conflict_detector import ConflictDetector
+from knowledge.nav_mode import NavMode
+from navigation.navigation_follower import NavigationFollower
+from navigation.route_tracker import RouteTracker
+from physics.aircraft_dynamics import AircraftDynamics
+from runtime.state_events import StateEventTracker
+from runtime.world_state import StateHistory
+from scoring.scoring_engine import ScoringEngine
+from sim.evaluation import SeparationEvaluation
+
+
+class SimulatorEngine:
+    def __init__(self, world, scenario=None) -> None:
+        self.world = world
+        self.scenario = scenario
+        self.conflict_detector = ConflictDetector()
+        self.scoring_engine = ScoringEngine()
+        self.scoring_enabled = True
+        self.evaluation = SeparationEvaluation()
+        # state-change / command-lifecycle events (runtime.state_events)
+        self.state_events = StateEventTracker()
+        self.history = StateHistory()
+        self.last_conflicts: list = []
+
+    def update_scenario(self, time: float) -> None:
+        if self.scenario is None:
+            return
+        self.scenario.update(
+            world=self.world,
+            simulation_time=time,
+        )
+
+    def move(self, dt: float = 1.0) -> None:
+        """Guidance (route tracking, navigation / holding), then dynamics."""
+        RouteTracker.update_world(
+            self.world,
+        )
+        NavigationFollower.update_world(
+            self.world,
+            dt,
+        )
+        AircraftDynamics.update_world(
+            world=self.world,
+            dt=dt,
+        )
+
+    def record_state(self, tick: int, time: float) -> None:
+        """State-change events of this tick's motion, and the state history."""
+        self.state_events.update(self.world, self.world.operations, tick, time)
+        self.history.record(self.world.state)
+
+    def evaluate_separation(self, excluded: set[frozenset], tick: int, time: float) -> list:
+        """Loss of separation on the ground truth (sim/evaluation.py)."""
+        conflicts = self.evaluation.update(self.world, self.conflict_detector, excluded, tick, time)
+        self.last_conflicts = conflicts
+        return conflicts
+
+    def score(
+        self,
+        conflicts: list,
+        events: list[Any] | None = None,
+        dt: float = 1.0,
+    ):
+        operations = self.world.operations
+
+        if operations is None:
+            return self.scoring_engine.evaluate(
+                conflicts,
+            )
+
+        trainee = operations.trainee_position
+        holding = sum(
+            1
+            for aircraft in self.world.aircraft()
+            if aircraft.nav_mode is NavMode.HOLD
+            and operations.handoff.owner(aircraft.id) == trainee
+        )
+
+        return self.scoring_engine.evaluate_step(
+            conflicts,
+            events or [],
+            dt,
+            holding_aircraft=holding,
+            trainee_position=trainee,
+        )
+
+    def scenario_result(self):
+        if self.scenario is None:
+            return None
+        return self.scenario.result(
+            self.world,
+        )
+
+    def final_score(self):
+        return self.scoring_engine.score if self.scoring_enabled else None
+
+    def reset(self) -> None:
+        self.last_conflicts = []
+        self.evaluation.reset()
+        self.state_events.reset()
+        self.history.clear()
+        self.scoring_engine.reset()

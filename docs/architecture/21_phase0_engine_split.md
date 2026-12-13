@@ -1,7 +1,7 @@
 # 21. 0-2 엔진 분리 설계 — 시뮬레이터 ↔ 코어
 
 * 작성일: 2026-12-13
-* 상태: 진행 중 — 조각 A·B·C·D 완료 (2026-12-13), 다음 조각 E
+* 상태: 진행 중 — 조각 A~E 완료 (2026-12-13), 다음 조각 F
 * 상위 문서: [20. 시스템 구조 개편 계획](20_system_reform.md) 6장 0-2
 * 관련: [ADR-0002 DDS](../decisions/ADR-0002-dds-middleware.md), [메시지 계약](../../interfaces/README.md)
 * 브랜치: `refactor/phase0-split`
@@ -49,7 +49,7 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | **B** | 명령 | `ControlInput`, `ControlResult`, `ClearanceIssued`, `CommandState` | 모의 조종사(지시를 항공기 목표값에 반영) | 검증·권한·명령 기록·결정 기록 |
 | **C** | 운용 | `PlannedFlight`, `Coordination`, `FlightStrip`, `MoaState` | 출격 생성, 상대 포지션(출발관제·항공통제사·ACC), 지연·초과 보고 | MOA 현황판, 이양 상태, 스트립·ETA, CDCM, 식별 |
 | **D** | 안전 | `StcaAlert` | 분리 상실 판정·점수(실제값 기준 평가) | STCA |
-| E | 엔진 | `Event`, `TimeSync` | `SimulatorEngine` | `CoreEngine` + 이벤트 id 일원화 |
+| **E** | 엔진 | `Event`, `TimeSync` | `SimulatorEngine` | `CoreEngine` + 이벤트 id 일원화 |
 | F | 프로세스 | 위 전부 | 시뮬레이터 프로세스 | 코어 프로세스 (`DdsBus`, lockstep) |
 
 조각 E까지는 하나의 조정자가 지금과 같은 틱 순서로 양쪽을 호출한다(이벤트 순서·id가 같게 유지된다). 조각 F에서 TimeSync lockstep으로 바꾼다.
@@ -217,9 +217,41 @@ C3에서 바뀐 것:
 | 코어 경계 | `core/stca.py`·`core/separation.py`도 시뮬레이터·기존 엔진 패키지를 import하지 않음 (`core/test/test_boundary.py`) |
 | 속도 | 가장 긴 리플레이 148.7 s → 155.3 s, SURGE 90분 10.1 s → 10.5 s |
 
-## 10. 남은 위험
+## 10. 조각 E: 엔진 분리 (구현)
+
+```text
+SimulationEngine (조정자: 틱 순서 고정, 예전 속성 이름은 양쪽으로 위임)
+ ├─ SimulatorEngine (sim/engine.py)      시나리오 갱신 · 유도·동역학 · 상태 변화 이벤트 · 분리 상실 평가 · 점수 · 시나리오 결과
+ ├─ CoreEngine (runtime/core_engine.py)  권한·근무 배치 · 결정 기록 · 명령(제어 경계) · 예약 이벤트 · STCA · 비행자료 발행
+ └─ EventStream (runtime/event_stream.py) 이벤트 → Event 메시지, 틱 표시 → TimeSync 메시지
+```
+
+* `SimulationEngine`은 조정자다. 틱마다 양쪽 단계를 예전과 같은 순서로 부르므로 이벤트 순서와 id가 그대로다. 예전 속성 이름(`command_queue`, `stca_hold_s`, `scoring_enabled`, `last_conflicts` 등)은 담당 쪽 속성으로 위임한다(읽기·쓰기). 그래서 화면·도구·시험은 바뀌지 않았다.
+* `CoreEngine`은 시뮬레이터 패키지(`sim`, `scenario`, `physics`, `navigation`, `scoring`)를, `SimulatorEngine`은 코어 쪽(`commands`, `core`, `runtime.core_engine`)을 import하지 않는다(`runtime/test/test_engine_split.py`).
+* **이벤트 id 일원화**: id(`"<틱>.<n>"`)는 `World.emit` 한 곳에서 틱마다 하나의 번호로 붙는다. 시뮬레이터 이벤트(분리 상실, 상태 변화)와 코어 이벤트가 일어난 순서대로 번호를 받는다. `EventStream`은 틱 끝에 그 이벤트를 세션 로그와 같은 id로 `Event`(`atc_v1_events`) 메시지로 낸다(구독자가 있을 때만 만든다). 프로세스를 나누는 F에서는 시뮬레이터 이벤트도 코어가 번호를 붙이도록 코어로 보낸다.
+* **TimeSync**: 관측·에이전트 결정까지 끝나면 `PHASE_INPUT_COMPLETE`(sender `sim`), 틱 끝에 `PHASE_TICK_DONE`(sender `core`). 지금은 표시일 뿐이고 F에서 lockstep 신호가 된다.
+* 아직 남은 직접 연결(F에서 메시지로):
+  * `CoreEngine.on_command_executed` → `SimulatorEngine.state_events.command_executed`: 실행된 비행 명령을 시뮬레이터가 따라가며 상태 변화·명령 완료 이벤트의 원인으로 잇는다. F에서는 `ClearanceIssued.command_id`로 잇는다.
+  * `Operations.update`: 모의 상대 포지션·교통(시뮬레이터)과 현황판·이양·CDCM(코어)을 한 함수 안에서 번갈아 부른다(조각 C, 이벤트 순서 보존).
+  * 관측 파사드(`RadarNetworkObservationModel`): 플롯 생성(시뮬레이터)과 추적기(코어)를 조정자가 한 번에 부른다(조각 A).
+  * `world.relationships.maybe_update(engine)`: 관계 그래프가 양쪽 결과를 함께 읽는다.
+  * 같은 `World`(실제값)를 양쪽이 쥐고 있다(T1~T17).
+* 조정자의 `reset()`은 양쪽 `reset()`을 부른 뒤 시나리오를 다시 시작한다.
+
+### 10.1 조각 E 검증 결과 (2026-12-13)
+
+| 항목 | 결과 |
+|---|---|
+| 테스트 | 566개 전부 통과 (새 3: 양쪽 import 경계, `Event`·`TimeSync` 흐름(600틱, 이벤트 id·종류·출처·대상·data 일치, 틱마다 표시 두 개), 예전 속성 위임). 기존 시험은 고치지 않음 |
+| 골든 검사 | **48/48 기록 단위 동일** (개편 전 코드 대비) |
+| 계약 | 헤드리스 3개 사례의 이벤트 1,445건 전부 `Event`로 직렬화(세션 로그 건수와 같음). 분류: 명령 456, 수명 282, 운용 277, 상태 변화 263, 결정 145, 안전 22 |
+| 속도 | 구독자 없음: 가장 긴 리플레이 155.3 s → 152.8 s, SURGE 90분 10.5 s → 10.6 s. 이벤트 구독자를 붙여도 헤드리스 차이 0.2 s 이내 |
+| 콘솔 | WAO1 HARD AI·조우 3분 화면이 조각 D와 같음(STCA 경보·AI 분리 조치) |
+
+## 11. 남은 위험
 
 * 화면(`ui/`)과 AI 에이전트는 아직 `Operations`의 사전·객체(현황판·출격·이양)를 직접 읽는 곳이 많다(데이터 블록·관측만 스트립 경유). 0-4·0-5에서 버스 구독으로 바꾼다.
 * 스트립 발행량: T15 때문에 공중 비행은 거의 매 틱 스트립을 다시 낸다. 화면 프로세스가 Python으로 구독하면 CDR 비용이 크다(8.3). 0-3에서 허가값·연료를 코어 비행자료로 옮기면 바뀔 때만 발행된다. 그 전에 화면을 분리하면 발행 주기를 레이더 주기(수 초)로 묶는 방안을 검토한다.
-* `Sortie` 객체를 시뮬레이터와 코어가 함께 쓰는 동안(T12)은 경계 검사가 소스 검사에 그친다. C3에서 나눈다.
+* `Sortie` 객체를 시뮬레이터와 코어가 함께 쓰는 동안(T12)은 경계 검사가 소스 검사에 그친다. 0-4와 함께 나눈다.
+* 조각 F(프로세스 분리)는 틱 순서를 바꿔야 한다: 지금은 명령 처리(코어) 뒤에 모의 조종사·이동(시뮬레이터)이 같은 틱에 온다. lockstep에서는 틱 N 입력 → 코어 처리 → 허가 지시가 시뮬레이터에 틱 N+1 이동 전에 도착하는 순서로 정하고, 그때부터 골든 검사는 '기록 단위 동일' 대신 이벤트 동일 + 수치 허용오차(20 문서 7장) 비교가 필요할 수 있다.
 * 상태 변화 이벤트(`TURN_STARTED` 등)와 명령 완료(`COMPLETED`)는 실제값에서 나온다. 조각 B·E에서는 시뮬레이터 쪽 이벤트로 두고, 운용에서 항적으로 판정할지는 0-3에서 정한다.

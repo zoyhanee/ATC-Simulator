@@ -66,6 +66,10 @@ class InProcessBus:
         self._readers.setdefault(topic, []).append(reader)
         return reader
 
+    def has_readers(self, topic: str) -> bool:
+        """Whether anyone reads `topic` (lets a writer skip building messages nobody gets)."""
+        return bool(self._readers.get(topic))
+
     def publish(self, topic: str, message) -> None:
         expected = self._type_of(topic)
         if not isinstance(message, expected):
