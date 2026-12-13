@@ -25,7 +25,8 @@ RadarObservationModel         - earlier single-radar picture ("RADAR"),
 The noise is drawn from a generator seeded with (seed, aircraft id,
 sweep number), so a session replays to the same observations.
 
-RadarNetworkObservationModel (multi-radar):
+RadarNetworkObservationModel (multi-radar; since phase 0-2 a facade over
+sim.radar_plots -> PlotBatch -> core.tracker, docs/architecture/21):
 
 * every site (operations.radar_sites: position, height, range,
   rotation, phase) plots a target once per antenna rotation, when its
@@ -49,10 +50,12 @@ import math
 import random
 from collections import deque
 from dataclasses import dataclass, field, replace
+from typing import Any
 from uuid import UUID
 
 from knowledge.geodesy import destination, distance_nm, initial_bearing_deg
 from knowledge.location import Location
+from sim.radar_plots import RadarPlot  # noqa: F401  (re-exported; the console's track history)
 
 # ASSUMED coverage (lat, lon, radius NM) - not real radar sites
 DEFAULT_COVERAGE: tuple[tuple[float, float, float], ...] = (
@@ -74,18 +77,6 @@ class TrackQuality:
     def confidence(self) -> float:
         """1.0 fresh plot ... 0.0 about to be dropped."""
         return max(0.0, 1.0 - self.age_s / self.coast_s) if self.source == "RADAR" else 1.0
-
-
-@dataclass(frozen=True, slots=True)
-class RadarPlot:
-    """One detection: a site's beam passed the target."""
-    time: float
-    latitude: float
-    longitude: float
-    altitude_ft: float
-    site: str | None          # None: single-radar model
-    range_nm: float | None    # from the site
-    bearing_deg: float | None # from the site
 
 
 class PerfectObservationModel:
@@ -192,16 +183,20 @@ class RadarObservationModel:
 
 
 @dataclass
-class _NetTrack:
-    state: object
-    plot_time: float
-    site: str
-    sigma_nm: float
-    altitudes: deque          # (time, Mode C altitude) of recent plots
-
-
-@dataclass
 class RadarNetworkObservationModel:
+    """
+    Facade over the observation boundary (phase 0-2 slice A,
+    docs/architecture/21_phase0_engine_split.md):
+
+        ground truth -> sim.radar_plots.RadarPlotGenerator -> PlotBatch
+        -> message bus -> core.tracker.RadarTracker -> system tracks
+
+    The public API (observe, last_plots, covering, in_coverage,
+    site_geometry, sigma_at, sites) is unchanged. observe() turns the
+    core's tracks back into the per-aircraft observation through the
+    truth bridge T1-T4, removed in phase 0-3.
+    """
+
     sites: tuple = ()
     range_sigma_nm: float = 0.03          # ASSUMED plot accuracy
     azimuth_sigma_deg: float = 0.03
@@ -213,149 +208,88 @@ class RadarNetworkObservationModel:
     vs_baseline_s: float = 8.0
     seed: int = 0
     name: str = "RADAR_NET"
-    last_plots: list = field(default_factory=list)
-    _tracks: dict = field(default_factory=dict)
-    _geometry: dict = field(default_factory=dict)   # id -> (time, [(site index, bearing, range)])
-    _sweeps: dict = field(default_factory=dict)     # id -> {site index: last sweep}
+    bus: Any = None                       # message bus (default: an InProcessBus of its own)
 
     def __post_init__(self) -> None:
-        self._locations = [Location(s.latitude, s.longitude) for s in self.sites]
+        from bus import InProcessBus, topics
+        from core.tracker import RadarTracker
+        from sim.radar_plots import RadarPlotGenerator
+
+        self.generator = RadarPlotGenerator(
+            sites=self.sites, range_sigma_nm=self.range_sigma_nm, azimuth_sigma_deg=self.azimuth_sigma_deg,
+            heading_sigma_deg=self.heading_sigma_deg, speed_sigma_kt=self.speed_sigma_kt,
+            altitude_step_ft=self.altitude_step_ft, max_coast_s=self.max_coast_s,
+            geometry_refresh_s=self.geometry_refresh_s, seed=self.seed,
+        )
+        self.tracker = RadarTracker(
+            range_sigma_nm=self.range_sigma_nm, azimuth_sigma_deg=self.azimuth_sigma_deg,
+            max_coast_s=self.max_coast_s, vs_baseline_s=self.vs_baseline_s,
+        )
+        self.tracker.set_sensors(self.generator.sensor_status())
+        if self.bus is None:
+            self.bus = InProcessBus()
+        self._plots_topic = topics.PLOTS
+        self._plots = self.bus.reader(topics.PLOTS)
+
+    @property
+    def last_plots(self) -> list:
+        """Plots of the last observe(): (aircraft id, RadarPlot), the console's track history."""
+        return self.generator.last_plots
 
     def reset(self) -> None:
-        self._tracks.clear()
-        self._geometry.clear()
-        self._sweeps.clear()
-        self.last_plots = []
+        self.generator.reset()
+        self.tracker.reset()
+        self._plots.take()
 
-    # -- geometry --------------------------------------------------------
+    # -- geometry (simulated sites) --------------------------------------
 
     def site_geometry(self, index: int, location: Location) -> tuple[float, float]:
         """(range NM, bearing deg) of a target from a site."""
-        site_location = self._locations[index]
-        return distance_nm(site_location, location), initial_bearing_deg(site_location, location)
+        return self.generator.site_geometry(index, location)
 
     def covering(self, location: Location) -> list[tuple[int, float, float]]:
         """Sites that can plot a target here: (index, bearing, range)."""
-        sites = []
-        for index, site in enumerate(self.sites):
-            range_nm, bearing = self.site_geometry(index, location)
-            if site.detects(range_nm, location.altitude):
-                sites.append((index, bearing, range_nm))
-        return sites
+        return self.generator.covering(location)
 
     def in_coverage(self, location: Location) -> bool:
-        return bool(self.covering(location))
+        return bool(self.generator.covering(location))
 
     def sigma_at(self, range_nm: float) -> float:
-        cross = range_nm * math.radians(self.azimuth_sigma_deg)
-        return math.hypot(self.range_sigma_nm, cross)
+        return self.generator.sigma_at(range_nm)
 
-    # -- plots -----------------------------------------------------------
-
-    def _plot(self, aircraft_id: UUID, state, index: int, sweep: int, time: float):
-        site = self.sites[index]
-        loc = state.location
-        range_nm, bearing = self.site_geometry(index, loc)
-        if not site.detects(range_nm, loc.altitude):
-            return None
-        rng = random.Random(f"{self.seed}:{aircraft_id}:{site.code}:{sweep}")
-        sigma = self.sigma_at(range_nm)
-        offset = abs(rng.gauss(0.0, sigma))
-        position = destination(Location(loc.latitude, loc.longitude), rng.uniform(0.0, 360.0), offset)
-        altitude = round(loc.altitude / self.altitude_step_ft) * self.altitude_step_ft
-        heading = (state.heading + rng.gauss(0.0, self.heading_sigma_deg)) % 360.0
-        speed = max(0.0, state.ground_speed + rng.gauss(0.0, self.speed_sigma_kt))
-        plot = RadarPlot(time, position.latitude, position.longitude, altitude, site.code,
-                         round(range_nm, 2), round(bearing, 1))
-        return plot, heading, speed, sigma
-
-    def _update_track(self, aircraft_id, state, track, made, time):
-        plot, heading, speed, sigma = made
-        altitudes = track.altitudes if track is not None else deque()
-        altitudes.append((time, plot.altitude_ft))
-        while altitudes and altitudes[0][0] < time - 20.0:
-            altitudes.popleft()
-        vertical = round(state.vertical_speed / 100.0) * 100.0
-        # the latest plot at least vs_baseline_s ago (short lag at level-off)
-        base = None
-        for entry in reversed(altitudes):
-            if time - entry[0] >= self.vs_baseline_s:
-                base = entry
-                break
-        if base is not None:
-            vertical = (plot.altitude_ft - base[1]) / (time - base[0]) * 60.0
-            vertical = round(vertical / 100.0) * 100.0
-        seen = replace(
-            state,
-            location=Location(plot.latitude, plot.longitude, plot.altitude_ft),
-            heading=heading,
-            ground_speed=speed,
-            vertical_speed=vertical,
-        )
-        return _NetTrack(seen, time, plot.site, sigma, altitudes)
+    # -- observation -----------------------------------------------------
 
     def observe(self, truth: dict, time: float):
+        self.bus.publish(self._plots_topic, self.generator.generate(truth, time, tick=round(time)))
+        for batch in self._plots.take():
+            self.tracker.update(batch)
+
+        # truth bridge, removed in 0-3 (docs/architecture/21 section 5)
         observed, quality = {}, {}
-        self.last_plots = []
-        sites = self.sites
+        present = set()
         for aircraft_id, state in truth.items():
-            location = state.location
-            geometry = self._geometry.get(aircraft_id)
-            if geometry is None or time - geometry[0] >= self.geometry_refresh_s:
-                geometry = (time, self.covering(location))
-                self._geometry[aircraft_id] = geometry
-                keep = {index for index, _b, _r in geometry[1]}
-                sweeps = self._sweeps.setdefault(aircraft_id, {})
-                for index in [i for i in sweeps if i not in keep]:
-                    del sweeps[index]
-            covering = geometry[1]
-            sweeps = self._sweeps.setdefault(aircraft_id, {})
-            track = self._tracks.get(aircraft_id)
-            newest = None
-            for index, bearing, _range in covering:
-                sweep = sites[index].beam_sweep(time, bearing)
-                last = sweeps.get(index)
-                sweeps[index] = sweep
-                if last is None or sweep <= last:
-                    # just came into this site's cover: plotted on the next pass
-                    continue
-                made = self._plot(aircraft_id, state, index, sweep, time)
-                if made is not None:
-                    self.last_plots.append((aircraft_id, made[0]))
-                    if newest is None or made[0].range_nm < newest[0].range_nm:
-                        newest = made
-            if track is None and newest is None and covering:
-                # track initiation by the nearest covering site
-                index, bearing, _range = min(covering, key=lambda c: c[2])
-                made = self._plot(aircraft_id, state, index, sites[index].beam_sweep(time, bearing), time)
-                if made is not None:
-                    self.last_plots.append((aircraft_id, made[0]))
-                    newest = made
-            if newest is not None:
-                track = self._update_track(aircraft_id, state, track, newest, time)
-                self._tracks[aircraft_id] = track
+            address = self.generator.address_of(aircraft_id)
+            if address is None:
+                continue
+            present.add(address)
+            track = self.tracker.tracks.get(address)
             if track is None:
                 continue
-            age = time - track.plot_time
-            if age > self.max_coast_s:
-                del self._tracks[aircraft_id]
-                continue
+            # T1: core track -> aircraft id; T2: flight data (cleared values, fuel) from the truth state
             observed[aircraft_id] = replace(
-                track.state,
-                target_heading=state.target_heading,
-                target_altitude=state.target_altitude,
-                target_speed=state.target_speed,
-                target_mach=state.target_mach,
-                cruise_speed=state.cruise_speed,
-                turn_direction=state.turn_direction,
-                fuel_minutes=state.fuel_minutes,
+                state,
+                location=Location(track.latitude, track.longitude, track.altitude_ft),
+                heading=track.heading_deg,
+                ground_speed=track.ground_speed_kt,
+                vertical_speed=track.vertical_speed_fpm,
             )
+            # T3: coverage from the simulated site geometry
             quality[aircraft_id] = TrackQuality(
-                "RADAR", age, track.sigma_nm, bool(covering), track.site, self.max_coast_s,
+                "RADAR", time - track.plot_time, track.sigma_nm,
+                bool(self.generator.cached_covering(aircraft_id)), track.site, self.max_coast_s,
             )
-        for store in (self._tracks, self._geometry, self._sweeps):
-            for aircraft_id in [a for a in store if a not in truth]:
-                del store[aircraft_id]
+        # T4: the tracks of aircraft that left the simulation go at once
+        self.tracker.retain(present)
         return observed, quality
 
 

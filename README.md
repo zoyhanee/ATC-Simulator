@@ -72,6 +72,7 @@ pip install -r requirements.txt
 
 * `pygame` : ATC Simulator UI
 * `pytest` : 테스트 실행
+* `cyclonedds` : 프로세스 간 메시지 (DDS, `interfaces/atc.idl`). macOS·Windows·Linux x86_64는 pip 휠로 설치된다. Linux ARM64는 휠이 없어 Cyclone DDS 11.1.0을 소스로 빌드한 뒤 `CYCLONEDDS_HOME`을 지정해 설치한다 (`interfaces/generate.sh` 주석 참고)
 
 ### 4. 설치 확인
 

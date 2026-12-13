@@ -1,0 +1,71 @@
+"""
+In-process message bus (phase 0-2, docs/architecture/21_phase0_engine_split.md).
+
+Same process, deterministic: a reader gets the messages of its topic in
+publish order. Like a VOLATILE DDS reader it only gets what is published
+after it was created.
+
+Every published message is serialised and deserialised (CDR) for every
+reader, so a consumer can only use what the message contract carries
+and readers never share objects. DdsBus (Cyclone DDS, process split)
+will offer the same publish / reader API.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, deque
+
+from bus import topics
+
+
+class Reader:
+    def __init__(self, topic: str):
+        self.topic = topic
+        self._queue: deque = deque()
+
+    def take(self) -> list:
+        """All messages received since the last take, oldest first."""
+        out = list(self._queue)
+        self._queue.clear()
+        return out
+
+    def __len__(self) -> int:
+        return len(self._queue)
+
+
+class InProcessBus:
+    def __init__(self, roundtrip: bool = True):
+        self.roundtrip = roundtrip
+        self._readers: dict[str, list[Reader]] = {}
+        self.published: Counter = Counter()
+
+    @staticmethod
+    def _type_of(topic: str) -> type:
+        try:
+            return topics.TYPES[topic]
+        except KeyError:
+            raise KeyError(f"unknown topic {topic!r}") from None
+
+    def reader(self, topic: str) -> Reader:
+        self._type_of(topic)
+        reader = Reader(topic)
+        self._readers.setdefault(topic, []).append(reader)
+        return reader
+
+    def publish(self, topic: str, message) -> None:
+        expected = self._type_of(topic)
+        if not isinstance(message, expected):
+            raise TypeError(f"{topic} carries {expected.__name__}, not {type(message).__name__}")
+        self.published[topic] += 1
+        readers = self._readers.get(topic, ())
+        if not readers:
+            return
+        data = message.serialize() if self.roundtrip else None
+        for reader in readers:
+            reader._queue.append(expected.deserialize(data) if self.roundtrip else message)
+
+    def clear(self) -> None:
+        """Drop undelivered messages (session reset)."""
+        for readers in self._readers.values():
+            for reader in readers:
+                reader._queue.clear()

@@ -1,0 +1,43 @@
+"""
+Topic names and message types (interfaces/README.md, "토픽과 QoS").
+"""
+
+from bus._contract import v1
+
+SESSION = "atc_v1_session"
+TIME = "atc_v1_time"
+HEARTBEAT = "atc_v1_heartbeat"
+SENSOR_STATUS = "atc_v1_sensor_status"
+PLOTS = "atc_v1_plots"
+ADSB = "atc_v1_adsb"
+DAY_PLAN = "atc_v1_day_plan"
+COORDINATION = "atc_v1_coordination"
+SYSTEM_TRACKS = "atc_v1_system_tracks"
+FLIGHT_STRIPS = "atc_v1_flight_strips"
+MOA_BOARD = "atc_v1_moa_board"
+STCA = "atc_v1_stca"
+EVENTS = "atc_v1_events"
+COMMAND_STATE = "atc_v1_command_state"
+CONTROL_INPUT = "atc_v1_control_input"
+CONTROL_RESULT = "atc_v1_control_result"
+CLEARANCE = "atc_v1_clearance"
+
+TYPES: dict[str, type] = {
+    SESSION: v1.SessionInfo,
+    TIME: v1.TimeSync,
+    HEARTBEAT: v1.Heartbeat,
+    SENSOR_STATUS: v1.SensorStatus,
+    PLOTS: v1.PlotBatch,
+    ADSB: v1.AdsbBatch,
+    DAY_PLAN: v1.PlannedFlight,
+    COORDINATION: v1.Coordination,
+    SYSTEM_TRACKS: v1.SystemTrackBatch,
+    FLIGHT_STRIPS: v1.FlightStrip,
+    MOA_BOARD: v1.MoaState,
+    STCA: v1.StcaAlert,
+    EVENTS: v1.Event,
+    COMMAND_STATE: v1.CommandState,
+    CONTROL_INPUT: v1.ControlInput,
+    CONTROL_RESULT: v1.ControlResult,
+    CLEARANCE: v1.ClearanceIssued,
+}
