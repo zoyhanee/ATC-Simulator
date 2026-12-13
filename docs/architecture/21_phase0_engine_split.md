@@ -1,7 +1,7 @@
 # 21. 0-2 엔진 분리 설계 — 시뮬레이터 ↔ 코어
 
 * 작성일: 2026-12-13
-* 상태: 진행 중 — 조각 A·B 완료 (2026-12-13), 다음 조각 C
+* 상태: 진행 중 — 조각 A·B·C1 완료 (2026-12-13), 다음 C2
 * 상위 문서: [20. 시스템 구조 개편 계획](20_system_reform.md) 6장 0-2
 * 관련: [ADR-0002 DDS](../decisions/ADR-0002-dds-middleware.md), [메시지 계약](../../interfaces/README.md)
 * 브랜치: `refactor/phase0-split`
@@ -68,6 +68,8 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | T8 | `ControlBoundary.process` (조각 B) | 명령 검증(항공기 존재, 상승 한도·속도 범위, 현재 고도의 마하 환산, 항법 유무)이 시뮬레이터 항공기를 읽음 | 코어 비행자료(기종 성능·항적 고도)로 검증 |
 | T9 | `AircraftLabels` (조각 B) | 호출부호 없는 항공기(예전 데모·시험)는 ID 앞 8자리로 부름 | 모든 항공기가 비행계획 호출부호를 가짐 |
 | T10 | `ControlBoundary.receive` (조각 B) | 계약 밖 명령 클래스·계약 한도를 넘는 값은 메시지 없이 예전 경로로 처리(`stats`에 집계) | 계약 확장 또는 거부 |
+| T11 | `SimulatedPositions` (조각 C1) | 모의 상대 포지션이 코어의 이양 상태·MOA 현황판·출격 단계와 실제 항공기 위치를 직접 읽어 행동 시점을 정함 | 상대 포지션이 코어가 내보내는 `FlightStrip`·`MoaState`와 자기 감시 정보로 판단 (C3부터) |
+| T12 | `Sortie` 객체 (조각 C) | 출격 계획(이륙 시각·임무 시간·지연·초과)과 운용 상태(단계·배정 MOA·해제 시각)가 한 객체에 있어 시뮬레이터와 코어가 같은 객체를 봄. 시뮬레이터는 보고 표시(`reported`, `overrun_reported`)만 씀 | `PlannedFlight`(계획)와 코어 스트립(상태)으로 나눔 |
 
 ## 6. 조각 A: 관측 분리 (구현)
 
@@ -115,7 +117,41 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | 메시지 경로 사용 | 리플레이 명령 344건, 헤드리스 WAO6 64건 전부 메시지 경로 (예전 경로·인코딩 실패 0건) |
 | 콘솔 | WAO1 HARD AI·조우 투입 20분 정상 (AI 이양·직항·분리 조치 반영) |
 
-## 8. 남은 위험
+## 8. 조각 C: 운용 분리
 
-* 조각 C(`operations/operations.py`, 1,204줄)는 출격 생성과 현황판이 한 함수 안에서 얽혀 있다. 함수 단위로 먼저 나눈 뒤 메시지 경계를 세운다.
+`Operations.update`의 14단계는 한 함수 안에서 시뮬레이터 쪽(항공기 생성·이동, 상대 포지션의 판단)과 코어 상태 변경(현황판·이양·출격 단계·식별·이벤트)을 섞는다. 세 번에 나눈다. 각 단계 뒤 골든 검사 47/47 동일을 확인한다.
+
+| 단계 | 범위 | 메시지 |
+|---|---|---|
+| **C1** (구현) | 상대 포지션: 출발관제의 이양 제의; 항공통제사의 이양 수락·임무 시작·지연·초과 보고·임무 종료; 통과 비행에서 다른 WAO·접근관제의 수락·제의·착륙 | `Coordination` (`CO_HANDOFF_OFFER`·`CO_HANDOFF_ACCEPT`, `CO_MISSION_STARTED`·`CO_MISSION_COMPLETED`, `CO_MOA_DELAY`, `CO_FLIGHT_TERMINATED`) |
+| C2 | 비행 시작·종료: 출격 생성 등록, 배경 점유 편대, 민항 생성·종료, 실시간 ADS-B 항적; 모의 WAO의 CDCM 식별; ADIZ 자동 식별(T13 예정) | `CO_FLIGHT_ACTIVATED`·`CO_FLIGHT_TERMINATED`, 식별 메시지(새 종류) |
+| C3 | 코어가 운용 상태를 내보내고 화면·상대 포지션이 그것을 읽기 시작; `Sortie` 분리(T12) | `FlightStrip`, `MoaState`, `PlannedFlight` |
+
+```text
+SimulatedPositions (sim) ──Coordination (bus)──▶ CoordinationLink ──▶ Operations.apply_coordination (core)
+   │ 행동 시점 판단 (T11)                                          │ 이양·현황판·출격 단계 변경 + 이벤트
+   └─ 자기 항공기 조종 (MOA 체공, 통과 비행 직항, 착륙·임무 후 삭제)
+```
+
+* `sim/positions.py` (`SimulatedPositions`): 상대 포지션의 규칙(`weapons_controller_can_accept`, `transit_ready_for`)과 행동. 코어 상태는 바꾸지 않는다 — `operations/test/test_coordination.py`가 소스를 검사한다(이양·현황판 변경 호출, 이벤트 발행, 출격 단계·해제 시각 대입 금지).
+* `operations/coordination.py` (`CoordinationLink`): 메시지를 만들어 엔진 버스(`atc_v1_coordination`)에 싣고, 받아서 코어에 넘긴다. 같은 프로세스에서는 보내는 즉시 적용하므로 상태 변화와 이벤트 순서가 예전과 같다. 엔진 없이 만든 `Operations`는 자기 `InProcessBus`를 쓴다.
+* `Operations.apply_coordination`: 종류별 처리. 처리하지 않는 종류는 `ValueError`. 기존 공개 메서드(`weapons_controller_can_accept`, `transit_ready_for`)는 위임으로 남겼다.
+* 한 틱 안의 순서도 그대로다: 항공통제사 수락은 `HANDOFF_ACCEPTED` → `MISSION_STARTED` 뒤에 체공 지시, 임무 종료는 `MISSION_COMPLETED`·`MOA_RELEASED` 뒤에 항공기 삭제. 항공기 목표값은 이벤트 내용에 들어가지 않으므로 순서가 바뀌어도 기록은 같다.
+* 계약 변경: 실제 이름 길이에 맞춰 `PositionId` 12→24자(`DEP-GANGNEUNG`, `WC-MOA 10`), `MoaId` 12→16자, `BaseId` 8→16자(`GANGNEUNG`).
+
+### 8.1 조각 C1 검증 결과 (2026-12-13)
+
+| 항목 | 결과 |
+|---|---|
+| 테스트 | 549개 전부 통과 (새 5: 조정 경계) |
+| 골든 검사 | **47/47 기록 단위 동일** (개편 전 코드 대비) |
+| 메시지 경로 사용 | 짧은 순 43개 사례 전부 조정 메시지 사용. 예: 헤드리스 WAO1 SURGE 90분 — 제의 14, 수락 13, 임무 시작 13, 지연 6, 종료 12 |
+| 콘솔 | WAO1 HARD AI 40분 정상 (출발관제 이양 제의, 항공통제사 수락·현황판 해제 시각, MOA 해제 이벤트) |
+
+통과 비행 착륙(`CO_FLIGHT_TERMINATED`)은 골든 사례 안에서 일어나지 않아 단위 테스트로만 확인했다. C2에서 KT-1 복귀가 들어간 헤드리스 사례를 골든 검사에 추가한다.
+
+## 9. 남은 위험
+
+* 조각 C2: 출격 생성은 항공기 생성(시뮬레이터)과 현황판 예약·이양 배정·CDCM 평가(코어)가 한 반복문 안에 있다. 생성 직후 `CO_FLIGHT_ACTIVATED`로 등록하도록 나누되, `AIRCRAFT_SPAWNED`와 CDCM 이벤트 순서를 지켜야 한다.
+* `Sortie` 객체를 시뮬레이터와 코어가 함께 쓰는 동안(T12)은 경계 검사가 소스 검사에 그친다. C3에서 나눈다.
 * 상태 변화 이벤트(`TURN_STARTED` 등)와 명령 완료(`COMPLETED`)는 실제값에서 나온다. 조각 B·E에서는 시뮬레이터 쪽 이벤트로 두고, 운용에서 항적으로 판정할지는 0-3에서 정한다.

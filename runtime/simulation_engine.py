@@ -350,6 +350,10 @@ class SimulationEngine:
         if operations is None:
             return
 
+        attach = getattr(operations, "attach_bus", None)
+        if callable(attach):
+            attach(self.bus)
+
         authority = self.command_processor.authority
         trainee = operations.trainee_position
 

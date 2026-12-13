@@ -146,7 +146,7 @@ class LegacyNudge(BaseCommand):
 def test_commands_outside_the_contract_take_the_legacy_path() -> None:
     engine, aircraft, readers = engine_with_aircraft()
     engine.submit_command(LegacyNudge(aircraft_id=aircraft.id))
-    engine.submit_command(HeadingCommand(aircraft_id=aircraft.id, heading=10.0, issuer="A-VERY-LONG-POSITION"))
+    engine.submit_command(HeadingCommand(aircraft_id=aircraft.id, heading=10.0, issuer="A-POSITION-NAME-LONGER-THAN-24"))
     result = engine.tick()
 
     assert [r.success for r in result.command_results] == [True, True]

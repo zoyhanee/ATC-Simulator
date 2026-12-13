@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from bus import v1
 from knowledge.aircraft import Aircraft
 from knowledge.aircraft_category import AircraftCategory
 from knowledge.aircraft_state import AircraftState
@@ -27,6 +28,8 @@ from operations.runway import (
     select_active,
 )
 from operations.sortie import Sortie, SortieStatus
+from operations.coordination import CoordinationLink
+from sim.positions import SimulatedPositions
 from runtime.sim_event import EventKind, SimEvent
 from runtime.world import World
 
@@ -168,6 +171,10 @@ class Operations:
         self.config = config or OperationsConfig()
         self.board = MOABoard(list(airspace.moas))
         self.handoff = HandoffManager()
+        # simulated counterpart positions (simulator side) and the
+        # Coordination messages they act through (phase 0-2 slice C)
+        self.coordination = CoordinationLink(self)
+        self.positions = SimulatedPositions(self)
         self.now = 0.0
         self.tick = 0
         self._sortie_by_aircraft: dict[UUID, Sortie] = {}
@@ -320,6 +327,137 @@ class Operations:
                 source=source,
                 data=data,
             )
+        )
+
+    # ------------------------------------------------------------------
+    # Coordination with the simulated positions (phase 0-2 slice C)
+    # ------------------------------------------------------------------
+
+    def attach_bus(self, bus) -> None:
+        """Coordination messages travel on the engine's bus (default: an own InProcessBus)."""
+        self.coordination.attach(bus)
+
+    def _aircraft_of(self, callsign: str) -> UUID:
+        sortie = self.sorties.get(callsign)
+        if sortie is not None and sortie.aircraft_id is not None:
+            return sortie.aircraft_id
+        for aircraft_id, known in self._callsigns.items():
+            if known == callsign:
+                return aircraft_id
+        return self.aircraft_id_for(callsign)
+
+    def apply_coordination(self, world: World, message) -> None:
+        """
+        Core side of a Coordination message from a simulated position
+        (operations.coordination): hand-off offers / acceptances, MOA
+        delays, missions started / completed, flights ended.
+        """
+
+        K = v1.CoordinationKind
+        kind = message.kind
+        if kind == K.CO_HANDOFF_OFFER:
+            self.offer_handoff(world, self._aircraft_of(message.callsign), message.from_position,
+                               message.to_position)
+        elif kind == K.CO_HANDOFF_ACCEPT:
+            self._counterpart_accepts(world, message)
+        elif kind == K.CO_MISSION_STARTED:
+            self._mission_started(world, message)
+        elif kind == K.CO_MISSION_COMPLETED:
+            self._mission_completed(world, message)
+        elif kind == K.CO_MOA_DELAY:
+            self._moa_delay_reported(world, message)
+        elif kind == K.CO_FLIGHT_TERMINATED:
+            self._flight_terminated(world, message)
+        else:
+            raise ValueError(f"unhandled coordination {kind}")
+
+    def _counterpart_accepts(self, world: World, message) -> None:
+        aircraft_id = self._aircraft_of(message.callsign)
+        position = message.from_position
+        offered_at = self.handoff.offered_at(aircraft_id) or self.now
+        previous = self.handoff.accept(aircraft_id, position)
+        sortie = self.sortie_for(aircraft_id)
+        if sortie is not None and sortie.kind == "TRANSIT":
+            if previous == self.trainee_position:
+                sortie.status = SortieStatus.HANDED_OFF
+            elif sortie.status is SortieStatus.DEPARTURE:
+                sortie.status = SortieStatus.WAO
+        self.emit(
+            world,
+            EventKind.HANDOFF_ACCEPTED,
+            source=position,
+            callsign=message.callsign,
+            from_position=previous,
+            to_position=position,
+            delay_s=round(self.now - offered_at, 1),
+        )
+
+    def _mission_started(self, world: World, message) -> None:
+        sortie = self.sorties[message.callsign]
+        release = message.value
+        self.board.occupy(message.moa_id, sortie.callsign, release)
+        sortie.status = SortieStatus.WEAPONS_CONTROL
+        sortie.occupant_release_time = release
+        self.emit(
+            world,
+            EventKind.MISSION_STARTED,
+            source=message.from_position,
+            callsign=sortie.callsign,
+            moa=message.moa_id,
+            planned_moa=sortie.planned_moa,
+            expected_release_time=release,
+        )
+
+    def _mission_completed(self, world: World, message) -> None:
+        moa_id = message.moa_id
+        callsign = self.board.release(moa_id)
+        sortie = self.sorties.get(callsign)
+        if sortie is not None:
+            sortie.status = SortieStatus.COMPLETE
+            if sortie.aircraft_id is not None:
+                self.handoff.remove(sortie.aircraft_id)
+        self.emit(
+            world,
+            EventKind.MISSION_COMPLETED,
+            source=message.from_position,
+            callsign=callsign,
+            moa=moa_id,
+        )
+        self.emit(
+            world,
+            EventKind.MOA_RELEASED,
+            source=message.from_position,
+            moa=moa_id,
+            callsign=callsign,
+        )
+
+    def _moa_delay_reported(self, world: World, message) -> None:
+        moa_id = message.moa_id
+        self.board.delay(moa_id, message.value)
+        occupant = self.sorties.get(message.callsign)
+        if occupant is not None:
+            occupant.occupant_release_time = message.value
+        self.emit(
+            world,
+            EventKind.MOA_DELAY_REPORTED,
+            source=message.from_position,
+            moa=moa_id,
+            occupant=message.callsign,
+            previous_release_time=message.value2,
+            new_release_time=message.value,
+        )
+
+    def _flight_terminated(self, world: World, message) -> None:
+        self.handoff.remove(self._aircraft_of(message.callsign))
+        sortie = self.sorties.get(message.callsign)
+        if sortie is not None:
+            sortie.status = SortieStatus.COMPLETE
+        self.emit(
+            world,
+            EventKind.AIRCRAFT_REMOVED,
+            source=message.from_position,
+            callsign=message.callsign,
+            reason=message.text,
         )
 
     # ------------------------------------------------------------------
@@ -528,31 +666,7 @@ class Operations:
                 self._place_occupant(world, sortie)
 
     def _report_overruns(self, world: World) -> None:
-        for sortie in self.sorties.values():
-            if sortie.overrun_s <= 0.0 or sortie.overrun_reported:
-                continue
-            if sortie.status is not SortieStatus.WEAPONS_CONTROL:
-                continue
-            release = sortie.occupant_release_time
-            if release is None or self.now < release - sortie.overrun_notice_s:
-                continue
-            status = self.board.status(sortie.assigned_moa)
-            if status.occupant != sortie.callsign:
-                continue
-            sortie.overrun_reported = True
-            new_release = release + sortie.overrun_s
-            self.board.delay(sortie.assigned_moa, new_release)
-            sortie.occupant_release_time = new_release
-            moa = self.airspace.moas[sortie.assigned_moa]
-            self.emit(
-                world,
-                EventKind.MOA_DELAY_REPORTED,
-                source=moa.controller_position,
-                moa=moa.identifier,
-                occupant=sortie.callsign,
-                previous_release_time=release,
-                new_release_time=new_release,
-            )
+        self.positions.report_overruns(world)
 
     def update(self, world: World, now: float, tick: int, dt: float) -> None:
         self.now = now
@@ -671,15 +785,9 @@ class Operations:
             )
 
             to_position = sortie.handoff_chain[0] if transit and sortie.handoff_chain else base.wao_position
-            self.handoff.offer(aircraft.id, dep, to_position, self.now)
-            self.emit(
-                world,
-                EventKind.HANDOFF_OFFERED,
-                source=dep,
-                callsign=sortie.callsign,
-                from_position=dep,
-                to_position=to_position,
-            )
+            # base departure control (simulated) offers the sortie to its WAO
+            self.coordination.send(world, v1.CoordinationKind.CO_HANDOFF_OFFER, from_position=dep,
+                                   to_position=to_position, callsign=sortie.callsign)
 
     # ------------------------------------------------------------------
     # Transit flights (KT-1 VFR returns): hand-off chain
@@ -706,86 +814,11 @@ class Operations:
         return moa.controller_position if moa else None
 
     def transit_ready_for(self, aircraft: Aircraft, position: str, margin_nm: float = 0.0) -> bool:
-        """
-        Can `position` take the transit aircraft: an approach within
-        30 NM of the destination, a WAO when the aircraft is in (or
-        within `margin_nm` of) its sector (sector = nearest fighter
-        base, see korea_mcrc.sector_of).
-        """
-
-        from operations.data.korea_mcrc import sector_margin_nm
-
-        sortie = self.sortie_for(aircraft.id)
-        if position.startswith("APP-"):
-            base = self.airspace.bases.get(position[4:])
-            if base is None:
-                return False
-            return distance_nm(aircraft.state.location, base.location) <= self.config.approach_accept_radius_nm
-        if position in self.airspace.wao_positions:
-            return sector_margin_nm(self.airspace, aircraft.state.location, position) <= margin_nm
-        return sortie is not None
+        """Simulated positions' rule (sim.positions.SimulatedPositions.transit_ready_for)."""
+        return self.positions.transit_ready_for(aircraft, position, margin_nm)
 
     def _transit_traffic(self, world: World) -> None:
-        from knowledge.aircraft_performance import get_performance
-        from operations.data.korea_mcrc import vfr_altitude
-
-        for sortie in self.sorties.values():
-            if sortie.kind != "TRANSIT" or sortie.aircraft_id is None:
-                continue
-            if sortie.status in (SortieStatus.SCHEDULED, SortieStatus.COMPLETE):
-                continue
-            aircraft = world.get_entity(sortie.aircraft_id)
-            if not isinstance(aircraft, Aircraft):
-                continue
-            destination = self.airspace.bases[sortie.destination_base]
-            owner = self.handoff.owner(aircraft.id)
-            offered = self.handoff.offered_to(aircraft.id)
-
-            # simulated positions (other WAOs, approach) take their offers
-            if offered is not None and offered != self.trainee_position:
-                offered_at = self.handoff.offered_at(aircraft.id) or self.now
-                if (
-                    self.now - offered_at >= self.config.weapons_controller_accept_delay_s
-                    and self.transit_ready_for(aircraft, offered, margin_nm=15.0)
-                ):
-                    previous = self.handoff.accept(aircraft.id, offered)
-                    if previous == self.trainee_position:
-                        sortie.status = SortieStatus.HANDED_OFF
-                    elif sortie.status is SortieStatus.DEPARTURE:
-                        sortie.status = SortieStatus.WAO
-                    self.emit(
-                        world, EventKind.HANDOFF_ACCEPTED, source=offered,
-                        callsign=sortie.callsign, from_position=previous, to_position=offered,
-                        delay_s=round(self.now - offered_at, 1),
-                    )
-                    owner, offered = offered, None
-
-            if owner is None or owner == self.trainee_position or owner.startswith("DEP-"):
-                continue
-            # simulated controller: direct to the destination, VFR level
-            bearing = initial_bearing_deg(aircraft.state.location, destination.location)
-            distance = distance_nm(aircraft.state.location, destination.location)
-            aircraft.nav_mode = NavMode.HEADING
-            aircraft.navigation = None
-            aircraft.holding = None
-            aircraft.state.target_heading = bearing
-            aircraft.state.turn_direction = None
-            aircraft.state.target_mach = None
-            aircraft.state.cruise_speed = True
-            if owner.startswith("APP-"):
-                aircraft.state.target_altitude = 3000.0
-                if distance <= 5.0:
-                    world.remove_entity(aircraft.id)
-                    self.handoff.remove(aircraft.id)
-                    sortie.status = SortieStatus.COMPLETE
-                    self.emit(world, EventKind.AIRCRAFT_REMOVED, source=owner,
-                              callsign=sortie.callsign, reason=f"landed {destination.icao}")
-                continue
-            if aircraft.state.target_altitude is None or aircraft.state.target_altitude > 10000.0:
-                aircraft.state.target_altitude = vfr_altitude(bearing)
-            next_position = self.next_position(aircraft.id)
-            if offered is None and next_position is not None and self.transit_ready_for(aircraft, next_position):
-                self.offer_handoff(world, aircraft.id, owner, next_position)
+        self.positions.transit_traffic(world)
 
     def _spawn_civil(self, world: World) -> None:
         for flight in self.civil_flights:
@@ -848,136 +881,21 @@ class Operations:
     # ------------------------------------------------------------------
 
     def _report_delays(self, world: World) -> None:
-        for delay in self.delays:
-            if delay.reported or self.now < delay.report_time:
-                continue
-            delay.reported = True
-            status = self.board.status(delay.moa_id)
-            if status.occupant is None:
-                continue
-            previous = status.expected_release_time
-            self.board.delay(delay.moa_id, delay.new_release_time)
-            occupant = self.sorties.get(status.occupant)
-            if occupant is not None:
-                occupant.occupant_release_time = delay.new_release_time
-            moa = self.airspace.moas[delay.moa_id]
-            self.emit(
-                world,
-                EventKind.MOA_DELAY_REPORTED,
-                source=moa.controller_position,
-                moa=delay.moa_id,
-                occupant=status.occupant,
-                previous_release_time=previous,
-                new_release_time=delay.new_release_time,
-            )
+        self.positions.report_delays(world)
 
     def weapons_controller_can_accept(
         self,
         aircraft: Aircraft,
         moa: MOA,
     ) -> tuple[bool, str]:
-        sortie = self.sortie_for(aircraft.id)
-        if sortie is None:
-            return (False, "unknown sortie")
-        if sortie.assigned_moa != moa.identifier:
-            return (False, "not assigned to this MOA")
-        if not self.board.can_enter(moa.identifier, sortie.callsign):
-            return (False, "MOA occupied")
-        distance = distance_nm(aircraft.state.location, moa.entry.location)
-        inside = moa.contains(aircraft.state.location)
-        if distance > self.config.weapons_controller_accept_radius_nm and not inside:
-            return (False, "too far from entry point")
-        if not moa.altitude_in_block(
-            aircraft.state.location.altitude,
-            self.config.weapons_controller_altitude_margin_ft,
-        ):
-            return (False, "altitude outside MOA block")
-        return (True, "")
+        """Simulated positions' rule (sim.positions.SimulatedPositions.weapons_controller_can_accept)."""
+        return self.positions.weapons_controller_can_accept(aircraft, moa)
 
     def _weapons_controllers(self, world: World) -> None:
-        for aircraft in list(world.aircraft()):
-            target = self.handoff.offered_to(aircraft.id)
-            if target is None:
-                continue
-            moa = self.moa_for_controller(target)
-            if moa is None:
-                continue
-            offered_at = self.handoff.offered_at(aircraft.id) or self.now
-            if self.now - offered_at < self.config.weapons_controller_accept_delay_s:
-                continue
-            ok, _reason = self.weapons_controller_can_accept(aircraft, moa)
-            if not ok:
-                continue
-
-            previous = self.handoff.accept(aircraft.id, target)
-            sortie = self.sortie_for(aircraft.id)
-            release = self.now + sortie.mission_duration_s
-            self.board.occupy(moa.identifier, sortie.callsign, release)
-            sortie.status = SortieStatus.WEAPONS_CONTROL
-            sortie.occupant_release_time = release
-
-            aircraft.holding = HoldingPattern(
-                fix_id=f"{moa.identifier}-C",
-                fix=moa.center,
-                inbound_course=initial_bearing_deg(
-                    aircraft.state.location, moa.center
-                ),
-                leg_seconds=120.0,
-            )
-            aircraft.nav_mode = NavMode.HOLD
-            aircraft.state.target_altitude = moa.mid_altitude_ft
-
-            self.emit(
-                world,
-                EventKind.HANDOFF_ACCEPTED,
-                source=target,
-                callsign=sortie.callsign,
-                from_position=previous,
-                to_position=target,
-                delay_s=round(self.now - offered_at, 1),
-            )
-            self.emit(
-                world,
-                EventKind.MISSION_STARTED,
-                source=target,
-                callsign=sortie.callsign,
-                moa=moa.identifier,
-                planned_moa=sortie.planned_moa,
-                expected_release_time=release,
-            )
+        self.positions.weapons_controllers(world)
 
     def _complete_missions(self, world: World) -> None:
-        for moa_id in self.board.moa_ids():
-            status = self.board.status(moa_id)
-            if status.occupant is None:
-                continue
-            if status.expected_release_time is None:
-                continue
-            if self.now < status.expected_release_time:
-                continue
-
-            callsign = self.board.release(moa_id)
-            sortie = self.sorties.get(callsign)
-            moa = self.airspace.moas[moa_id]
-            if sortie is not None:
-                sortie.status = SortieStatus.COMPLETE
-                if sortie.aircraft_id is not None:
-                    world.remove_entity(sortie.aircraft_id)
-                    self.handoff.remove(sortie.aircraft_id)
-            self.emit(
-                world,
-                EventKind.MISSION_COMPLETED,
-                source=moa.controller_position,
-                callsign=callsign,
-                moa=moa_id,
-            )
-            self.emit(
-                world,
-                EventKind.MOA_RELEASED,
-                source=moa.controller_position,
-                moa=moa_id,
-                callsign=callsign,
-            )
+        self.positions.complete_missions(world)
 
     def _complete_civil(self, world: World) -> None:
         for flight in self.civil_flights:

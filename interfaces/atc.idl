@@ -28,9 +28,9 @@ module v1 {
   typedef double DegTrue;
 
   typedef string<16> Callsign;      // "FALCON A", "KAL123"
-  typedef string<12> PositionId;    // "WAO1", "DEP-RKTN", "WC-MOA10", "ACC", "MCRC"
-  typedef string<12> MoaId;         // "MOA 10", "MOA 19H"
-  typedef string<8>  BaseId;        // "RKTN"
+  typedef string<24> PositionId;    // "WAO1", "DEP-GANGNEUNG", "WC-MOA 10", "AREA-26H", "APP-SUWON", "ACC", "MCRC"
+  typedef string<16> MoaId;         // "MOA 10", "MOA 19H", "MOA 107"
+  typedef string<16> BaseId;        // "DAEGU", "GANGNEUNG" (airspace base id)
   typedef string<8>  AircraftType;  // "F-16", "KT-1", "A320"
   typedef string<32> Id;            // 결정적 id: 이벤트 "<tick>.<n>", 명령 "<tick>.c<n>", 결정 id
   typedef string<4>  IdentityCode;  // F A J N H S K P U C R I T (knowledge/identity.py), AUTO = 자동 식별로 복귀
