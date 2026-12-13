@@ -1,0 +1,76 @@
+# interfaces — 프로세스 간 메시지 계약
+
+운용 코어(C++), 관제 화면(Qt), 시뮬레이터·AI 에이전트·도구(Python)가 주고받는 메시지를 한 곳에서 정의한다. 배경은 [20. 시스템 구조 개편 계획](../docs/architecture/20_system_reform.md) 5장, 미들웨어 선택 근거는 [ADR-0002](../docs/decisions/ADR-0002-dds-middleware.md)에 있다.
+
+| 파일 | 내용 |
+|---|---|
+| `atc.idl` | 메시지 정의 (OMG IDL, 모듈 `atc::v1`) — **원본** |
+| `generated/python/atc/` | Python 생성 코드 (직접 수정 금지, `generate.sh`로만 갱신) |
+| `generate.sh` | 생성 + 왕복 검사 |
+| `check_roundtrip.py` | 메시지 직렬화 → 역직렬화 동일성 검사, 500 플롯 묶음 인코딩 시간 |
+
+## 규칙
+
+1. **실제값 금지**: 어떤 메시지에도 GroundTruth를 싣지 않는다. 항공기는 호출부호·시스템 항적 번호·SSR 코드로만 식별한다(UUID 금지).
+2. **대량 메시지는 배열 묶음**: 틱마다 수백 건씩 오가는 플롯·ADS-B·시스템 항적은 필드별 배열(structure of arrays)로 한 틱에 한 메시지를 보낸다. 구조체 배열보다 Python 직렬화가 약 12배 빠르다([비교 시험](../spikes/middleware/README.md)).
+3. **상태는 키 인스턴스**: 스트립·MOA·STCA·명령 상태처럼 "현재 값"이 의미 있는 것은 키를 두고 인스턴스마다 최신값 하나를 유지한다. 끝나면 dispose한다.
+4. **호환**: 모든 타입은 `@appendable`이다. 필드는 **끝에만 추가**한다. 삭제·순서 변경·타입 변경이 필요하면 `atc::v2` 모듈을 새로 만든다.
+5. **IDL 함정**: 식별자 충돌은 대소문자를 구분하지 않는다(멤버 `callsign` 뒤에 타입 `Callsign`을 쓰면 오류 → `::atc::v1::Callsign`). 열거값은 모듈 범위를 공유하므로 열거형마다 접두어를 붙인다.
+
+## 토픽과 QoS
+
+| 토픽 | 타입 | 보내는 쪽 → 받는 쪽 | 신뢰성 | 내구성 | 이력 | 키 |
+|---|---|---|---|---|---|---|
+| `atc_v1_session` | SessionInfo | 시뮬레이터·코어 → 모두 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | session_id |
+| `atc_v1_time` | TimeSync | 시뮬레이터 ↔ 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
+| `atc_v1_heartbeat` | Heartbeat | 모든 프로세스 | BEST_EFFORT | VOLATILE | KEEP_LAST 1 | process |
+| `atc_v1_sensor_status` | SensorStatus | 시뮬레이터·게이트웨이 → 코어·화면 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | sac, sic |
+| `atc_v1_plots` | PlotBatch | 시뮬레이터·게이트웨이 → 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
+| `atc_v1_adsb` | AdsbBatch | 시뮬레이터·게이트웨이 → 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
+| `atc_v1_day_plan` | PlannedFlight | 비행계획 편성·시뮬레이터(민항) → 코어 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | callsign |
+| `atc_v1_coordination` | Coordination | 시뮬레이터(상대 포지션) ↔ 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
+| `atc_v1_system_tracks` | SystemTrackBatch | 코어 → 화면·에이전트·녹화 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | — |
+| `atc_v1_flight_strips` | FlightStrip | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | callsign |
+| `atc_v1_moa_board` | MoaState | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | moa_id |
+| `atc_v1_stca` | StcaAlert | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | pair_id |
+| `atc_v1_events` | Event | 코어 → 녹화·화면 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 200 | — |
+| `atc_v1_command_state` | CommandState | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | command_id |
+| `atc_v1_control_input` | ControlInput | 화면·에이전트 → 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
+| `atc_v1_control_result` | ControlResult | 코어 → 입력 측 | RELIABLE | VOLATILE | KEEP_ALL | — |
+| `atc_v1_clearance` | ClearanceIssued | 코어 → 시뮬레이터 (훈련 전용) | RELIABLE | VOLATILE | KEEP_ALL | — |
+
+* **TRANSIENT_LOCAL**: 화면이 나중에 접속하거나 재시작해도 현재 스트립·MOA·경보·최근 이벤트 200건을 바로 받는다. 비교 시험에서 MOA 40개를 별도 요청 없이 24 ms 만에 받았다.
+* **Heartbeat**: LIVELINESS AUTOMATIC, lease 1 s. 비교 시험에서 프로세스 강제 종료를 약 0.75 s 만에 감지했다.
+* **이중화(3단계)**: 코어가 보내는 토픽에 OWNERSHIP EXCLUSIVE + 강도(주 10 / 대기 5), lease 0.5 s를 적용한다. 비교 시험에서 주 프로세스를 죽이고 약 0.5 s 만에 대기 프로세스로 넘어갔다.
+* 이벤트 녹화기는 세션 시작 전에 떠 있어야 한다. 늦게 뜨면 KEEP_LAST 200 밖의 이벤트를 잃는다.
+
+## lockstep 시간 프로토콜 (훈련·리플레이)
+
+```text
+시뮬레이터                                     코어
+  ├─ PlotBatch / AdsbBatch / Coordination (틱 N) ─▶
+  ├─ TimeSync(N, PHASE_INPUT_COMPLETE) ─────────▶  틱 N 처리 (입력은 시각·출처·순번으로 정렬)
+  │                                              ├─ SystemTrackBatch, FlightStrip, StcaAlert, Event ...
+  │◀──────────── ClearanceIssued (틱 N 발령분) ──┤
+  │◀──────────── TimeSync(N, PHASE_TICK_DONE) ───┤
+  ├─ 모의 조종사가 지시 반영, 물리 전진 → 틱 N+1
+```
+
+DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 그래서 코어는 `PHASE_INPUT_COMPLETE`를 받은 뒤, 그 틱의 다른 토픽 입력이 모두 도착했는지 각 메시지의 `stamp.tick`으로 확인하고 처리한다(입력 메시지 수는 `TimeSync`에 추가 예정, 0-2에서 확정).
+
+## 현재 Python 구조와의 대응
+
+| 현재 | 메시지 |
+|---|---|
+| `runtime.observation_model.RadarPlot` | `PlotBatch` (항공기 UUID 대신 SSR 코드·Mode S) |
+| `operations.radar_sites.RadarSite` | `SensorStatus` |
+| `Observation.aircraft_states` + `TrackQuality` | `SystemTrackBatch` |
+| `operations.TrackInfo` + `Sortie` + 허가값 | `FlightStrip` (`ClearedValues`는 코어 비행자료가 원천) |
+| `operations.moa_board.MOAStatus` | `MoaState` |
+| `conflict.prediction.PredictedConflict` | `StcaAlert` (UUID 대신 호출부호·항적 번호) |
+| `runtime.decision.Decision` | `Decision` (목표는 열거형) |
+| `commands.*Command` 14종 | `Command` = 호출부호 + `CommandBody` 공용체 |
+| `runtime.command_registry.CommandRecord` | `CommandState`, `ControlResult` |
+| `runtime.sim_event.SimEvent` | `Event` (`data`는 JSON 문자열 그대로) |
+| `operations.day_plan` 편조 | `PlannedFlight` |
+| 상대 포지션 모의(출발관제·항공통제사·ACC), 지연 보고 | `Coordination` |

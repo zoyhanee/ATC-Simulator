@@ -1,0 +1,449 @@
+// ATC Simulator 프로세스 간 메시지 계약 (초안 v0.1, 2026-12-13)
+//
+// docs/architecture/20_system_reform.md 5장, docs/decisions/ADR-0002.
+// 한 곳에서 정의하고 C++(코어·화면)과 Python(시뮬레이터·에이전트·도구) 코드를 생성한다.
+// 토픽 이름과 QoS는 interfaces/README.md.
+//
+// 단위: 거리 NM, 고도 ft, 속도 kt, 수직속도 ft/min, 방위 도(진북), 시각 초.
+// 시각(Seconds)은 세션 시작 기준 초. 세션 시작 시각은 SessionInfo.
+// 항공기는 실제 ID(UUID)가 아니라 호출부호·항적 번호·SSR 코드로만 식별한다.
+// 실제값(GroundTruth)은 어떤 메시지에도 싣지 않는다.
+//
+// 주의: IDL 식별자 충돌은 대소문자를 구분하지 않는다. 구조체 안에서 멤버
+// callsign을 선언한 뒤 타입 Callsign을 다시 쓰려면 ::atc::v1::Callsign으로 쓴다.
+// 열거값은 모듈 범위를 공유하므로 열거형마다 접두어(CMD_, FS_ ...)를 붙인다.
+// 모든 타입은 @appendable: 끝에 필드를 추가해도 이전 버전과 통신된다 (XTypes).
+// 필드 삭제·순서 변경·타입 변경은 호환이 깨지므로 v2 모듈로 올린다.
+
+module atc {
+module v1 {
+
+  // ------------------------------------------------------------------ 공통
+
+  typedef double Seconds;
+  typedef double Nm;
+  typedef double Feet;
+  typedef double Knots;
+  typedef double FeetPerMin;
+  typedef double DegTrue;
+
+  typedef string<16> Callsign;      // "FALCON A", "KAL123"
+  typedef string<12> PositionId;    // "WAO1", "DEP-RKTN", "WC-MOA10", "ACC", "MCRC"
+  typedef string<12> MoaId;         // "MOA 10", "MOA 19H"
+  typedef string<8>  BaseId;        // "RKTN"
+  typedef string<8>  AircraftType;  // "F-16", "KT-1", "A320"
+  typedef string<32> Id;            // 결정적 id: 이벤트 "<tick>.<n>", 명령 "<tick>.c<n>", 결정 id
+  typedef string<2>  IdentityCode;  // F A J N H S K P U C R (knowledge/identity.py)
+
+  @appendable struct Stamp {
+    int64   tick;                   // 1초 처리 주기 번호
+    Seconds time_s;
+  };
+
+  enum Origin { ORIGIN_HUMAN, ORIGIN_AI, ORIGIN_SIM, ORIGIN_INSTRUCTOR, ORIGIN_SYSTEM };
+
+  // ------------------------------------------------------------------ 세션·시간·상태
+
+  enum SystemMode { MODE_TRAINING, MODE_OPERATIONAL, MODE_REPLAY };
+
+  @appendable struct SessionInfo {
+    @key string<40> session_id;
+    SystemMode mode;
+    PositionId trainee_position;
+    string<32> scenario;
+    uint32     seed;
+    Seconds    start_clock_s;        // T+0의 현지 시각 (초)
+    string<16> observation_model;    // RADAR_NET / RADAR / IDEAL
+    string<8>  schema_version;       // 세션 로그 스키마
+    string     config_json;          // WAOSessionConfig 등 나머지 설정
+  };
+
+  enum ClockMode { CLOCK_LOCKSTEP, CLOCK_REALTIME, CLOCK_PAUSED };
+  enum TickPhase { PHASE_INPUT_COMPLETE, PHASE_TICK_DONE };
+
+  // lockstep: 시뮬레이터가 틱 N 입력을 모두 보낸 뒤 PHASE_INPUT_COMPLETE,
+  // 코어가 처리를 끝내면 PHASE_TICK_DONE. 운용에서는 코어가 UTC로 스스로 돈다.
+  @appendable struct TimeSync {
+    Stamp      stamp;
+    ClockMode  mode;
+    double     speed;                // 배속 (REALTIME에서 1.0 = 실시간)
+    TickPhase  phase;
+    string<24> sender;
+  };
+
+  enum ProcessState { PS_STARTING, PS_RUNNING, PS_DEGRADED, PS_STOPPING };
+
+  @appendable struct Heartbeat {
+    @key string<24> process;         // "core", "core-standby", "hmi-1", "sim"
+    string<16>   role;
+    ProcessState state;
+    Stamp        stamp;
+    double       cycle_ms_last;
+    double       cycle_ms_max;
+    uint32       queue_depth_max;
+    string<24>   version;
+  };
+
+  // ------------------------------------------------------------------ 감시자료 입력 (시뮬레이터·게이트웨이 → 코어)
+
+  @appendable struct SensorStatus {               // ASTERIX CAT034에 해당하는 사이트 정보
+    @key uint8 sac;
+    @key uint8 sic;
+    string<8>  code;                  // "YMS"
+    string<32> name;
+    double     lat_deg;
+    double     lon_deg;
+    double     elevation_m;
+    double     antenna_m;
+    Nm         range_nm;
+    Seconds    rotation_s;
+    Seconds    phase_s;
+    DegTrue    max_elevation_deg;
+    boolean    operational;
+  };
+
+  // 한 틱의 레이더 플롯 (ASTERIX CAT048 핵심 항목).
+  // 대량 메시지는 배열 묶음(structure of arrays)으로 보낸다: 구조체 배열보다
+  // Python 직렬화가 약 12배 빠르다 (spikes/middleware). 모든 sequence 길이는 같다.
+  const uint8 PLOT_MODE3A_VALID = 1;
+  const uint8 PLOT_MODEC_VALID  = 2;
+  const uint8 PLOT_MODES_VALID  = 4;
+
+  @appendable struct PlotBatch {
+    Stamp stamp;
+    sequence<uint8>  sac;
+    sequence<uint8>  sic;
+    sequence<double> detect_time_s;
+    sequence<double> rho_nm;
+    sequence<double> theta_deg;
+    sequence<double> lat_deg;
+    sequence<double> lon_deg;
+    sequence<uint16> mode3a;          // 8진 코드를 정수로 (예: 4021(8))
+    sequence<int32>  mode_c_ft;       // 100 ft 단위
+    sequence<uint32> mode_s;          // 24비트 주소
+    sequence<uint8>  valid;           // PLOT_*_VALID 비트
+    // 단순화된 플롯 모델 (0-2 조각 A, docs/architecture/21 5장 T6·T7):
+    // CAT048에는 없는 측정 방향·속도와 Mode S 수직율 보고. 0-3에서 재검토.
+    sequence<double> heading_deg;
+    sequence<double> ground_speed_kt;
+    sequence<double> vertical_rate_fpm;
+  };
+
+  // 한 틱의 ADS-B 보고 (ASTERIX CAT021 핵심 항목)
+  @appendable struct AdsbBatch {
+    Stamp stamp;
+    sequence<uint32>   address;
+    sequence<Callsign> callsign;
+    sequence<double>   report_time_s;
+    sequence<double>   lat_deg;
+    sequence<double>   lon_deg;
+    sequence<int32>    baro_alt_ft;
+    sequence<double>   ground_speed_kt;
+    sequence<double>   track_deg;
+    sequence<double>   vertical_rate_fpm;
+  };
+
+  // ------------------------------------------------------------------ 비행계획·조정 (시뮬레이터·상대 시스템 ↔ 코어)
+
+  enum Category   { CAT_MILITARY, CAT_CIVIL };
+  enum FlightKind { KIND_MOA, KIND_TEST, KIND_TRANSIT, KIND_CIVIL };
+
+  // 하루 비행계획(군) + 접수된 민항 비행계획. 호출부호마다 한 인스턴스.
+  @appendable struct PlannedFlight {
+    @key Callsign callsign;
+    Category     category;
+    FlightKind   kind;
+    AircraftType aircraft_type;
+    uint8        formation_size;
+    BaseId       base_id;
+    MoaId        planned_moa;
+    Seconds      takeoff_time_s;
+    Seconds      mission_duration_s;
+    @optional BaseId destination_base;   // TRANSIT
+    sequence<PositionId> handoff_chain;  // TRANSIT
+    string<8>    origin;                 // 민항 출발 공항
+    string<8>    destination;            // 민항 도착 공항
+    @optional uint16 ssr_code;
+  };
+
+  enum CoordinationKind {
+    CO_FLIGHT_ACTIVATED,     // 이륙 (출발 메시지): ssr_code, value = 이륙 시각
+    CO_FLIGHT_TERMINATED,    // 착륙·관제 종료
+    CO_HANDOFF_OFFER,        // 상대 포지션 → 코어 이양 제의 (예: 출발관제 → WAO)
+    CO_HANDOFF_ACCEPT,       // 상대 포지션이 코어의 이양 제의를 수락 (예: 항공통제사)
+    CO_MOA_DELAY,            // 임무 연장 보고: value = 예상 해제 시각
+    CO_MOA_RELEASED,
+    CO_MISSION_STARTED,
+    CO_MISSION_COMPLETED,
+    CO_PILOT_REPORT,         // 조종사 보고 (예: 잔여 연료 value = 분)
+    CO_ACTIVE_RUNWAY,        // base_id, text = 활주로
+    CO_SURFACE_WIND          // base_id, value = 방향(도), value2 = 속도(kt)
+  };
+
+  // 훈련에서는 시뮬레이터가 상대 포지션을 맡아 보낸다.
+  // 운용에서는 상대 시스템 연동 또는 관제사 수동 입력.
+  @appendable struct Coordination {
+    Stamp            stamp;
+    CoordinationKind kind;
+    Origin           origin;
+    PositionId       from_position;
+    PositionId       to_position;
+    Callsign         callsign;
+    MoaId            moa_id;
+    BaseId           base_id;
+    @optional uint16 ssr_code;
+    @optional double value;
+    @optional double value2;
+    string<64>       text;
+  };
+
+  // ------------------------------------------------------------------ 코어 출력
+
+  enum TrackSource { TRACK_RADAR, TRACK_ADSB, TRACK_FUSED, TRACK_IDEAL };
+
+  // 한 틱의 시스템 항적 (ASTERIX CAT062 참고). 배열 묶음.
+  @appendable struct SystemTrackBatch {
+    Stamp stamp;
+    sequence<uint32>   track_number;
+    sequence<Callsign> callsign;          // 상관된 비행, 없으면 ""
+    sequence<uint16>   mode3a;
+    sequence<uint32>   mode_s;
+    sequence<double>   lat_deg;
+    sequence<double>   lon_deg;
+    sequence<double>   altitude_ft;
+    sequence<double>   heading_deg;       // 대지 항적 방향
+    sequence<double>   ground_speed_kt;
+    sequence<double>   vertical_speed_fpm;
+    sequence<uint8>    source;            // TrackSource
+    sequence<double>   plot_age_s;
+    sequence<double>   sigma_nm;
+    sequence<uint8>    last_sac;
+    sequence<uint8>    last_sic;
+    sequence<double>   coast_s;
+  };
+
+  enum FlightStatus { FS_SCHEDULED, FS_DEPARTURE, FS_WAO, FS_WEAPONS_CONTROL, FS_HANDED_OFF, FS_COMPLETE };
+  enum NavMode      { NAV_LNAV, NAV_HEADING, NAV_HOLD };
+  enum TurnDirection { TURN_SHORTEST, TURN_LEFT, TURN_RIGHT };
+
+  // 관제 허가값. 코어 비행자료가 원천이다 (관측에서 복사하지 않는다).
+  @appendable struct ClearedValues {
+    @optional DegTrue    heading_deg;
+    TurnDirection        turn_direction;
+    @optional Feet       altitude_ft;
+    @optional Knots      speed_kt;
+    @optional double     mach;
+    @optional FeetPerMin vertical_speed_fpm;
+    boolean              cruise_speed;
+    string<16>           direct_to;      // fix id, 없으면 ""
+    string<16>           holding_fix;    // 없으면 ""
+  };
+
+  // 비행 스트립 (TrackInfo + Sortie + 비행자료). 호출부호마다 한 인스턴스,
+  // 관제가 끝나면 dispose.
+  @appendable struct FlightStrip {
+    @key Callsign callsign;
+    Category      category;
+    FlightKind    kind;
+    AircraftType  aircraft_type;
+    uint8         formation_size;
+    BaseId        base_id;
+    FlightStatus  status;
+    IdentityCode  identity;
+    @optional uint16  ssr_code;
+    @optional uint32  track_number;      // 상관된 시스템 항적
+    PositionId    owner;
+    @optional PositionId offered_to;
+    @optional Seconds    offered_at_s;
+    @optional PositionId next_position;
+    NavMode       nav_mode;
+    ClearedValues cleared;
+    MoaId         planned_moa;
+    MoaId         assigned_moa;
+    Seconds       takeoff_time_s;
+    @optional Seconds airborne_time_s;
+    Seconds       mission_duration_s;
+    @optional Seconds eta_moa_entry_s;
+    @optional Seconds eta_arrival_s;
+    @optional BaseId  destination_base;
+    string<8>     origin;
+    string<8>     destination;
+    @optional PositionId cdcm_responsible;
+    @optional ::atc::v1::Callsign commit_target;   // 멤버 callsign 뒤라 범위 지정 이름 사용
+    @optional double     fuel_minutes;   // 조종사 보고값
+  };
+
+  @appendable struct MoaState {
+    @key MoaId moa_id;
+    boolean    active;
+    @optional Callsign occupant;
+    @optional Seconds  expected_release_s;
+    sequence<Callsign> reserved_by;
+  };
+
+  // STCA 경보. 쌍마다 한 인스턴스, 경보가 풀리면 dispose.
+  @appendable struct StcaAlert {
+    @key string<40> pair_id;          // 호출부호(없으면 항적 번호) 두 개를 정렬해 "A|B"
+    Callsign first;
+    Callsign second;
+    uint32   first_track;
+    uint32   second_track;
+    Seconds  time_to_los_s;
+    Nm       cpa_distance_nm;
+    Feet     vertical_at_cpa_ft;
+    Nm       current_distance_nm;
+    Seconds  first_alert_s;
+    boolean  held;                    // 예측은 사라졌지만 유지 시간(stca_hold_s) 안
+  };
+
+  enum EventCategory {
+    EC_LIFECYCLE, EC_DECISION, EC_COMMAND, EC_OPERATIONAL,
+    EC_STATE_CHANGE, EC_SAFETY, EC_ENVIRONMENT, EC_OBSERVATION
+  };
+
+  // 온톨로지 04 이벤트. kind는 세션 로그 값 그대로 (COMMAND_EXECUTED 등).
+  @appendable struct Event {
+    Stamp         stamp;
+    Id            event_id;           // 세션 로그의 "id"
+    string<32>    kind;
+    EventCategory category;
+    string<24>    source;
+    string<24>    target;
+    Id            cause;              // 없으면 ""
+    string        data_json;          // 세션 로그의 data 그대로
+  };
+
+  // ------------------------------------------------------------------ 관제 입력 (화면·에이전트 → 코어)
+
+  enum Objective {
+    OBJ_ACCEPT_HANDOFF, OBJ_TRANSIT, OBJ_SEPARATION, OBJ_HOLD_FOR_MOA, OBJ_MOA_REASSIGNMENT,
+    OBJ_HANDOFF, OBJ_IDENTIFICATION, OBJ_VECTOR, OBJ_CDCM, OBJ_COMMIT
+  };
+
+  enum CommandKind {
+    CMD_HEADING, CMD_ALTITUDE, CMD_SPEED, CMD_RESUME_CRUISE, CMD_VERTICAL_SPEED,
+    CMD_DIRECT_TO, CMD_HOLD, CMD_RESUME_NAV,
+    CMD_ACCEPT_HANDOFF, CMD_OFFER_HANDOFF, CMD_REASSIGN_MOA,
+    CMD_COMMIT, CMD_CANCEL_COMMIT, CMD_SET_IDENTITY
+  };
+
+  @appendable struct FixRef {
+    string<16> identifier;
+    double     lat_deg;
+    double     lon_deg;
+  };
+
+  @appendable struct HeadingParams       { DegTrue heading_deg; TurnDirection turn_direction; };
+  @appendable struct AltitudeParams      { Feet altitude_ft; };
+  @appendable struct SpeedParams         { @optional Knots ground_speed_kt; @optional double mach; };
+  @appendable struct VerticalSpeedParams { FeetPerMin vertical_speed_fpm; };
+  @appendable struct DirectToParams      { FixRef fix; };
+  @appendable struct HoldParams {
+    FixRef            fix;
+    @optional DegTrue inbound_course_deg;
+    Seconds           leg_s;
+    boolean           right_turns;
+    @optional Knots   speed_kt;
+  };
+  @appendable struct OfferHandoffParams  { PositionId to_position; };
+  @appendable struct ReassignMoaParams   { MoaId moa_id; string<64> reason; @optional Seconds expected_wait_s; };
+  @appendable struct CommitParams        { Callsign target; };
+  @appendable struct SetIdentityParams   { IdentityCode code; };
+  @appendable struct NoParams            { octet reserved; };
+
+  @appendable union CommandBody switch (CommandKind) {
+    case CMD_HEADING:        HeadingParams       heading;
+    case CMD_ALTITUDE:       AltitudeParams      altitude;
+    case CMD_SPEED:          SpeedParams         speed;
+    case CMD_VERTICAL_SPEED: VerticalSpeedParams vertical_speed;
+    case CMD_DIRECT_TO:      DirectToParams      direct_to;
+    case CMD_HOLD:           HoldParams          hold;
+    case CMD_OFFER_HANDOFF:  OfferHandoffParams  offer_handoff;
+    case CMD_REASSIGN_MOA:   ReassignMoaParams   reassign_moa;
+    case CMD_COMMIT:         CommitParams        commit;
+    case CMD_SET_IDENTITY:   SetIdentityParams   set_identity;
+    case CMD_RESUME_CRUISE:
+    case CMD_RESUME_NAV:
+    case CMD_ACCEPT_HANDOFF:
+    case CMD_CANCEL_COMMIT:  NoParams            none;
+  };
+
+  @appendable struct Command {
+    Callsign    callsign;
+    CommandBody body;
+  };
+
+  @appendable struct Candidate {
+    string<48>       option;           // "HOLD M1-HL", "REASSIGN MOA 19H"
+    boolean          feasible;
+    @optional double score;            // 작을수록 좋음 (예: 지연 초)
+    string<128>      note;
+  };
+
+  // 온톨로지 06 의사결정 기록
+  @appendable struct Decision {
+    Id                    decision_id;
+    string<48>            decision_maker;   // "RuleBasedWAO@WAO1", "HUMAN@WAO1"
+    Callsign              callsign;
+    Objective             objective;
+    string<256>           rationale;
+    string<48>            observation_id;
+    sequence<Candidate>   candidates;
+    sequence<string<64> > selected;          // 명령 요약
+    @optional double      confidence;
+    string                situation_json;
+  };
+
+  // 한 번의 입력 = 결정 0~1개 + 그 결정에서 나온 명령들 (원자적으로 처리)
+  @appendable struct ControlInput {
+    Stamp                 stamp;
+    Id                    input_id;          // 입력 측이 만든 id (응답 대조용)
+    PositionId            issuer;
+    Origin                origin;
+    sequence<Decision, 1> decision;
+    sequence<Command>     commands;
+  };
+
+  enum CommandStatus {
+    CS_VALIDATED, CS_ISSUED, CS_ACKNOWLEDGED, CS_EXECUTING, CS_COMPLETED, CS_REJECTED, CS_CANCELLED
+  };
+
+  @appendable struct CommandOutcome {
+    Id            command_id;
+    CommandKind   kind;
+    Callsign      callsign;
+    CommandStatus status;
+    string<128>   reason;               // 거부 사유
+  };
+
+  @appendable struct ControlResult {
+    Stamp                    stamp;
+    Id                       input_id;
+    PositionId               issuer;
+    Id                       decision_event_id;
+    sequence<CommandOutcome> outcomes;
+  };
+
+  // 온톨로지 07 명령 생명주기. 명령마다 한 인스턴스.
+  @appendable struct CommandState {
+    @key Id       command_id;
+    CommandKind   kind;
+    Callsign      callsign;
+    PositionId    issuer;
+    PositionId    receiver;
+    @optional Objective objective;
+    string<8>     priority;             // HIGH / NORMAL
+    CommandStatus status;
+    Stamp         updated;
+    @optional Id  decision_id;
+  };
+
+  // 훈련 모드 전용: 코어가 발령한 지시를 시뮬레이터의 모의 조종사가 받는다.
+  @appendable struct ClearanceIssued {
+    Stamp   stamp;
+    Id      command_id;
+    Command command;
+  };
+
+};  // module v1
+};  // module atc

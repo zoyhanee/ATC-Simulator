@@ -1,0 +1,246 @@
+{
+  "host": {
+    "machine": "x86_64",
+    "system": "Linux",
+    "python": "3.13.18",
+    "cpus": 2
+  },
+  "params": {
+    "stream_rate": 2000,
+    "stream_s": 5,
+    "plots_per_tick": 500,
+    "batch_ticks": 1000,
+    "single_ticks": 100
+  },
+  "zmq": {
+    "stream": [
+      {
+        "role": "pub",
+        "sent": 10000
+      },
+      {
+        "role": "sub",
+        "received": 10000,
+        "latency": {
+          "n": 10000,
+          "p50_us": 173.7,
+          "p99_us": 977.0,
+          "max_us": 3688.3
+        }
+      }
+    ],
+    "lockstep_batch": [
+      {
+        "role": "sim",
+        "mode": "batch",
+        "ticks": 1000,
+        "ticks_per_s": 2110.9,
+        "rtt": {
+          "n": 1000,
+          "p50_us": 440.7,
+          "p99_us": 1165.8,
+          "max_us": 2668.0
+        }
+      },
+      {
+        "role": "core",
+        "plots": 500000
+      }
+    ],
+    "lockstep_single": [
+      {
+        "role": "sim",
+        "mode": "single",
+        "ticks": 100,
+        "ticks_per_s": 1105.7,
+        "rtt": {
+          "n": 100,
+          "p50_us": 860.0,
+          "p99_us": 2419.5,
+          "max_us": 2909.5
+        }
+      },
+      {
+        "role": "core",
+        "plots": 50000
+      }
+    ],
+    "late_plain": [
+      {
+        "role": "display",
+        "snapshot": false,
+        "moas": 0,
+        "of": 40,
+        "ms": null
+      },
+      {
+        "role": "core"
+      }
+    ],
+    "late_snapshot": [
+      {
+        "role": "display",
+        "snapshot": true,
+        "moas": 40,
+        "of": 40,
+        "ms": 8.1
+      },
+      {
+        "role": "core"
+      }
+    ],
+    "liveness": {
+      "detect_ms": 754.4
+    }
+  },
+  "dds": {
+    "stream": [
+      {
+        "role": "pub",
+        "sent": 10000
+      },
+      {
+        "role": "sub",
+        "received": 10000,
+        "latency": {
+          "n": 10000,
+          "p50_us": 192.5,
+          "p99_us": 711.9,
+          "max_us": 3342.6
+        }
+      }
+    ],
+    "lockstep_batch": [
+      {
+        "role": "sim",
+        "mode": "batch",
+        "ticks": 1000,
+        "ticks_per_s": 153.4,
+        "rtt": {
+          "n": 1000,
+          "p50_us": 6362.9,
+          "p99_us": 9003.7,
+          "max_us": 10285.5
+        }
+      },
+      {
+        "role": "core",
+        "plots": 500000
+      }
+    ],
+    "lockstep_single": [
+      {
+        "role": "sim",
+        "mode": "single",
+        "ticks": 100,
+        "ticks_per_s": 82.7,
+        "rtt": {
+          "n": 100,
+          "p50_us": 11865.3,
+          "p99_us": 16770.6,
+          "max_us": 21768.7
+        }
+      },
+      {
+        "role": "core",
+        "plots": 50000
+      }
+    ],
+    "lockstep_soa": [
+      {
+        "role": "sim",
+        "mode": "soa",
+        "ticks": 1000,
+        "ticks_per_s": 1566.6,
+        "rtt": {
+          "n": 1000,
+          "p50_us": 600.1,
+          "p99_us": 1153.1,
+          "max_us": 2468.3
+        }
+      },
+      {
+        "role": "core",
+        "plots": 500000
+      }
+    ],
+    "late": [
+      {
+        "role": "display",
+        "moas": 40,
+        "of": 40,
+        "ms": 23.9
+      },
+      {
+        "role": "core"
+      }
+    ],
+    "liveness": {
+      "detect_ms": 752.7
+    },
+    "failover": {
+      "events": [
+        {
+          "role": "reader",
+          "event": "source",
+          "source": "PRIMARY",
+          "t": 677147452904,
+          "gap_ms": null
+        },
+        {
+          "role": "reader",
+          "event": "source",
+          "source": "STANDBY",
+          "t": 680467956247,
+          "gap_ms": 509.6
+        }
+      ],
+      "switch_after_kill_ms": 487.7
+    }
+  },
+  "codec": [
+    {
+      "bytes": {
+        "struct": 32012,
+        "dds_cdr": 32028,
+        "dds_soa": 28084
+      },
+      "struct_encode": {
+        "n": 200,
+        "p50_us": 192.1,
+        "p99_us": 442.3,
+        "max_us": 470.5
+      },
+      "struct_decode": {
+        "n": 200,
+        "p50_us": 54.6,
+        "p99_us": 263.9,
+        "max_us": 354.5
+      },
+      "dds_encode": {
+        "n": 200,
+        "p50_us": 3050.7,
+        "p99_us": 9814.2,
+        "max_us": 12459.0
+      },
+      "dds_decode": {
+        "n": 200,
+        "p50_us": 3038.4,
+        "p99_us": 4675.2,
+        "max_us": 4804.9
+      },
+      "dds_soa_encode": {
+        "n": 200,
+        "p50_us": 251.0,
+        "p99_us": 463.7,
+        "max_us": 1500.4
+      },
+      "dds_soa_decode": {
+        "n": 200,
+        "p50_us": 61.1,
+        "p99_us": 154.0,
+        "max_us": 207.8
+      }
+    }
+  ]
+}
