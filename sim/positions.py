@@ -173,6 +173,19 @@ class SimulatedPositions:
                 world.remove_entity(sortie.aircraft_id)
 
     # ------------------------------------------------------------------
+    # Other WAOs: CDCM of their own sorties
+    # ------------------------------------------------------------------
+
+    def cdcm(self, world, sortie, responsible: str, elapsed: float) -> None:
+        """A simulated WAO reports the CDCM of its sortie SIM_CDCM_DELAY_S after take-off."""
+        from operations.cdcm import SIM_CDCM_DELAY_S
+
+        if elapsed < SIM_CDCM_DELAY_S:
+            return
+        self.ops.coordination.send(world, K.CO_IDENTITY_SET, from_position=responsible,
+                                   callsign=sortie.callsign, text=sortie.cdcm_expected or "A")
+
+    # ------------------------------------------------------------------
     # Transit flights (KT-1 VFR returns): other WAOs and approach
     # ------------------------------------------------------------------
 

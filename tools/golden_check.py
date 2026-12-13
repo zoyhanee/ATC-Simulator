@@ -44,6 +44,9 @@ HEADLESS_CASES = [
     {"name": "headless_WAO6_SURGE_open_s3", "position": "WAO6", "difficulty": "SURGE", "seed": 3, "duration": 60.0,
      "no_separation": True},
     {"name": "headless_script_s7", "script": True, "seed": 7},
+    # afternoon: KT-1 VFR returns through WAO6 to Sacheon approach (transit hand-offs, landing)
+    {"name": "headless_WAO6_HARD_pm_s1", "position": "WAO6", "difficulty": "HARD", "seed": 1, "start": "15:00",
+     "duration": 120.0},
 ]
 
 
@@ -68,7 +71,8 @@ def _headless_case(case: dict, out: str) -> dict:
     from tools.run_headless import run
 
     args = argparse.Namespace(
-        position=case.get("position", "WAO1"), difficulty=case.get("difficulty", "NORMAL"), start="09:00",
+        position=case.get("position", "WAO1"), difficulty=case.get("difficulty", "NORMAL"),
+        start=case.get("start", "09:00"),
         duration=case.get("duration", 60.0), script=case.get("script", False), plan=None, observation="RADAR_NET",
         civil=None, civil_start=0.0, no_separation=case.get("no_separation", False),
         encounters=case.get("encounters", False), scoring=False,

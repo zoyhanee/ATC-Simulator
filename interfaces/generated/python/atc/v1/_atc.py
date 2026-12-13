@@ -212,6 +212,7 @@ class CoordinationKind(idl.IdlEnum, typename="atc.v1.CoordinationKind", default=
     CO_PILOT_REPORT = auto()
     CO_ACTIVE_RUNWAY = auto()
     CO_SURFACE_WIND = auto()
+    CO_IDENTITY_SET = auto()
 
 @dataclass
 @annotate.appendable

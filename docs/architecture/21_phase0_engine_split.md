@@ -1,7 +1,7 @@
 # 21. 0-2 엔진 분리 설계 — 시뮬레이터 ↔ 코어
 
 * 작성일: 2026-12-13
-* 상태: 진행 중 — 조각 A·B·C1 완료 (2026-12-13), 다음 C2
+* 상태: 진행 중 — 조각 A·B·C1·C2 완료 (2026-12-13), 다음 C3
 * 상위 문서: [20. 시스템 구조 개편 계획](20_system_reform.md) 6장 0-2
 * 관련: [ADR-0002 DDS](../decisions/ADR-0002-dds-middleware.md), [메시지 계약](../../interfaces/README.md)
 * 브랜치: `refactor/phase0-split`
@@ -13,7 +13,7 @@
 `SimulationEngine` 하나에 섞여 있는 시뮬레이터 기능(실제값·물리·교통·모의 상대)과 운용 기능(항적·비행자료·STCA·명령 기록)을 나눈다. 둘 사이는 `interfaces/atc.idl`의 메시지로만 통신한다.
 
 1. **한 조각씩**: 경계를 한 번에 다 자르지 않는다. 조각(A~F)마다 메시지 경계 하나를 실제로 세우고 검증한다.
-2. **결과 동일**: 각 조각이 끝나면 기존 테스트가 전부 통과하고, 골든 검사(3장)에서 47개 사례가 **기록 단위로 동일**해야 한다. 동작을 바꾸는 일(항적 번호, SSR 상관 등)은 0-3에서 따로 한다.
+2. **결과 동일**: 각 조각이 끝나면 기존 테스트가 전부 통과하고, 골든 검사(3장)의 모든 사례(47개, C2부터 48개)가 **기록 단위로 동일**해야 한다. 동작을 바꾸는 일(항적 번호, SSR 상관 등)은 0-3에서 따로 한다.
 3. **같은 프로세스 먼저**: 0-2 동안은 `InProcessBus`(같은 프로세스, 결정적)로 통신한다. 모든 메시지는 발행할 때 직렬화 → 역직렬화를 거쳐, 받는 쪽이 계약에 없는 것을 쓸 수 없게 한다. 프로세스 분리(DDS)는 조각 F에서 한다.
 4. **실제값 다리(truth bridge)는 드러내 둔다**: 결과를 똑같이 유지하려고 남겨 두는 실제값 의존은 한곳(파사드)에 모으고 목록으로 관리한다(5장). 0-3에서 모두 없앤다.
 
@@ -28,17 +28,17 @@
 
 ## 3. 검증: 골든 검사
 
-`tools/golden_check.py`가 고정된 47개 사례를 다시 돌려 세션 로그를 만들고, 두 결과를 기록 하나하나 비교한다.
+`tools/golden_check.py`가 고정된 사례(리플레이 39 + 헤드리스 9, 조각 C2에서 헤드리스 1개 추가)를 다시 돌려 세션 로그를 만들고, 두 결과를 기록 하나하나 비교한다.
 
 * 사례: `logs/`의 세션 39개를 기록된 입력으로 재시뮬레이션 + 헤드리스 규칙 기반 실행 8개(WAO 1·2·3·5·6 HARD 조우 투입, SURGE, 개루프 SURGE, WAO1 고정 시나리오)
 * 비교: 헤더의 작성 시각만 빼고 모든 기록이 같아야 한다. `replay --verify`(위치 허용오차, 이벤트 개수만 비교)보다 엄격하다.
-* 기준선: 개편 전 코드(`91e6cbd`)로 기록. 같은 코드를 두 번 돌려 47/47 동일함을 먼저 확인했다.
+* 기준선: 개편 전 코드(`91e6cbd`)로 기록. 같은 코드를 두 번 돌려 47/47 동일함을 먼저 확인했다. 사례를 더할 때는 개편 전 코드(`git archive 91e6cbd`)에 지금의 `golden_check.py`만 넣어 그 사례의 기준 기록을 만든다.
 * 이미 있던 비결정성: 예전 데모 시나리오(ARRIVAL·CONFLICT)는 항공기 ID를 무작위(uuid4)로 만든다. 비교할 때 ID를 처음 나온 순서로 바꿔 비교한다. WAO 시나리오는 결정적이다.
 * 이미 있던 실패: 스키마 1.0 로그 1개(`session_WAO1_20261120_152000`)는 개편 전에도 재생되지 않는다. 같은 오류가 나는지를 비교한다.
 
 ```bash
 python -m tools.golden_check record /tmp/golden_after
-python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # identical 47, different 0
+python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # identical 48, different 0
 ```
 
 ## 4. 조각 계획
@@ -70,6 +70,8 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | T10 | `ControlBoundary.receive` (조각 B) | 계약 밖 명령 클래스·계약 한도를 넘는 값은 메시지 없이 예전 경로로 처리(`stats`에 집계) | 계약 확장 또는 거부 |
 | T11 | `SimulatedPositions` (조각 C1) | 모의 상대 포지션이 코어의 이양 상태·MOA 현황판·출격 단계와 실제 항공기 위치를 직접 읽어 행동 시점을 정함 | 상대 포지션이 코어가 내보내는 `FlightStrip`·`MoaState`와 자기 감시 정보로 판단 (C3부터) |
 | T12 | `Sortie` 객체 (조각 C) | 출격 계획(이륙 시각·임무 시간·지연·초과)과 운용 상태(단계·배정 MOA·해제 시각)가 한 객체에 있어 시뮬레이터와 코어가 같은 객체를 봄. 시뮬레이터는 보고 표시(`reported`, `overrun_reported`)만 씀 | `PlannedFlight`(계획)와 코어 스트립(상태)으로 나눔 |
+| T13 | `Operations._flight_activated`·`_auto_identify_civil` (조각 C2) | 코어가 CDCM 판정(연료·성능)과 민항 ADIZ 식별(위치)에 실제 항공기를 읽음 | 비행계획(기종·연료)·조종사 보고와 시스템 항적 위치로 판정 |
+| T14 | `operations/live_traffic.py`, `operations/encounters.py` | 실측 ADS-B 입력이 코어 상태(이양 ACC·호출부호·식별·이벤트)를 직접 씀. 분리 훈련 조우 투입이 코어 민항 계획 목록에 직접 추가하고 이양 상태를 읽음 | ADS-B는 `AdsbBatch` → 코어 항적 개시·상관(0-3). 조우는 `PlannedFlight`(C3) |
 
 ## 6. 조각 A: 관측 분리 (구현)
 
@@ -119,12 +121,12 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 
 ## 8. 조각 C: 운용 분리
 
-`Operations.update`의 14단계는 한 함수 안에서 시뮬레이터 쪽(항공기 생성·이동, 상대 포지션의 판단)과 코어 상태 변경(현황판·이양·출격 단계·식별·이벤트)을 섞는다. 세 번에 나눈다. 각 단계 뒤 골든 검사 47/47 동일을 확인한다.
+`Operations.update`의 14단계는 한 함수 안에서 시뮬레이터 쪽(항공기 생성·이동, 상대 포지션의 판단)과 코어 상태 변경(현황판·이양·출격 단계·식별·이벤트)을 섞는다. 세 번에 나눈다. 각 단계 뒤 골든 검사 전 사례 동일을 확인한다.
 
 | 단계 | 범위 | 메시지 |
 |---|---|---|
 | **C1** (구현) | 상대 포지션: 출발관제의 이양 제의; 항공통제사의 이양 수락·임무 시작·지연·초과 보고·임무 종료; 통과 비행에서 다른 WAO·접근관제의 수락·제의·착륙 | `Coordination` (`CO_HANDOFF_OFFER`·`CO_HANDOFF_ACCEPT`, `CO_MISSION_STARTED`·`CO_MISSION_COMPLETED`, `CO_MOA_DELAY`, `CO_FLIGHT_TERMINATED`) |
-| C2 | 비행 시작·종료: 출격 생성 등록, 배경 점유 편대, 민항 생성·종료, 실시간 ADS-B 항적; 모의 WAO의 CDCM 식별; ADIZ 자동 식별(T13 예정) | `CO_FLIGHT_ACTIVATED`·`CO_FLIGHT_TERMINATED`, 식별 메시지(새 종류) |
+| **C2** (구현) | 비행 시작·종료: 출격 이륙, 다른 부대 MOA 점유 편대(시작 시·늦게), 계획 민항 진입·이탈; 다른 WAO의 CDCM. 실측 ADS-B와 조우 투입은 T14로 남김 | `CO_FLIGHT_ACTIVATED`·`CO_FLIGHT_TERMINATED`, `CO_IDENTITY_SET`(새 종류) |
 | C3 | 코어가 운용 상태를 내보내고 화면·상대 포지션이 그것을 읽기 시작; `Sortie` 분리(T12) | `FlightStrip`, `MoaState`, `PlannedFlight` |
 
 ```text
@@ -139,6 +141,15 @@ SimulatedPositions (sim) ──Coordination (bus)──▶ CoordinationLink ─�
 * 한 틱 안의 순서도 그대로다: 항공통제사 수락은 `HANDOFF_ACCEPTED` → `MISSION_STARTED` 뒤에 체공 지시, 임무 종료는 `MISSION_COMPLETED`·`MOA_RELEASED` 뒤에 항공기 삭제. 항공기 목표값은 이벤트 내용에 들어가지 않으므로 순서가 바뀌어도 기록은 같다.
 * 계약 변경: 실제 이름 길이에 맞춰 `PositionId` 12→24자(`DEP-GANGNEUNG`, `WC-MOA 10`), `MoaId` 12→16자, `BaseId` 8→16자(`GANGNEUNG`).
 
+C2에서 바뀐 것:
+
+* `sim/traffic.py` (`SimulatedTraffic`): 항공기를 만들고(출격·점유 편대·민항) 없앤다(민항 경로 끝). 만든 뒤 `CO_FLIGHT_ACTIVATED`를 보낸다 — 출격은 출발관제(`DEP-…`)가 활주로(`text`)와 함께, 점유 편대는 그 MOA 관제석이 `moa_id`와 함께, 민항은 ACC가 보낸다. 출격은 이어서 출발관제의 이양 제의를 보낸다.
+* 코어(`_flight_activated`): 호출부호로 비행계획을 찾아 항공기 ID(`aircraft_id_for`, 계획 호출부호 기반)·호출부호·소유 포지션·식별을 등록하고, 출격 단계·MOA 예약(또는 점유)·CDCM 판정·`AIRCRAFT_SPAWNED`(또는 배경 `MISSION_STARTED`)를 만든다. 순서는 예전 한 함수 안의 순서와 같다.
+* 다른 WAO의 CDCM: 시뮬레이터가 이륙 60 s 뒤 `CO_IDENTITY_SET`(text = 식별 코드)을 보내고 코어가 `set_identity`로 처리한다. 출격마다 훈련생 CDCM 지연 보고(코어)와 같은 반복문 안에서 번갈아 처리해 이벤트 순서를 지킨다. 반복문 분리는 조각 E에서 틱 순서와 함께 정한다.
+* `ACC_POSITION`·`departure_position`은 `operations/position_names.py`로 옮겼다(`operations.operations`에서 계속 import 가능).
+* 계약 변경: `CoordinationKind`에 `CO_IDENTITY_SET`을 끝에 추가. `CO_FLIGHT_ACTIVATED` 필드 뜻을 정리(IDL 주석).
+* 골든 검사에 오후 WAO6 HARD 120분 헤드리스 사례(`headless_WAO6_HARD_pm_s1`)를 더했다. KT-1 복귀가 출발관제 → WAO3·WAO5 → WAO6 → 사천 접근관제 → 착륙까지 지나간다. 기준 기록은 개편 전 코드(91e6cbd)로 만들었다.
+
 ### 8.1 조각 C1 검증 결과 (2026-12-13)
 
 | 항목 | 결과 |
@@ -148,10 +159,19 @@ SimulatedPositions (sim) ──Coordination (bus)──▶ CoordinationLink ─�
 | 메시지 경로 사용 | 짧은 순 43개 사례 전부 조정 메시지 사용. 예: 헤드리스 WAO1 SURGE 90분 — 제의 14, 수락 13, 임무 시작 13, 지연 6, 종료 12 |
 | 콘솔 | WAO1 HARD AI 40분 정상 (출발관제 이양 제의, 항공통제사 수락·현황판 해제 시각, MOA 해제 이벤트) |
 
-통과 비행 착륙(`CO_FLIGHT_TERMINATED`)은 골든 사례 안에서 일어나지 않아 단위 테스트로만 확인했다. C2에서 KT-1 복귀가 들어간 헤드리스 사례를 골든 검사에 추가한다.
+통과 비행 착륙(`CO_FLIGHT_TERMINATED`)은 기존 47개 사례 안에서 일어나지 않아 C1에서는 단위 테스트로만 확인했다. C2에서 KT-1 복귀 사례를 추가했다(8.2).
+
+### 8.2 조각 C2 검증 결과 (2026-12-13)
+
+| 항목 | 결과 |
+|---|---|
+| 테스트 | 554개 전부 통과 (조정 경계 테스트 5 → 10: 출격·점유 편대·민항 시작/종료, 다른 WAO CDCM, `sim/traffic.py` 소스 검사) |
+| 골든 검사 | **48/48 기록 단위 동일** (개편 전 코드 대비, 새 KT-1 사례 포함) |
+| 메시지 경로 사용 | 헤드리스 WAO1 SURGE 90분: 비행 시작 68, 종료 39, CDCM 보고 1. 새 오후 WAO6 사례: 시작 67, 종료 38(착륙 4 포함), 이양 제의 21·수락 18, CDCM 보고 6 |
+| 콘솔 | WAO6 HARD AI·조우 투입 25분 정상 (점유 편대 현황판·해제 시각, 출격 이륙·이양, 임무 시작) |
 
 ## 9. 남은 위험
 
-* 조각 C2: 출격 생성은 항공기 생성(시뮬레이터)과 현황판 예약·이양 배정·CDCM 평가(코어)가 한 반복문 안에 있다. 생성 직후 `CO_FLIGHT_ACTIVATED`로 등록하도록 나누되, `AIRCRAFT_SPAWNED`와 CDCM 이벤트 순서를 지켜야 한다.
+* 조각 C3: 화면(`ui/`)과 AI 에이전트가 `Operations`의 사전·객체를 직접 읽는다. `FlightStrip`·`MoaState`를 내보내도 읽는 쪽을 바꾸는 일은 0-4(화면)·0-5(에이전트)와 겹치므로, C3는 코어가 내보내는 것과 그 내용이 화면이 쓰는 값과 같은지 검사하는 데까지로 한다.
 * `Sortie` 객체를 시뮬레이터와 코어가 함께 쓰는 동안(T12)은 경계 검사가 소스 검사에 그친다. C3에서 나눈다.
 * 상태 변화 이벤트(`TURN_STARTED` 등)와 명령 완료(`COMPLETED`)는 실제값에서 나온다. 조각 B·E에서는 시뮬레이터 쪽 이벤트로 두고, 운용에서 항적으로 판정할지는 0-3에서 정한다.

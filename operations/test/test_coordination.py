@@ -1,7 +1,7 @@
 """
-Coordination boundary (phase 0-2 slice C1): the simulated positions act
-on the operational state only through Coordination messages, and the
-core applies them (Operations.apply_coordination).
+Coordination boundary (phase 0-2 slices C1-C2): the simulated positions
+and traffic act on the operational state only through Coordination
+messages, and the core applies them (Operations.apply_coordination).
 """
 
 import ast
@@ -10,6 +10,9 @@ from pathlib import Path
 import pytest
 
 from bus import topics, v1
+from knowledge.location import Location
+from knowledge.waypoint import Waypoint
+from operations.operations import CivilFlight
 from operations.sortie import SortieStatus
 from runtime.sim_event import EventKind
 from runtime.simulation_engine import SimulationEngine
@@ -19,12 +22,14 @@ from scenario.wao_scenario import WAOScenario
 K = v1.CoordinationKind
 
 
-def _offered_sortie():
+def _offered_sortie(events: list | None = None):
     """The first sortie base departure control offers to the trainee."""
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     ops = engine.world.operations
     for _ in range(5000):
-        engine.tick()
+        step = engine.tick()
+        if events is not None:
+            events.extend(e for e in step.events if getattr(e, "kind", None))
         for sortie in ops.sorties.values():
             if (
                 sortie.kind != "TRANSIT"
@@ -41,6 +46,71 @@ def test_departure_offer_travels_on_the_engine_bus() -> None:
     assert engine.bus.published[topics.COORDINATION] >= 1
     assert ops.coordination.stats["CO_HANDOFF_OFFER"] >= 1
     assert ops.handoff.owner(sortie.aircraft_id).startswith("DEP-")
+
+
+def test_departure_control_activates_the_sortie() -> None:
+    events = []
+    engine, ops, sortie = _offered_sortie(events)
+    aircraft_id = sortie.aircraft_id
+    assert aircraft_id == ops.aircraft_id_for(sortie.callsign)
+    assert ops.sortie_for(aircraft_id) is sortie and ops.callsign_for(aircraft_id) == sortie.callsign
+    assert sortie.status is SortieStatus.DEPARTURE and sortie.airborne_time is not None
+    assert sortie.callsign in ops.board.status(sortie.assigned_moa).reserved_by
+    spawned = next(e for e in events if e.kind == EventKind.AIRCRAFT_SPAWNED and e.data["callsign"] == sortie.callsign)
+    assert spawned.source == ops.handoff.owner(aircraft_id) == f"DEP-{sortie.base_id}"
+    assert spawned.data["category"] == "MILITARY" and spawned.data["base"] == sortie.base_id
+    offered = next(e for e in events if e.kind == EventKind.HANDOFF_OFFERED and e.data["callsign"] == sortie.callsign)
+    assert events.index(spawned) < events.index(offered)
+    assert ops.coordination.stats["CO_FLIGHT_ACTIVATED"] >= 1
+
+
+def test_background_occupants_are_activated_by_the_moa_controller() -> None:
+    engine, ops, _ = _offered_sortie()
+    occupants = [s for s in ops.sorties.values()
+                 if s.initial_moa_occupant and s.status is SortieStatus.WEAPONS_CONTROL]
+    assert occupants
+    for sortie in occupants:
+        moa = ops.airspace.moas[sortie.assigned_moa]
+        assert ops.handoff.owner(sortie.aircraft_id) == moa.controller_position
+        assert ops.board.status(moa.identifier).occupant == sortie.callsign
+        assert sortie.cdcm_by == "SIM" and ops.identity_of(sortie.aircraft_id) == (sortie.cdcm_expected or "F")
+
+
+def test_civil_flight_enters_and_leaves_under_acc() -> None:
+    engine, ops, _ = _offered_sortie()
+    world = engine.world
+    world.drain_events()
+    route = [Waypoint(identifier="T-A", location=Location(36.0, 127.0)),
+             Waypoint(identifier="T-B", location=Location(36.5, 127.5))]
+    ops.civil_flights.append(CivilFlight(callsign="TST123", aircraft_type="A320", spawn_time=ops.now,
+                                         route=route, altitude_ft=31000.0, speed_kt=450.0,
+                                         metadata={"encounter_for": "FALCON01"}))
+    ops.traffic.spawn_civil(world)
+    aircraft_id = ops.aircraft_id_for("TST123")
+    assert world.has_entity(aircraft_id) and ops.handoff.owner(aircraft_id) == "ACC"
+    assert ops.callsign_for(aircraft_id) == "TST123"
+    assert ops.identity_of(aircraft_id) == ops.civil_identity_for(world.get_entity(aircraft_id))
+    (spawned,) = world.drain_events()
+    assert spawned.kind == EventKind.AIRCRAFT_SPAWNED and spawned.source == "ACC"
+    assert spawned.data == {"callsign": "TST123", "category": "CIVIL", "aircraft_type": "A320",
+                            "encounter_for": "FALCON01"}
+
+    world.remove_entity(aircraft_id)
+    ops.coordination.send(world, K.CO_FLIGHT_TERMINATED, from_position="ACC", callsign="TST123",
+                          text="left sector")
+    assert ops.handoff.owner(aircraft_id) is None
+    (removed,) = world.drain_events()
+    assert removed.kind == EventKind.AIRCRAFT_REMOVED and removed.data["reason"] == "left sector"
+
+
+def test_other_wao_reports_the_cdcm() -> None:
+    engine, ops, sortie = _offered_sortie()
+    world = engine.world
+    world.drain_events()
+    ops.coordination.send(world, K.CO_IDENTITY_SET, from_position="WAO2", callsign=sortie.callsign, text="I")
+    assert ops.identity_of(sortie.aircraft_id) == "I"
+    assert (sortie.cdcm_code, sortie.cdcm_by) == ("I", "WAO2")
+    assert [e.kind for e in world.drain_events()] == [EventKind.TRACK_IDENTITY_CHANGED, EventKind.CDCM]
 
 
 def test_weapons_controller_accepts_starts_delays_and_ends_the_mission() -> None:
@@ -107,17 +177,20 @@ def test_unhandled_coordination_is_rejected() -> None:
 
 CORE_STATE_CALLS = {"accept", "offer", "assign", "remove", "occupy", "release", "delay", "reserve"}
 CORE_OWNERS = {"handoff", "board"}
-CORE_FIELDS = {"status", "occupant_release_time", "assigned_moa"}
+CORE_ACTIONS = {"emit", "offer_handoff", "set_identity", "register_callsign", "apply_coordination"}
+CORE_FIELDS = {"status", "occupant_release_time", "assigned_moa", "cdcm_code", "cdcm_expected", "airborne_time"}
+CORE_TABLES = {"identities", "_callsigns", "_sortie_by_aircraft"}
 
 
-def test_simulated_positions_change_core_state_only_by_message() -> None:
-    source = Path(__file__).resolve().parents[2] / "sim" / "positions.py"
+@pytest.mark.parametrize("module", ["positions.py", "traffic.py"])
+def test_simulated_side_changes_core_state_only_by_message(module: str) -> None:
+    source = Path(__file__).resolve().parents[2] / "sim" / module
     tree = ast.parse(source.read_text(encoding="utf-8"))
     offending = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             receiver = node.func.value
-            if node.func.attr in ("emit", "offer_handoff"):
+            if node.func.attr in CORE_ACTIONS:
                 offending.append((node.lineno, node.func.attr))
             elif (
                 node.func.attr in CORE_STATE_CALLS
@@ -130,4 +203,10 @@ def test_simulated_positions_change_core_state_only_by_message() -> None:
             for target in targets:
                 if isinstance(target, ast.Attribute) and target.attr in CORE_FIELDS:
                     offending.append((target.lineno, target.attr))
+                if (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Attribute)
+                    and target.value.attr in CORE_TABLES
+                ):
+                    offending.append((target.lineno, target.value.attr))
     assert offending == []

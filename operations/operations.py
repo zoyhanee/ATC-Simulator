@@ -6,17 +6,11 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from bus import v1
 from knowledge.aircraft import Aircraft
 from knowledge.aircraft_category import AircraftCategory
-from knowledge.aircraft_state import AircraftState
-from knowledge.geodesy import distance_nm, initial_bearing_deg
+from knowledge.geodesy import initial_bearing_deg
 from operations.adiz import build_adiz_zones, civil_identity_at, adiz_name_at
-from operations.cdcm import CDCM_CODES, CDCM_DUE_S, SIM_CDCM_DELAY_S, assess_sortie
+from operations.cdcm import CDCM_CODES, CDCM_DUE_S, assess_sortie
 from knowledge.location import Location
-from knowledge.nav_mode import NavMode
-from knowledge.route import Route
-from knowledge.route_leg import RouteLeg
-from knowledge.route_navigation import RouteNavigation
 from knowledge.waypoint import Waypoint
-from navigation.holding import HoldingPattern
 from operations.airspace import MOA, Airspace
 from operations.handoff import HandoffManager
 from operations.moa_board import MOABoard
@@ -27,17 +21,13 @@ from operations.runway import (
     find_direction,
     select_active,
 )
+from operations.position_names import ACC_POSITION, departure_position  # noqa: F401 (re-exported)
 from operations.sortie import Sortie, SortieStatus
 from operations.coordination import CoordinationLink
 from sim.positions import SimulatedPositions
+from sim.traffic import SimulatedTraffic
 from runtime.sim_event import EventKind, SimEvent
 from runtime.world import World
-
-ACC_POSITION = "ACC"
-
-
-def departure_position(base_id: str) -> str:
-    return f"DEP-{base_id}"
 
 
 @dataclass(slots=True)
@@ -175,6 +165,7 @@ class Operations:
         # Coordination messages they act through (phase 0-2 slice C)
         self.coordination = CoordinationLink(self)
         self.positions = SimulatedPositions(self)
+        self.traffic = SimulatedTraffic(self)
         self.now = 0.0
         self.tick = 0
         self._sortie_by_aircraft: dict[UUID, Sortie] = {}
@@ -341,21 +332,27 @@ class Operations:
         sortie = self.sorties.get(callsign)
         if sortie is not None and sortie.aircraft_id is not None:
             return sortie.aircraft_id
+        planned = self.aircraft_id_for(callsign)
+        if self._callsigns.get(planned) == callsign:
+            return planned
         for aircraft_id, known in self._callsigns.items():
             if known == callsign:
                 return aircraft_id
-        return self.aircraft_id_for(callsign)
+        return planned
 
     def apply_coordination(self, world: World, message) -> None:
         """
         Core side of a Coordination message from a simulated position
-        (operations.coordination): hand-off offers / acceptances, MOA
-        delays, missions started / completed, flights ended.
+        (operations.coordination): flights started / ended, hand-off
+        offers / acceptances, MOA delays, missions started / completed,
+        identities (CDCM) reported by other WAOs.
         """
 
         K = v1.CoordinationKind
         kind = message.kind
-        if kind == K.CO_HANDOFF_OFFER:
+        if kind == K.CO_FLIGHT_ACTIVATED:
+            self._flight_activated(world, message)
+        elif kind == K.CO_HANDOFF_OFFER:
             self.offer_handoff(world, self._aircraft_of(message.callsign), message.from_position,
                                message.to_position)
         elif kind == K.CO_HANDOFF_ACCEPT:
@@ -368,8 +365,101 @@ class Operations:
             self._moa_delay_reported(world, message)
         elif kind == K.CO_FLIGHT_TERMINATED:
             self._flight_terminated(world, message)
+        elif kind == K.CO_IDENTITY_SET:
+            self.set_identity(world, self._aircraft_of(message.callsign), message.text,
+                              source=message.from_position)
         else:
             raise ValueError(f"unhandled coordination {kind}")
+
+    def _flight_activated(self, world: World, message) -> None:
+        """
+        A flight starts: a sortie is airborne under base departure
+        control, a sortie of another unit is already working in its MOA
+        (activated by the MOA's controller), or a civil flight enters
+        under ACC.
+        """
+
+        callsign = message.callsign
+        aircraft_id = self.aircraft_id_for(callsign)
+        sortie = self.sorties.get(callsign)
+        if sortie is None:
+            self._civil_activated(world, message, aircraft_id)
+            return
+        sortie.aircraft_id = aircraft_id
+        self._sortie_by_aircraft[aircraft_id] = sortie
+        self._callsigns[aircraft_id] = callsign
+        self.identities[aircraft_id] = "F"
+        # truth bridge T13: the CDCM assessment reads the aircraft (fuel, performance)
+        aircraft = world.get_entity(aircraft_id)
+        position = message.from_position
+        moa = self.airspace.moas.get(message.moa_id)
+        if moa is not None and position == moa.controller_position:
+            self._occupant_activated(world, sortie, aircraft_id, aircraft, moa)
+            return
+
+        self._assess_cdcm(sortie, aircraft)
+        self.handoff.assign(aircraft_id, position)
+        sortie.status = SortieStatus.DEPARTURE
+        if sortie.kind != "TRANSIT":
+            self.board.reserve(sortie.assigned_moa, sortie.callsign)
+        self.emit(
+            world,
+            EventKind.AIRCRAFT_SPAWNED,
+            source=position,
+            callsign=callsign,
+            category="MILITARY",
+            base=message.base_id,
+            aircraft_type=sortie.aircraft_type,
+            formation_size=sortie.formation_size,
+            planned_moa=sortie.planned_moa,
+            runway=message.text or None,
+        )
+
+    def _occupant_activated(self, world: World, sortie: Sortie, aircraft_id: UUID, aircraft, moa: MOA) -> None:
+        self.handoff.assign(aircraft_id, moa.controller_position)
+        release = sortie.occupant_release_time
+        if release is None:
+            release = max(self.now, sortie.takeoff_time) + sortie.mission_duration_s
+            sortie.occupant_release_time = release
+        # another unit's sortie already on its mission: CDCM done
+        self._assess_cdcm(sortie, aircraft)
+        self.identities[aircraft_id] = sortie.cdcm_expected or "F"
+        sortie.cdcm_code, sortie.cdcm_time, sortie.cdcm_by = sortie.cdcm_expected, self.now, "SIM"
+        self.board.occupy(moa.identifier, sortie.callsign, release)
+        sortie.status = SortieStatus.WEAPONS_CONTROL
+        if self.now > 0.0:
+            self.emit(
+                world,
+                EventKind.MISSION_STARTED,
+                source=moa.controller_position,
+                callsign=sortie.callsign,
+                moa=moa.identifier,
+                expected_release_time=release,
+                background=True,
+            )
+
+    def _civil_activated(self, world: World, message, aircraft_id: UUID) -> None:
+        callsign = message.callsign
+        flight = next(
+            (f for f in self.civil_flights if f.callsign == callsign and f.aircraft_id == aircraft_id), None
+        )
+        if flight is None:
+            raise ValueError(f"no flight plan for {callsign}")
+        self._callsigns[aircraft_id] = callsign
+        # truth bridge T13: ADIZ identification from the aircraft's position
+        self.identities[aircraft_id] = self.civil_identity_for(world.get_entity(aircraft_id))
+        self.handoff.assign(aircraft_id, message.from_position)
+        extra = {"encounter_for": flight.metadata["encounter_for"]} \
+            if flight.metadata and flight.metadata.get("encounter_for") else {}
+        self.emit(
+            world,
+            EventKind.AIRCRAFT_SPAWNED,
+            source=message.from_position,
+            callsign=callsign,
+            category="CIVIL",
+            aircraft_type=flight.aircraft_type,
+            **extra,
+        )
 
     def _counterpart_accepts(self, world: World, message) -> None:
         aircraft_id = self._aircraft_of(message.callsign)
@@ -581,14 +671,7 @@ class Operations:
         """
 
         self._reserve_upcoming()
-        occupants = sorted(
-            (s for s in self.sorties.values() if s.initial_moa_occupant and s.takeoff_time <= 0.0),
-            key=lambda s: s.takeoff_time,
-        )
-        for sortie in occupants:
-            # one occupant per MOA; a later one waits until it is free
-            if self.board.status(sortie.assigned_moa).occupant is None:
-                self._place_occupant(world, sortie)
+        self.traffic.initial_occupants(world)
 
     def _reserve_upcoming(self) -> None:
         """
@@ -610,60 +693,10 @@ class Operations:
                 self.board.reserve(sortie.assigned_moa, sortie.callsign)
 
     def _place_occupant(self, world: World, sortie: Sortie) -> None:
-        """
-        A sortie of another unit working in a (shared) MOA, owned by
-        the weapons controller.
-        """
-
-        moa = self.airspace.moas[sortie.assigned_moa]
-        aircraft = self._create_military(
-            sortie,
-            location=Location(
-                latitude=moa.center.latitude,
-                longitude=moa.center.longitude,
-                altitude=moa.mid_altitude_ft,
-            ),
-            heading=0.0,
-            speed=None,
-        )
-        aircraft.holding = HoldingPattern(
-            fix_id=f"{moa.identifier}-C",
-            fix=moa.center,
-            inbound_course=0.0,
-            leg_seconds=120.0,
-        )
-        aircraft.nav_mode = NavMode.HOLD
-        world.add_entity(aircraft)
-        self.handoff.assign(aircraft.id, moa.controller_position)
-        release = sortie.occupant_release_time
-        if release is None:
-            release = max(self.now, sortie.takeoff_time) + sortie.mission_duration_s
-            sortie.occupant_release_time = release
-        # another unit's sortie already on its mission: CDCM done
-        self._assess_cdcm(sortie, aircraft)
-        self.identities[aircraft.id] = sortie.cdcm_expected or "F"
-        sortie.cdcm_code, sortie.cdcm_time, sortie.cdcm_by = sortie.cdcm_expected, self.now, "SIM"
-        self.board.occupy(moa.identifier, sortie.callsign, release)
-        sortie.status = SortieStatus.WEAPONS_CONTROL
-        if self.now > 0.0:
-            self.emit(
-                world,
-                EventKind.MISSION_STARTED,
-                source=moa.controller_position,
-                callsign=sortie.callsign,
-                moa=moa.identifier,
-                expected_release_time=release,
-                background=True,
-            )
+        self.traffic.place_occupant(world, sortie)
 
     def _place_late_occupants(self, world: World) -> None:
-        for sortie in self.sorties.values():
-            if not sortie.initial_moa_occupant or sortie.status is not SortieStatus.SCHEDULED:
-                continue
-            if self.now < sortie.takeoff_time:
-                continue
-            if self.board.status(sortie.assigned_moa).occupant is None:
-                self._place_occupant(world, sortie)
+        self.traffic.place_late_occupants(world)
 
     def _report_overruns(self, world: World) -> None:
         self.positions.report_overruns(world)
@@ -693,101 +726,9 @@ class Operations:
     # Spawning
     # ------------------------------------------------------------------
 
-    def _create_military(
-        self,
-        sortie: Sortie,
-        location: Location,
-        heading: float,
-        speed: float | None,
-    ) -> Aircraft:
-        aircraft = Aircraft(
-            id=self.aircraft_id_for(sortie.callsign),
-            callsign=sortie.callsign,
-            aircraft_type=sortie.aircraft_type,
-            category=AircraftCategory.MILITARY,
-            formation_size=sortie.formation_size,
-            state=AircraftState(location=location, heading=heading),
-        )
-        perf = aircraft.performance
-        aircraft.state.ground_speed = speed if speed is not None else perf.cruise_speed_kt
-        aircraft.state.target_speed = aircraft.state.ground_speed
-        # military: normal cruise speed (cruise Mach) until assigned
-        aircraft.state.cruise_speed = True
-        aircraft.state.fuel_minutes = perf.endurance_min
-        sortie.aircraft_id = aircraft.id
-        self._sortie_by_aircraft[aircraft.id] = sortie
-        self._callsigns[aircraft.id] = sortie.callsign
-        self.identities[aircraft.id] = "F"
-        return aircraft
 
     def _spawn_sorties(self, world: World) -> None:
-        for sortie in self.sorties.values():
-            if sortie.status is not SortieStatus.SCHEDULED:
-                continue
-            if self.now < sortie.takeoff_time:
-                continue
-
-            base = self.airspace.bases[sortie.base_id]
-            transit = sortie.kind == "TRANSIT"
-            if transit:
-                destination = self.airspace.bases[sortie.destination_base]
-                target = destination.location
-            else:
-                target = self.airspace.moas[sortie.assigned_moa].entry.location
-            location, heading, climb_limit, runway = self.departure_geometry_to(base.identifier, target)
-            speed = self.config.departure_speed_kt
-            if transit:
-                from operations.data.korea_mcrc import vfr_altitude
-                from knowledge.aircraft_performance import get_performance
-
-                climb_limit = min(climb_limit, vfr_altitude(initial_bearing_deg(location, target)))
-                speed = get_performance(sortie.aircraft_type).cruise_speed_kt
-            aircraft = self._create_military(
-                sortie,
-                location=Location(
-                    latitude=location.latitude,
-                    longitude=location.longitude,
-                    altitude=max(3000.0, climb_limit - 2000.0),
-                ),
-                heading=heading,
-                speed=speed,
-            )
-            if transit:
-                aircraft.metadata["destination"] = destination.icao
-                aircraft.metadata["flight_rules"] = "VFR"
-            # Assume ~10 minutes of fuel used before hand-off.
-            aircraft.state.fuel_minutes = max(
-                0.0, aircraft.performance.endurance_min - 10.0
-            )
-            aircraft.nav_mode = NavMode.HEADING
-            aircraft.state.target_heading = heading
-            aircraft.state.target_altitude = climb_limit
-            world.add_entity(aircraft)
-            self._assess_cdcm(sortie, aircraft)
-
-            dep = departure_position(base.identifier)
-            self.handoff.assign(aircraft.id, dep)
-            sortie.status = SortieStatus.DEPARTURE
-            if not transit:
-                self.board.reserve(sortie.assigned_moa, sortie.callsign)
-
-            self.emit(
-                world,
-                EventKind.AIRCRAFT_SPAWNED,
-                source=dep,
-                callsign=sortie.callsign,
-                category="MILITARY",
-                base=base.identifier,
-                aircraft_type=sortie.aircraft_type,
-                formation_size=sortie.formation_size,
-                planned_moa=sortie.planned_moa,
-                runway=runway,
-            )
-
-            to_position = sortie.handoff_chain[0] if transit and sortie.handoff_chain else base.wao_position
-            # base departure control (simulated) offers the sortie to its WAO
-            self.coordination.send(world, v1.CoordinationKind.CO_HANDOFF_OFFER, from_position=dep,
-                                   to_position=to_position, callsign=sortie.callsign)
+        self.traffic.spawn_sorties(world)
 
     # ------------------------------------------------------------------
     # Transit flights (KT-1 VFR returns): hand-off chain
@@ -821,60 +762,7 @@ class Operations:
         self.positions.transit_traffic(world)
 
     def _spawn_civil(self, world: World) -> None:
-        for flight in self.civil_flights:
-            if flight.spawned or self.now < flight.spawn_time:
-                continue
-            if len(flight.route) < 2:
-                continue
-
-            start = flight.route[0].location
-            legs = []
-            previous = None
-            for waypoint in flight.route[1:]:
-                legs.append(RouteLeg(start=previous, end=waypoint))
-                previous = waypoint
-
-            aircraft = Aircraft(
-                id=self.aircraft_id_for(flight.callsign),
-                callsign=flight.callsign,
-                aircraft_type=flight.aircraft_type,
-                category=AircraftCategory.CIVIL,
-                state=AircraftState(
-                    location=Location(
-                        latitude=start.latitude,
-                        longitude=start.longitude,
-                        altitude=flight.altitude_ft,
-                    ),
-                    heading=initial_bearing_deg(start, flight.route[1].location),
-                    ground_speed=flight.speed_kt,
-                    target_speed=flight.speed_kt,
-                    target_altitude=flight.altitude_ft,
-                ),
-                navigation=RouteNavigation(route=Route(legs=legs)),
-            )
-            if flight.destination:
-                aircraft.metadata["destination"] = flight.destination
-            if flight.origin:
-                aircraft.metadata["origin"] = flight.origin
-            if flight.metadata:
-                aircraft.metadata.update(flight.metadata)
-            world.add_entity(aircraft)
-            flight.spawned = True
-            flight.aircraft_id = aircraft.id
-            self._callsigns[aircraft.id] = flight.callsign
-            self.identities[aircraft.id] = self.civil_identity_for(aircraft)
-            self.handoff.assign(aircraft.id, ACC_POSITION)
-            extra = {"encounter_for": flight.metadata["encounter_for"]} \
-                if flight.metadata and flight.metadata.get("encounter_for") else {}
-            self.emit(
-                world,
-                EventKind.AIRCRAFT_SPAWNED,
-                source=ACC_POSITION,
-                callsign=flight.callsign,
-                category="CIVIL",
-                aircraft_type=flight.aircraft_type,
-                **extra,
-            )
+        self.traffic.spawn_civil(world)
 
     # ------------------------------------------------------------------
     # MOA board / weapons controllers
@@ -898,23 +786,7 @@ class Operations:
         self.positions.complete_missions(world)
 
     def _complete_civil(self, world: World) -> None:
-        for flight in self.civil_flights:
-            if flight.aircraft_id is None:
-                continue
-            aircraft = world.get_entity(flight.aircraft_id)
-            if not isinstance(aircraft, Aircraft):
-                continue
-            navigation = aircraft.navigation
-            if isinstance(navigation, RouteNavigation) and navigation.completed():
-                world.remove_entity(aircraft.id)
-                self.handoff.remove(aircraft.id)
-                self.emit(
-                    world,
-                    EventKind.AIRCRAFT_REMOVED,
-                    source=ACC_POSITION,
-                    callsign=flight.callsign,
-                    reason="left sector",
-                )
+        self.traffic.complete_civil(world)
 
     # ------------------------------------------------------------------
     # Agent-facing actions (used by commands)
@@ -967,8 +839,8 @@ class Operations:
             responsible = self.cdcm_responsible(sortie)
             elapsed = self.now - sortie.airborne_time
             if responsible != self.trainee_position:
-                if elapsed >= SIM_CDCM_DELAY_S:
-                    self.set_identity(world, sortie.aircraft_id, sortie.cdcm_expected or "A", source=responsible)
+                # another WAO (simulated) does the CDCM of its sortie
+                self.positions.cdcm(world, sortie, responsible, elapsed)
             elif elapsed >= CDCM_DUE_S and not sortie.cdcm_overdue_reported:
                 sortie.cdcm_overdue_reported = True
                 self.emit(world, EventKind.CDCM_OVERDUE, source=responsible, callsign=sortie.callsign,

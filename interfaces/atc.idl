@@ -167,7 +167,8 @@ module v1 {
   };
 
   enum CoordinationKind {
-    CO_FLIGHT_ACTIVATED,     // 이륙 (출발 메시지): ssr_code, value = 이륙 시각
+    CO_FLIGHT_ACTIVATED,     // 비행 시작 (이륙·구역 진입): from = 관제 포지션, base_id, text = 활주로;
+                             // moa_id가 있고 from이 그 MOA 관제석이면 이미 MOA에서 임무 중
     CO_FLIGHT_TERMINATED,    // 착륙·관제 종료
     CO_HANDOFF_OFFER,        // 상대 포지션 → 코어 이양 제의 (예: 출발관제 → WAO)
     CO_HANDOFF_ACCEPT,       // 상대 포지션이 코어의 이양 제의를 수락 (예: 항공통제사)
@@ -177,7 +178,8 @@ module v1 {
     CO_MISSION_COMPLETED,
     CO_PILOT_REPORT,         // 조종사 보고 (예: 잔여 연료 value = 분)
     CO_ACTIVE_RUNWAY,        // base_id, text = 활주로
-    CO_SURFACE_WIND          // base_id, value = 방향(도), value2 = 속도(kt)
+    CO_SURFACE_WIND,         // base_id, value = 방향(도), value2 = 속도(kt)
+    CO_IDENTITY_SET          // 식별 보고 (예: 다른 WAO의 CDCM): text = 식별 코드
   };
 
   // 훈련에서는 시뮬레이터가 상대 포지션을 맡아 보낸다.
