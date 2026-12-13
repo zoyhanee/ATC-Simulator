@@ -14,6 +14,6 @@ Messages are the types generated from interfaces/atc.idl.
 
 from bus._contract import v1
 from bus import topics
-from bus.inproc import InProcessBus, Reader
+from bus.inproc import Disposed, InProcessBus, Reader
 
-__all__ = ["InProcessBus", "Reader", "topics", "v1"]
+__all__ = ["Disposed", "InProcessBus", "Reader", "topics", "v1"]

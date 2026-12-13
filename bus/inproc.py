@@ -14,8 +14,21 @@ will offer the same publish / reader API.
 from __future__ import annotations
 
 from collections import Counter, deque
+from dataclasses import dataclass
 
 from bus import topics
+
+
+@dataclass(frozen=True, slots=True)
+class Disposed:
+    """
+    A keyed instance ended (DDS NOT_ALIVE_DISPOSED), e.g. an STCA alert
+    that is no longer raised. `message` is the last sample of the
+    instance (it carries the key). Readers of keyed topics get these in
+    order with the messages.
+    """
+
+    message: object
 
 
 class Reader:
@@ -38,6 +51,7 @@ class InProcessBus:
         self.roundtrip = roundtrip
         self._readers: dict[str, list[Reader]] = {}
         self.published: Counter = Counter()
+        self.disposed: Counter = Counter()
 
     @staticmethod
     def _type_of(topic: str) -> type:
@@ -63,6 +77,19 @@ class InProcessBus:
         data = message.serialize() if self.roundtrip else None
         for reader in readers:
             reader._queue.append(expected.deserialize(data) if self.roundtrip else message)
+
+    def dispose(self, topic: str, message) -> None:
+        """End the keyed instance of `message` (readers get a Disposed)."""
+        expected = self._type_of(topic)
+        if not isinstance(message, expected):
+            raise TypeError(f"{topic} carries {expected.__name__}, not {type(message).__name__}")
+        self.disposed[topic] += 1
+        readers = self._readers.get(topic, ())
+        if not readers:
+            return
+        data = message.serialize() if self.roundtrip else None
+        for reader in readers:
+            reader._queue.append(Disposed(expected.deserialize(data) if self.roundtrip else message))
 
     def clear(self) -> None:
         """Drop undelivered messages (session reset)."""

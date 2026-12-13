@@ -21,6 +21,8 @@ from navigation.navigation_follower import NavigationFollower
 from navigation.route_tracker import RouteTracker
 from physics.aircraft_dynamics import AircraftDynamics
 from bus import InProcessBus
+from core.stca import StcaMonitor
+from sim.evaluation import SeparationEvaluation, pair_callsigns
 from runtime.clock import SimulationClock
 from runtime.control_boundary import ControlBoundary
 from runtime.event import BaseEvent
@@ -139,17 +141,15 @@ class SimulationEngine:
         init=False,
     )
 
-    _predicted_pairs: set = field(
-        default_factory=set,
-        init=False,
-    )
-
     # STCA input: "OBSERVED" (system tracks from the observation, like a
     # real STCA) or "TRUTH"; an alert is held for stca_hold_s after the
     # last prediction (hysteresis against radar noise)
     stca_source: str = "OBSERVED"
     stca_hold_s: float = 8.0
-    _alerts: dict = field(default_factory=dict, init=False)
+    # core: STCA alert life cycle and StcaAlert messages (core/stca.py)
+    stca: StcaMonitor = field(default_factory=StcaMonitor, init=False)
+    # simulator: loss of separation on the ground truth (sim/evaluation.py)
+    evaluation: SeparationEvaluation = field(default_factory=SeparationEvaluation, init=False)
 
     # what the agents perceive (runtime.observation_model); a scenario
     # may provide its own (`observation_model` attribute)
@@ -691,81 +691,29 @@ class SimulationEngine:
     def _detect_conflicts(
         self,
     ) -> list[ConflictResult]:
-        conflicts = self.conflict_detector.detect(
-            self.world,
+        """Loss of separation on the ground truth: the simulator's evaluation (sim/evaluation.py)."""
+        conflicts = self.evaluation.update(
+            self.world, self.conflict_detector, self._excluded_pairs(), self.clock.tick, self.clock.time,
         )
-
-        excluded = self._excluded_pairs()
-
-        if excluded:
-            conflicts = [
-                conflict
-                for conflict in conflicts
-                if frozenset(
-                    (conflict.first_aircraft_id, conflict.second_aircraft_id)
-                ) not in excluded
-            ]
-
-        self._emit_separation_events(conflicts)
         self.last_conflicts = conflicts
         return conflicts
 
-    def _emit_separation_events(self, conflicts: list[ConflictResult]) -> None:
-        previous = {
-            frozenset((c.first_aircraft_id, c.second_aircraft_id))
-            for c in self.last_conflicts
-        }
-        current = {
-            frozenset((c.first_aircraft_id, c.second_aircraft_id)): c
-            for c in conflicts
-        }
-
-        for pair, conflict in current.items():
-            if pair in previous:
-                continue
-            self.world.emit(
-                SimEvent(
-                    tick=self.clock.tick,
-                    kind=EventKind.LOSS_OF_SEPARATION,
-                    sim_time=self.clock.time,
-                    data={
-                        "callsigns": self._pair_callsigns(pair),
-                        "horizontal_nm": round(
-                            conflict.separation.horizontal_distance_nm, 2
-                        ),
-                        "vertical_ft": round(
-                            conflict.separation.vertical_distance_ft, 0
-                        ),
-                    },
-                )
-            )
-
-        for pair in previous - set(current):
-            self.world.emit(
-                SimEvent(
-                    tick=self.clock.tick,
-                    kind=EventKind.SEPARATION_RESTORED,
-                    sim_time=self.clock.time,
-                    data={"callsigns": self._pair_callsigns(pair)},
-                )
-            )
 
     def _pair_callsigns(self, pair: frozenset) -> list[str]:
-        names = []
-        for aircraft_id in pair:
-            entity = self.world.get_entity(aircraft_id)
-            names.append(getattr(entity, "callsign", str(aircraft_id)[:8]))
-        return sorted(names)
+        return pair_callsigns(self.world, pair)
 
     def _predict_conflicts(self) -> None:
         """
-        STCA on the system tracks (ontology 05): the observation made at
-        the start of the tick holds the radar plots and the state before
-        this tick's motion, so the tracks are dead-reckoned over their
-        age plus the tick. Aircraft without a radar track get no alert.
+        STCA on the system tracks (ontology 05; core/stca.py): the
+        observation made at the start of the tick holds the radar plots
+        and the state before this tick's motion, so the tracks are
+        dead-reckoned over their age plus the tick. Aircraft without a
+        radar track get no alert.
         """
 
         aircraft = list(self.world.aircraft())
+        # truth bridge T16: an alert ends when the aircraft leaves the
+        # simulation, and pairs in loss of separation (ground truth) get none
         present = {a.id for a in aircraft}
         excluded = self._excluded_pairs() | {
             frozenset((c.first_aircraft_id, c.second_aircraft_id))
@@ -777,19 +725,13 @@ class SimulationEngine:
                 self.last_observation, aircraft, self.clock.time + self.clock.delta_time,
             )
         now = self.clock.time
-        for prediction in self.conflict_predictor.predict(tracks, exclude=excluded):
-            pair = frozenset((prediction.first_aircraft_id, prediction.second_aircraft_id))
-            self._alerts[pair] = (now, prediction)
-        self._alerts = {
-            pair: (seen, prediction)
-            for pair, (seen, prediction) in self._alerts.items()
-            if now - seen <= self.stca_hold_s + 1e-9 and pair not in excluded and pair <= present
-        }
-        self.last_predictions = [prediction for _seen, prediction in self._alerts.values()]
+        raised = self.stca.update(
+            now, self.conflict_predictor.predict(tracks, exclude=excluded), excluded, present, self.stca_hold_s,
+        )
+        self.last_predictions = self.stca.predictions()
 
-        for pair, (_seen, prediction) in self._alerts.items():
-            if pair in self._predicted_pairs:
-                continue
+        for pair in raised:
+            prediction = self.stca.alerts[pair].prediction
             self.world.emit(
                 SimEvent(
                     tick=self.clock.tick,
@@ -803,7 +745,7 @@ class SimulationEngine:
                     },
                 )
             )
-        self._predicted_pairs = set(self._alerts)
+        self.stca.publish(self.bus, now, self._pair_callsigns)
 
     def _update_score(
         self,
@@ -903,8 +845,8 @@ class SimulationEngine:
         self.last_command_results.clear()
         self.last_conflicts = []
         self.last_predictions = []
-        self._predicted_pairs = set()
-        self._alerts = {}
+        self.stca.reset()
+        self.evaluation.reset()
         self.state_events.reset()
         self.history.clear()
         self.observation_model.reset()

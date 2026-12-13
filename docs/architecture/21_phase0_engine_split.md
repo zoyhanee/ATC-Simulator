@@ -1,7 +1,7 @@
 # 21. 0-2 엔진 분리 설계 — 시뮬레이터 ↔ 코어
 
 * 작성일: 2026-12-13
-* 상태: 진행 중 — 조각 A·B·C 완료 (2026-12-13), 다음 조각 D
+* 상태: 진행 중 — 조각 A·B·C·D 완료 (2026-12-13), 다음 조각 E
 * 상위 문서: [20. 시스템 구조 개편 계획](20_system_reform.md) 6장 0-2
 * 관련: [ADR-0002 DDS](../decisions/ADR-0002-dds-middleware.md), [메시지 계약](../../interfaces/README.md)
 * 브랜치: `refactor/phase0-split`
@@ -46,9 +46,9 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | 조각 | 경계 | 메시지 | 시뮬레이터 쪽 | 코어 쪽 |
 |---|---|---|---|---|
 | **A** | 관측 | `PlotBatch`, `SensorStatus` | 레이더 사이트별 플롯 생성(잡음·회전·탐지 조건) | 항적 처리(최신 플롯·수직속도·소실) |
-| B | 명령 | `ControlInput`, `ControlResult`, `ClearanceIssued`, `CommandState` | 모의 조종사(지시를 항공기 목표값에 반영) | 검증·권한·명령 기록·결정 기록 |
-| C | 운용 | `PlannedFlight`, `Coordination`, `FlightStrip`, `MoaState` | 출격 생성, 상대 포지션(출발관제·항공통제사·ACC), 지연·초과 보고 | MOA 현황판, 이양 상태, 스트립·ETA, CDCM, 식별 |
-| D | 안전 | `StcaAlert` | 분리 상실 판정·점수(실제값 기준 평가) | STCA |
+| **B** | 명령 | `ControlInput`, `ControlResult`, `ClearanceIssued`, `CommandState` | 모의 조종사(지시를 항공기 목표값에 반영) | 검증·권한·명령 기록·결정 기록 |
+| **C** | 운용 | `PlannedFlight`, `Coordination`, `FlightStrip`, `MoaState` | 출격 생성, 상대 포지션(출발관제·항공통제사·ACC), 지연·초과 보고 | MOA 현황판, 이양 상태, 스트립·ETA, CDCM, 식별 |
+| **D** | 안전 | `StcaAlert` | 분리 상실 판정·점수(실제값 기준 평가) | STCA |
 | E | 엔진 | `Event`, `TimeSync` | `SimulatorEngine` | `CoreEngine` + 이벤트 id 일원화 |
 | F | 프로세스 | 위 전부 | 시뮬레이터 프로세스 | 코어 프로세스 (`DdsBus`, lockstep) |
 
@@ -73,6 +73,8 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | T13 | `Operations._flight_activated`·`_auto_identify_civil` (조각 C2) | 코어가 CDCM 판정(연료·성능)과 민항 ADIZ 식별(위치)에 실제 항공기를 읽음 | 비행계획(기종·연료)·조종사 보고와 시스템 항적 위치로 판정 |
 | T14 | `operations/live_traffic.py`, `operations/encounters.py` | 실측 ADS-B 입력이 코어 상태(이양 ACC·호출부호·식별·이벤트)를 직접 씀. 분리 훈련 조우 투입이 코어 민항 계획 목록에 직접 추가하고 이양 상태를 읽음 | ADS-B는 `AdsbBatch` → 코어 항적 개시·상관(0-3). 조우는 `PlannedFlight` |
 | T15 | `operations/flight_data.py` (조각 C3) | `FlightStrip`의 항법 모드·허가값(`cleared`)·연료를 실제 항공기 목표값에서 복사. 그래서 공중 비행은 연료가 줄 때마다(거의 매 틱) 스트립을 다시 냄 | 코어 비행자료: 허가값은 `ClearanceIssued`, 연료는 계획·조종사 보고 |
+| T16 | `SimulationEngine._predict_conflicts`, `conflict/prediction.py` (조각 D) | STCA 입력 항적이 관측(T1·T2)에서 오고 비행 규칙은 실제 항공기에서 읽음. 항공기가 시뮬레이션에서 사라지면 경보가 바로 끝나고, 실제값 기준 분리 상실 중인 쌍은 경보에서 뺌 | 코어 항적(`SystemTrackBatch`)과 비행계획(비행 규칙)으로 STCA. 항적이 소실되면 경보 종료. 분리 상실 중에도 경보 유지(코어는 실제값을 모름) |
+| T17 | `Observation.losses`, 화면 LOS 표시 (조각 D) | 에이전트 관측과 콘솔이 시뮬레이터의 분리 상실(실제값)을 받음 | 운용 코어 메시지에는 없음. 훈련 평가 화면(교관용)으로만 |
 
 ## 6. 조각 A: 관측 분리 (구현)
 
@@ -189,7 +191,33 @@ C3에서 바뀐 것:
 | 속도 | 읽는 쪽 없음: SURGE 90분 9.0 s → 10.1 s, 가장 긴 리플레이 146.2 s → 148.7 s. 스트립을 받는 쪽이 붙으면 헤드리스가 50~80% 느려짐(Python CDR, T15 때문에 거의 매 틱 발행) |
 | 콘솔 | WAO1 HARD AI 40분, 선택 항적 패널(소유·제의·MOA·계획 MOA·CDCM·임무 시간) 정상 |
 
-## 9. 남은 위험
+## 9. 조각 D: 안전 분리 (구현)
+
+```text
+관측 (T1·T2) ──▶ system_tracks (다리, T16) ──▶ ConflictPredictor ──▶ StcaMonitor (core) ──▶ StcaAlert (bus, 쌍마다 키 인스턴스)
+                                                                       └─▶ CONFLICT_PREDICTED 이벤트
+실제값 ──▶ ConflictDetector ──▶ SeparationEvaluation (sim) ──▶ LOSS_OF_SEPARATION·SEPARATION_RESTORED 이벤트, 점수
+```
+
+* `core/stca.py`: 예측기(`ConflictPredictor`, `conflict/prediction.py`에서 그대로 옮김), 추측 항법(`dead_reckon`), 경보 수명(`StcaMonitor`: 예측되면 발령, 마지막 예측 뒤 `hold_s` 유지, 제외되거나 항적이 없어지면 해제), `StcaAlert` 발행(바뀔 때만 발행, 끝나면 dispose).
+* `core/separation.py`: 분리 기준(수평 5 NM, 수직 1,000 ft / FL410 위 2,000 ft)을 코어로 옮겼다. `conflict/separation.py`는 다시 내보내기만 한다. 시뮬레이터의 분리 상실 판정도 같은 기준을 쓴다.
+* `sim/evaluation.py` (`SeparationEvaluation`): 실제값 기준 분리 상실과 그 이벤트. 점수(`scoring/`)와 함께 시뮬레이터 평가기에 속한다.
+* `conflict/prediction.py`: 엔진의 관측을 STCA 항적으로 바꾸는 다리(`system_tracks`)만 남았다(T16). 예전 이름(`SystemTrack`, `ConflictPredictor` 등)은 다시 내보낸다.
+* `InProcessBus.dispose`: 키 인스턴스를 끝낸다. 독자는 메시지 사이에 `Disposed(마지막 표본)`를 받는다(DDS의 NOT_ALIVE_DISPOSED).
+* `StcaAlert.first_track`·`second_track`은 0이다. 시스템 항적 번호는 0-3에서 붙인다.
+* 점수 계산(`_update_score`)과 예외 쌍(항공통제사 관제 중인 두 편대)은 엔진에 남겼다. 시뮬레이터 엔진과 코어 엔진을 나누는 조각 E에서 각자 자리로 간다.
+
+### 9.1 조각 D 검증 결과 (2026-12-13)
+
+| 항목 | 결과 |
+|---|---|
+| 테스트 | 563개 전부 통과 (새 6: 경보 발령·유지·해제, 제외·항적 소실, 키 메시지 발행·변경·dispose, 추측 항법, 예측기, 엔진 경로). 엔진 내부 필드를 쓰던 시험 1개는 `engine.stca.alerts`로 고침 |
+| 골든 검사 | **48/48 기록 단위 동일** (개편 전 코드 대비). 사례 전체에 STCA 이벤트 930줄, 분리 상실 212줄 |
+| 메시지 경로 | 헤드리스 WAO1·WAO2 조우, WAO6 SURGE 실측 민항: STCA 이벤트 14건 = 새 `StcaAlert` 인스턴스 14 = dispose 14, 표본 254건(유지 중 19) |
+| 코어 경계 | `core/stca.py`·`core/separation.py`도 시뮬레이터·기존 엔진 패키지를 import하지 않음 (`core/test/test_boundary.py`) |
+| 속도 | 가장 긴 리플레이 148.7 s → 155.3 s, SURGE 90분 10.1 s → 10.5 s |
+
+## 10. 남은 위험
 
 * 화면(`ui/`)과 AI 에이전트는 아직 `Operations`의 사전·객체(현황판·출격·이양)를 직접 읽는 곳이 많다(데이터 블록·관측만 스트립 경유). 0-4·0-5에서 버스 구독으로 바꾼다.
 * 스트립 발행량: T15 때문에 공중 비행은 거의 매 틱 스트립을 다시 낸다. 화면 프로세스가 Python으로 구독하면 CDR 비용이 크다(8.3). 0-3에서 허가값·연료를 코어 비행자료로 옮기면 바뀔 때만 발행된다. 그 전에 화면을 분리하면 발행 주기를 레이더 주기(수 초)로 묶는 방안을 검토한다.

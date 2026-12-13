@@ -62,7 +62,7 @@ def test_engine_stca_uses_the_observation_and_holds_alerts() -> None:
     engine.world.add_entity(b)
     engine.tick()
     pair = frozenset((a.id, b.id))
-    assert pair in engine._predicted_pairs
+    assert pair in engine.stca.alerts
 
     # the radar loses b: the alert is held for stca_hold_s, then dropped
     engine.observation_model = SimpleNamespace(
@@ -71,10 +71,10 @@ def test_engine_stca_uses_the_observation_and_holds_alerts() -> None:
                                      {k: TrackQuality("TEST", 0.0, 0.0, True) for k in truth if k != b.id}),
     )
     engine.tick()
-    assert pair in engine._predicted_pairs                   # held
+    assert pair in engine.stca.alerts                   # held
     for _ in range(int(engine.stca_hold_s) + 1):
         engine.tick()
-    assert pair not in engine._predicted_pairs
+    assert pair not in engine.stca.alerts
     assert not any(frozenset((p.first_aircraft_id, p.second_aircraft_id)) == pair
                    for p in engine.last_predictions)
 
@@ -123,3 +123,25 @@ def test_clearance_panel_shows_the_observed_track() -> None:
     assert composer.current_altitude(a) == 14300.0           # Mode C
     a.state.target_heading = 120.0                           # cleared heading: flight data
     assert composer.current_heading(a) == 120.0
+
+
+def test_engine_publishes_and_disposes_stca_alerts() -> None:
+    from bus import Disposed, topics
+
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    alerts = engine.bus.reader(topics.STCA)
+    a = fighter(36.0, 127.0, 90.0)
+    b = fighter(36.0, 127.25, 270.0)
+    a.callsign, b.callsign = "ALPHA1", "BRAVO2"
+    engine.world.add_entity(a)
+    engine.world.add_entity(b)
+    step = engine.tick()
+    raised = [e for e in step.events if getattr(e, "kind", None) == EventKind.CONFLICT_PREDICTED]
+    assert [e.data["callsigns"] for e in raised] == [["ALPHA1", "BRAVO2"]]
+    (message,) = [m for m in alerts.take() if m.pair_id == "ALPHA1|BRAVO2"]
+    assert not message.held and message.cpa_distance_nm < 5.0
+
+    engine.world.remove_entity(b.id)
+    engine.tick()
+    ended = [m for m in alerts.take() if isinstance(m, Disposed)]
+    assert [m.message.pair_id for m in ended] == ["ALPHA1|BRAVO2"]
