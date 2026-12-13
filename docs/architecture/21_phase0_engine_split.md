@@ -1,7 +1,7 @@
 # 21. 0-2 엔진 분리 설계 — 시뮬레이터 ↔ 코어
 
 * 작성일: 2026-12-13
-* 상태: 진행 중 — 조각 A·B·C1·C2 완료 (2026-12-13), 다음 C3
+* 상태: 진행 중 — 조각 A·B·C 완료 (2026-12-13), 다음 조각 D
 * 상위 문서: [20. 시스템 구조 개편 계획](20_system_reform.md) 6장 0-2
 * 관련: [ADR-0002 DDS](../decisions/ADR-0002-dds-middleware.md), [메시지 계약](../../interfaces/README.md)
 * 브랜치: `refactor/phase0-split`
@@ -71,7 +71,8 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | T11 | `SimulatedPositions` (조각 C1) | 모의 상대 포지션이 코어의 이양 상태·MOA 현황판·출격 단계와 실제 항공기 위치를 직접 읽어 행동 시점을 정함 | 상대 포지션이 코어가 내보내는 `FlightStrip`·`MoaState`와 자기 감시 정보로 판단 (C3부터) |
 | T12 | `Sortie` 객체 (조각 C) | 출격 계획(이륙 시각·임무 시간·지연·초과)과 운용 상태(단계·배정 MOA·해제 시각)가 한 객체에 있어 시뮬레이터와 코어가 같은 객체를 봄. 시뮬레이터는 보고 표시(`reported`, `overrun_reported`)만 씀 | `PlannedFlight`(계획)와 코어 스트립(상태)으로 나눔 |
 | T13 | `Operations._flight_activated`·`_auto_identify_civil` (조각 C2) | 코어가 CDCM 판정(연료·성능)과 민항 ADIZ 식별(위치)에 실제 항공기를 읽음 | 비행계획(기종·연료)·조종사 보고와 시스템 항적 위치로 판정 |
-| T14 | `operations/live_traffic.py`, `operations/encounters.py` | 실측 ADS-B 입력이 코어 상태(이양 ACC·호출부호·식별·이벤트)를 직접 씀. 분리 훈련 조우 투입이 코어 민항 계획 목록에 직접 추가하고 이양 상태를 읽음 | ADS-B는 `AdsbBatch` → 코어 항적 개시·상관(0-3). 조우는 `PlannedFlight`(C3) |
+| T14 | `operations/live_traffic.py`, `operations/encounters.py` | 실측 ADS-B 입력이 코어 상태(이양 ACC·호출부호·식별·이벤트)를 직접 씀. 분리 훈련 조우 투입이 코어 민항 계획 목록에 직접 추가하고 이양 상태를 읽음 | ADS-B는 `AdsbBatch` → 코어 항적 개시·상관(0-3). 조우는 `PlannedFlight` |
+| T15 | `operations/flight_data.py` (조각 C3) | `FlightStrip`의 항법 모드·허가값(`cleared`)·연료를 실제 항공기 목표값에서 복사. 그래서 공중 비행은 연료가 줄 때마다(거의 매 틱) 스트립을 다시 냄 | 코어 비행자료: 허가값은 `ClearanceIssued`, 연료는 계획·조종사 보고 |
 
 ## 6. 조각 A: 관측 분리 (구현)
 
@@ -127,7 +128,7 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 |---|---|---|
 | **C1** (구현) | 상대 포지션: 출발관제의 이양 제의; 항공통제사의 이양 수락·임무 시작·지연·초과 보고·임무 종료; 통과 비행에서 다른 WAO·접근관제의 수락·제의·착륙 | `Coordination` (`CO_HANDOFF_OFFER`·`CO_HANDOFF_ACCEPT`, `CO_MISSION_STARTED`·`CO_MISSION_COMPLETED`, `CO_MOA_DELAY`, `CO_FLIGHT_TERMINATED`) |
 | **C2** (구현) | 비행 시작·종료: 출격 이륙, 다른 부대 MOA 점유 편대(시작 시·늦게), 계획 민항 진입·이탈; 다른 WAO의 CDCM. 실측 ADS-B와 조우 투입은 T14로 남김 | `CO_FLIGHT_ACTIVATED`·`CO_FLIGHT_TERMINATED`, `CO_IDENTITY_SET`(새 종류) |
-| C3 | 코어가 운용 상태를 내보내고 화면·상대 포지션이 그것을 읽기 시작; `Sortie` 분리(T12) | `FlightStrip`, `MoaState`, `PlannedFlight` |
+| **C3** (구현) | 코어가 비행 스트립·MOA 현황판을 메시지로 내보내고, 데이터 블록·에이전트 관측의 비행자료 필드를 스트립에서 읽음 | `FlightStrip`, `MoaState` |
 
 ```text
 SimulatedPositions (sim) ──Coordination (bus)──▶ CoordinationLink ──▶ Operations.apply_coordination (core)
@@ -150,6 +151,14 @@ C2에서 바뀐 것:
 * 계약 변경: `CoordinationKind`에 `CO_IDENTITY_SET`을 끝에 추가. `CO_FLIGHT_ACTIVATED` 필드 뜻을 정리(IDL 주석).
 * 골든 검사에 오후 WAO6 HARD 120분 헤드리스 사례(`headless_WAO6_HARD_pm_s1`)를 더했다. KT-1 복귀가 출발관제 → WAO3·WAO5 → WAO6 → 사천 접근관제 → 착륙까지 지나간다. 기준 기록은 개편 전 코드(91e6cbd)로 만들었다.
 
+C3에서 바뀐 것:
+
+* `operations/flight_data.py`: `strip_for`(항공기 → `FlightStrip`), `moa_state`(MOA → `MoaState`), `strip_fields`(스트립 → `TrackInfo`의 비행자료 필드), `FlightDataPublisher`(틱 끝에 내용이 바뀐 스트립·MOA 상태만 엔진 버스에 발행, DDS 키 인스턴스와 같은 방식).
+* `Operations.track_info`: 소유·제의·식별·Commit·출격 단계·MOA·다음 포지션·CDCM 책임 등 비행자료 필드를 **스트립을 거쳐** 만든다. 감시 필드(호출부호·기종·항법 모드·연료·ADS-B 정보)는 항적에서 그대로 읽는다. 화면과 에이전트가 보는 값이 이미 계약을 통과하므로, 0-4(화면 분리)·0-5(에이전트 분리)에서는 읽는 곳만 바꾸면 된다.
+* 엔진은 틱 끝(관계 갱신 뒤, 이벤트 수거 전)에 `publish_flight_data`를 부른다.
+* 민항(출격 아님)은 `kind = KIND_CIVIL`이고 `status`는 쓰지 않는다(`FS_SCHEDULED`로 채우고 읽을 때 무시).
+* `PlannedFlight` 발행과 `Sortie` 객체 분리(T12)는 하지 않았다. 계획을 쓰는 곳(시나리오 생성·계획 편집기·화면 타임라인)이 많아 0-4와 함께 한다.
+
 ### 8.1 조각 C1 검증 결과 (2026-12-13)
 
 | 항목 | 결과 |
@@ -170,8 +179,19 @@ C2에서 바뀐 것:
 | 메시지 경로 사용 | 헤드리스 WAO1 SURGE 90분: 비행 시작 68, 종료 39, CDCM 보고 1. 새 오후 WAO6 사례: 시작 67, 종료 38(착륙 4 포함), 이양 제의 21·수락 18, CDCM 보고 6 |
 | 콘솔 | WAO6 HARD AI·조우 투입 25분 정상 (점유 편대 현황판·해제 시각, 출격 이륙·이양, 임무 시작) |
 
+### 8.3 조각 C3 검증 결과 (2026-12-13)
+
+| 항목 | 결과 |
+|---|---|
+| 테스트 | 557개 전부 통과 (새 3: 버스의 스트립·현황판이 코어 상태와 같음(WAO1 전 세션, 60 s마다), `track_info` 필드가 예전 직접 읽기와 같음, 바뀌지 않으면 재발행 안 함) |
+| 골든 검사 | **48/48 기록 단위 동일** (개편 전 코드 대비) |
+| 계약 | 헤드리스 3개 사례(WAO6 SURGE 실측 민항, 오후 KT-1, WAO3 조우)에서 스트립 204,984건·MOA 상태 137건 전부 CDR 직렬화 통과 |
+| 속도 | 읽는 쪽 없음: SURGE 90분 9.0 s → 10.1 s, 가장 긴 리플레이 146.2 s → 148.7 s. 스트립을 받는 쪽이 붙으면 헤드리스가 50~80% 느려짐(Python CDR, T15 때문에 거의 매 틱 발행) |
+| 콘솔 | WAO1 HARD AI 40분, 선택 항적 패널(소유·제의·MOA·계획 MOA·CDCM·임무 시간) 정상 |
+
 ## 9. 남은 위험
 
-* 조각 C3: 화면(`ui/`)과 AI 에이전트가 `Operations`의 사전·객체를 직접 읽는다. `FlightStrip`·`MoaState`를 내보내도 읽는 쪽을 바꾸는 일은 0-4(화면)·0-5(에이전트)와 겹치므로, C3는 코어가 내보내는 것과 그 내용이 화면이 쓰는 값과 같은지 검사하는 데까지로 한다.
+* 화면(`ui/`)과 AI 에이전트는 아직 `Operations`의 사전·객체(현황판·출격·이양)를 직접 읽는 곳이 많다(데이터 블록·관측만 스트립 경유). 0-4·0-5에서 버스 구독으로 바꾼다.
+* 스트립 발행량: T15 때문에 공중 비행은 거의 매 틱 스트립을 다시 낸다. 화면 프로세스가 Python으로 구독하면 CDR 비용이 크다(8.3). 0-3에서 허가값·연료를 코어 비행자료로 옮기면 바뀔 때만 발행된다. 그 전에 화면을 분리하면 발행 주기를 레이더 주기(수 초)로 묶는 방안을 검토한다.
 * `Sortie` 객체를 시뮬레이터와 코어가 함께 쓰는 동안(T12)은 경계 검사가 소스 검사에 그친다. C3에서 나눈다.
 * 상태 변화 이벤트(`TURN_STARTED` 등)와 명령 완료(`COMPLETED`)는 실제값에서 나온다. 조각 B·E에서는 시뮬레이터 쪽 이벤트로 두고, 운용에서 항적으로 판정할지는 0-3에서 정한다.

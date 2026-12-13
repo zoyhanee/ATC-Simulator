@@ -24,6 +24,7 @@ from operations.runway import (
 from operations.position_names import ACC_POSITION, departure_position  # noqa: F401 (re-exported)
 from operations.sortie import Sortie, SortieStatus
 from operations.coordination import CoordinationLink
+from operations.flight_data import FlightDataPublisher, strip_fields, strip_for
 from sim.positions import SimulatedPositions
 from sim.traffic import SimulatedTraffic
 from runtime.sim_event import EventKind, SimEvent
@@ -166,6 +167,8 @@ class Operations:
         self.coordination = CoordinationLink(self)
         self.positions = SimulatedPositions(self)
         self.traffic = SimulatedTraffic(self)
+        # flight strips / MOA board as messages (slice C3)
+        self.flight_data = FlightDataPublisher(self)
         self.now = 0.0
         self.tick = 0
         self._sortie_by_aircraft: dict[UUID, Sortie] = {}
@@ -943,35 +946,32 @@ class Operations:
     # ------------------------------------------------------------------
 
     def track_info(self, aircraft: Aircraft) -> TrackInfo:
-        sortie = self.sortie_for(aircraft.id)
+        """
+        Data block / observation of a track: the core's flight-data
+        fields come from its FlightStrip (operations.flight_data), the
+        surveillance fields from the track itself.
+        """
+
+        core = strip_fields(strip_for(self, aircraft))
         return TrackInfo(
             callsign=aircraft.callsign,
             category=aircraft.category.value,
             aircraft_type=aircraft.aircraft_type,
             formation_size=aircraft.formation_size,
-            owner=self.handoff.owner(aircraft.id),
-            offered_to=self.handoff.offered_to(aircraft.id),
-            offered_at=self.handoff.offered_at(aircraft.id),
             nav_mode=aircraft.nav_mode.value,
             holding_fix=aircraft.holding.fix_id if aircraft.holding else None,
             fuel_minutes=aircraft.state.fuel_minutes,
-            planned_moa=sortie.planned_moa if sortie else None,
-            assigned_moa=sortie.assigned_moa if sortie else None,
-            sortie_status=sortie.status.value if sortie else None,
-            base_id=sortie.base_id if sortie else None,
-            identity=self.identity_of(aircraft.id),
             origin=aircraft.metadata.get("origin"),
             destination=aircraft.metadata.get("destination"),
-            sortie_kind=sortie.kind if sortie else None,
-            destination_base=sortie.destination_base if sortie else None,
-            next_position=self.next_position(aircraft.id) if sortie else None,
-            mission_duration_s=sortie.mission_duration_s if sortie else None,
-            cdcm_responsible=self.cdcm_responsible(sortie) if sortie else None,
-            commit_target=self.callsign_for(self.commits[aircraft.id]) if aircraft.id in self.commits else None,
             track_source="ADSB" if "adsb_hex" in aircraft.metadata else "SIM",
             adsb_hex=aircraft.metadata.get("adsb_hex"),
             report_time=aircraft.metadata.get("adsb_report_time"),
+            **core,
         )
+
+    def publish_flight_data(self, world: World) -> None:
+        """End of tick: changed flight strips and MOA states on the engine bus."""
+        self.flight_data.publish(world, self.coordination.bus)
 
     def all_sorties_done(self) -> bool:
         return all(

@@ -294,6 +294,9 @@ class SimulationEngine:
 
         # entity relationships (every radar sweep)
         self.world.relationships.maybe_update(self)
+        publish = getattr(self.world.operations, "publish_flight_data", None)
+        if callable(publish):
+            publish(self.world)
 
         domain_events = self.world.drain_events()
 
