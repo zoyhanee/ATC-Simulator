@@ -18,7 +18,7 @@ from atc.v1 import (  # noqa: E402  (generated)
     AltitudeParams, Candidate, ClearedValues, Command, CommandBody, CommandKind, ControlInput, Decision,
     Event, EventCategory, FixRef, FlightKind, FlightStatus, FlightStrip, Category, HeadingParams, HoldParams,
     MoaState, NavMode, NoParams, Objective, Origin, PlotBatch, ReassignMoaParams, Stamp, StcaAlert,
-    SystemTrackBatch, TurnDirection,
+    SetIdentityParams, SystemTrackBatch, TurnDirection,
 )
 
 S = Stamp(tick=1200, time_s=1200.0)
@@ -67,10 +67,11 @@ def samples() -> dict:
             heading=HeadingParams(heading_deg=120.0, turn_direction=TurnDirection.TURN_RIGHT))),
         Command(callsign="FALCON B", body=CommandBody(altitude=AltitudeParams(altitude_ft=24000.0))),
         Command(callsign="FALCON B", body=CommandBody(hold=HoldParams(
-            fix=FixRef(identifier="M1-HL", lat_deg=36.1, lon_deg=127.9), inbound_course_deg=None, leg_s=60.0,
+            fix=FixRef(identifier="M1-HL", lat_deg=36.1, lon_deg=127.9, alt_ft=0.0), inbound_course_deg=None, leg_s=60.0,
             right_turns=True, speed_kt=None))),
         Command(callsign="FALCON C", body=CommandBody(
             discriminator=CommandKind.CMD_ACCEPT_HANDOFF, value=NoParams(reserved=0))),
+        Command(callsign="KAL123", body=CommandBody(set_identity=SetIdentityParams(code="AUTO"))),
     ]
     return {
         "PlotBatch": plot_batch(N),
@@ -86,7 +87,8 @@ def samples() -> dict:
                                second_track=42, time_to_los_s=85.0, cpa_distance_nm=2.1, vertical_at_cpa_ft=300.0,
                                current_distance_nm=14.0, first_alert_s=1190.0, held=False),
         "ControlInput": ControlInput(stamp=S, input_id="hmi-1:42", issuer="WAO6", origin=Origin.ORIGIN_AI,
-                                     decision=[decision], commands=commands),
+                                     decision=[decision], commands=commands, agent="RuleBasedWAO",
+                                     decision_ref=None),
         "Event": Event(stamp=S, event_id="1200.3", kind="COMMAND_EXECUTED", category=EventCategory.EC_COMMAND,
                        source="WAO6", target="FALCON A", cause="1200.1", data_json='{"command_id": "1200.c1"}'),
     }

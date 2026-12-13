@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from commands.base_command import BaseCommand
+from sim import pilot  # the pseudo-pilot flies cleared commands (slice B)
 from knowledge.geodesy import initial_bearing_deg
 from knowledge.nav_mode import NavMode
 from knowledge.route import Route
@@ -29,16 +30,9 @@ class DirectToCommand(BaseCommand):
 
     def execute(self, world: World) -> None:
         aircraft = self.get_aircraft(world)
-
         if aircraft is None:
             return
-
-        aircraft.navigation = RouteNavigation(
-            route=Route(legs=[RouteLeg(start=None, end=self.fix)]),
-        )
-        aircraft.nav_mode = NavMode.LNAV
-        aircraft.holding = None
-        aircraft.state.turn_direction = None
+        pilot.direct_to(aircraft, self.fix)
 
 
 @dataclass(slots=True)
@@ -58,12 +52,9 @@ class ResumeNavigationCommand(BaseCommand):
 
     def execute(self, world: World) -> None:
         aircraft = self.get_aircraft(world)
-
         if aircraft is None:
             return
-
-        aircraft.nav_mode = NavMode.LNAV
-        aircraft.holding = None
+        pilot.resume_navigation(aircraft)
 
 
 @dataclass(slots=True)
@@ -90,28 +81,6 @@ class HoldCommand(BaseCommand):
 
     def execute(self, world: World) -> None:
         aircraft = self.get_aircraft(world)
-
         if aircraft is None:
             return
-
-        inbound = self.inbound_course
-
-        if inbound is None:
-            inbound = initial_bearing_deg(
-                aircraft.state.location,
-                self.fix.location,
-            )
-
-        aircraft.holding = HoldingPattern(
-            fix_id=self.fix.identifier,
-            fix=self.fix.location,
-            inbound_course=inbound % 360.0,
-            leg_seconds=self.leg_seconds,
-            right_turns=self.right_turns,
-        )
-        aircraft.nav_mode = NavMode.HOLD
-
-        if self.speed is not None:
-            aircraft.state.cruise_speed = False
-            aircraft.state.target_mach = None
-            aircraft.state.target_speed = self.speed
+        pilot.hold(aircraft, self.fix, self.inbound_course, self.leg_seconds, self.right_turns, self.speed)

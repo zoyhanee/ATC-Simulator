@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from commands.base_command import BaseCommand
+from sim import pilot  # the pseudo-pilot flies cleared commands (slice B)
 from knowledge.nav_mode import NavMode
 from runtime.world import World
 
@@ -38,16 +39,8 @@ class HeadingCommand(BaseCommand):
 
         self.require_aircraft(world)
 
-    def execute(
-        self,
-        world: World,
-    ) -> None:
+    def execute(self, world: World) -> None:
         aircraft = self.get_aircraft(world)
-
         if aircraft is None:
             return
-
-        aircraft.nav_mode = NavMode.HEADING
-        aircraft.holding = None
-        aircraft.state.target_heading = self.heading
-        aircraft.state.turn_direction = self.turn_direction
+        pilot.fly_heading(aircraft, self.heading, self.turn_direction)

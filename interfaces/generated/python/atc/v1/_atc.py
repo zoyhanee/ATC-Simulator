@@ -29,7 +29,7 @@ MoaId = types.typedef['atc.v1.MoaId', types.bounded_str[12]]
 BaseId = types.typedef['atc.v1.BaseId', types.bounded_str[8]]
 AircraftType = types.typedef['atc.v1.AircraftType', types.bounded_str[8]]
 Id = types.typedef['atc.v1.Id', types.bounded_str[32]]
-IdentityCode = types.typedef['atc.v1.IdentityCode', types.bounded_str[2]]
+IdentityCode = types.typedef['atc.v1.IdentityCode', types.bounded_str[4]]
 
 @dataclass
 @annotate.appendable
@@ -418,6 +418,7 @@ class FixRef(idl.IdlStruct, typename="atc.v1.FixRef"):
     identifier: types.bounded_str[16]
     lat_deg: types.float64
     lon_deg: types.float64
+    alt_ft: 'atc.v1.Feet'
 
 
 @dataclass
@@ -565,6 +566,8 @@ class ControlInput(idl.IdlStruct, typename="atc.v1.ControlInput"):
     origin: 'atc.v1.Origin'
     decision: types.sequence['atc.v1.Decision', 1]
     commands: types.sequence['atc.v1.Command']
+    agent: Optional[types.bounded_str[48]]
+    decision_ref: Optional['atc.v1.Id']
 
 @annotate.final
 class CommandStatus(idl.IdlEnum, typename="atc.v1.CommandStatus", default="CS_VALIDATED"):

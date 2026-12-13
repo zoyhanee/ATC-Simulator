@@ -1,7 +1,7 @@
 # 21. 0-2 엔진 분리 설계 — 시뮬레이터 ↔ 코어
 
 * 작성일: 2026-12-13
-* 상태: 진행 중 — 조각 A 완료 (2026-12-13), 다음 조각 B
+* 상태: 진행 중 — 조각 A·B 완료 (2026-12-13), 다음 조각 C
 * 상위 문서: [20. 시스템 구조 개편 계획](20_system_reform.md) 6장 0-2
 * 관련: [ADR-0002 DDS](../decisions/ADR-0002-dds-middleware.md), [메시지 계약](../../interfaces/README.md)
 * 브랜치: `refactor/phase0-split`
@@ -22,7 +22,7 @@
 | 패키지 | 쪽 | 내용 |
 |---|---|---|
 | `bus/` | 공통 | 메시지 버스. `bus.v1`(생성된 IDL 타입), `bus.topics`(토픽 이름·타입), `InProcessBus` |
-| `sim/` | 시뮬레이터 | 실제값을 다루는 부품. 조각 A: `sim.radar_plots.RadarPlotGenerator` |
+| `sim/` | 시뮬레이터 | 실제값을 다루는 부품. 조각 A: `sim.radar_plots.RadarPlotGenerator`, 조각 B: `sim.pilot.PseudoPilot` |
 | `core/` | 운용 코어 | 메시지만 보고 동작하는 부품. 조각 A: `core.tracker.RadarTracker` (1단계에서 C++로 이식할 대상) |
 | 기존 패키지 | — | 조각이 진행되면서 `sim/`·`core/`로 옮겨 간다. 옮기는 동안은 기존 API를 파사드로 유지한다 |
 
@@ -65,6 +65,9 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | T5 | `RadarPlotGenerator` | 처음 잡히는 표적은 가장 가까운 사이트가 회전과 무관하게 즉시 플롯(코어 항적 유무를 시뮬레이터가 흉내) | 실제처럼 다음 회전에서 탐지, 또는 유지 결정 |
 | T6 | `PlotBatch.vertical_rate_fpm` | 기준 플롯이 없을 때 쓰는 수직율을 실제값에서 줌(Mode S 보고 모델) | 유지 여부 결정 |
 | T7 | `PlotBatch.heading_deg`·`ground_speed_kt` | 플롯에 잡음 섞인 실제 방향·속도를 실음(CAT048에는 없음) | 추적기가 위치 변화로 추정 |
+| T8 | `ControlBoundary.process` (조각 B) | 명령 검증(항공기 존재, 상승 한도·속도 범위, 현재 고도의 마하 환산, 항법 유무)이 시뮬레이터 항공기를 읽음 | 코어 비행자료(기종 성능·항적 고도)로 검증 |
+| T9 | `AircraftLabels` (조각 B) | 호출부호 없는 항공기(예전 데모·시험)는 ID 앞 8자리로 부름 | 모든 항공기가 비행계획 호출부호를 가짐 |
+| T10 | `ControlBoundary.receive` (조각 B) | 계약 밖 명령 클래스·계약 한도를 넘는 값은 메시지 없이 예전 경로로 처리(`stats`에 집계) | 계약 확장 또는 거부 |
 
 ## 6. 조각 A: 관측 분리 (구현)
 
@@ -89,7 +92,30 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | 콘솔 | WAO6 HARD AI·조우 투입 15분 화면 정상 (항적·데이터블록·이력·현황판·이벤트) |
 | 코어 경계 | `core/test/test_boundary.py`: `core/`는 시뮬레이터·기존 엔진 패키지를 import하지 않음 |
 
-## 7. 남은 위험
+## 7. 조각 B: 명령 분리 (구현)
+
+```text
+화면·에이전트 명령 ──▶ ControlInput (bus) ──▶ 코어: 해석·검증·권한 ──┬─ 비행 지시 ──▶ ClearanceIssued (bus) ──▶ PseudoPilot (sim)
+                                                              └─ MCRC 명령(이양·MOA·식별·Commit) ──▶ 운용 상태에 반영
+                                           코어 ──▶ ControlResult (bus)
+```
+
+* `runtime/control_boundary.py`: `CommandCodec`(14종 명령 ↔ `v1.Command`, 무손실), `AircraftLabels`(ID ↔ 호출부호), `ControlBoundary`(엔진의 명령 경로).
+* 엔진은 메시지에서 **다시 만든 명령**으로 검증·기록·이벤트를 만든다. 그래서 메시지에 빠진 정보가 있으면 골든 검사에서 바로 드러난다. 기존 API 호환을 위해 결과(`last_command_results`)는 제출된 원래 객체를 가리키고, `command_id`·`status`도 원래 객체에 옮겨 적는다.
+* `sim/pilot.py`: 비행 지시를 항공기 목표값으로 바꾸는 코드는 여기 한 곳뿐이다(`PseudoPilot.apply`). 기존 명령 클래스의 `execute()`도 같은 함수를 부른다.
+* 계약 변경(`@appendable`, 끝에 추가): `ControlInput.agent`(입력 주체), `ControlInput.decision_ref`(앞서 보낸 결정 id), `FixRef.alt_ft`. `IdentityCode`는 `AUTO`를 담도록 4자로 늘렸다.
+* `ClearanceIssued.command_id`는 코어가 곧 기록할 명령 id(`CommandRegistry.peek_id`)다.
+
+### 7.1 조각 B 검증 결과 (2026-12-13)
+
+| 항목 | 결과 |
+|---|---|
+| 테스트 | 544개 전부 통과 (새 8: 명령 경계 5, 모의 조종사 3) |
+| 골든 검사 | **47/47 기록 단위 동일** (개편 전 코드 대비) |
+| 메시지 경로 사용 | 리플레이 명령 344건, 헤드리스 WAO6 64건 전부 메시지 경로 (예전 경로·인코딩 실패 0건) |
+| 콘솔 | WAO1 HARD AI·조우 투입 20분 정상 (AI 이양·직항·분리 조치 반영) |
+
+## 8. 남은 위험
 
 * 조각 C(`operations/operations.py`, 1,204줄)는 출격 생성과 현황판이 한 함수 안에서 얽혀 있다. 함수 단위로 먼저 나눈 뒤 메시지 경계를 세운다.
 * 상태 변화 이벤트(`TURN_STARTED` 등)와 명령 완료(`COMPLETED`)는 실제값에서 나온다. 조각 B·E에서는 시뮬레이터 쪽 이벤트로 두고, 운용에서 항적으로 판정할지는 0-3에서 정한다.

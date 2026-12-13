@@ -1,0 +1,283 @@
+"""
+Control boundary (phase 0-2 slice B, docs/architecture/21_phase0_engine_split.md).
+
+Every command crosses the message contract on its way to the core and,
+once cleared, on its way to the simulator:
+
+    console / agent command
+      -> ControlInput (bus)                     encode: callsign, issuer, agent, decision, parameters
+      -> core: decode, validate, authorize      (truth bridge T8: checks still read the simulated aircraft)
+      -> flight clearance: ClearanceIssued (bus) -> sim.pilot.PseudoPilot flies it
+         MCRC command (hand-off, MOA, identity, commit): applied to the operational state
+      -> ControlResult (bus)
+
+The core works on the command decoded from its message, so the message
+must carry everything that decides the outcome and the log. For the
+legacy API the engine still reports results against the submitted
+command object (SimulationEngine.last_command_results).
+
+Aircraft are named by callsign. An aircraft without one (legacy demo
+scenarios, tests) is named by the first 8 hex digits of its id - as the
+session log already names it (truth bridge T9). Command classes outside
+the contract go the legacy way, without messages (T10).
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from bus import topics, v1
+from commands.altitude_command import AltitudeCommand
+from commands.command_result import CommandResult
+from commands.heading_command import HeadingCommand
+from commands.identity_command import SetIdentityCommand
+from commands.mcrc_commands import (
+    AcceptHandoffCommand, CancelCommitCommand, CommitCommand, OfferHandoffCommand, ReassignMOACommand,
+)
+from commands.navigation_commands import DirectToCommand, HoldCommand, ResumeNavigationCommand
+from commands.speed_command import ResumeCruiseCommand, SpeedCommand
+from commands.vertical_speed_command import VerticalSpeedCommand
+from knowledge.location import Location
+from knowledge.waypoint import Waypoint
+from sim.pilot import FLIGHT_KINDS, TURN_DIRECTIONS, PseudoPilot, waypoint
+
+K = v1.CommandKind
+TURN_KINDS = {value: key for key, value in TURN_DIRECTIONS.items()}
+REASON_MAX = 128
+
+
+class AircraftLabels:
+    """Aircraft id <-> callsign (T9: the id's first 8 hex digits when it has none)."""
+
+    def __init__(self, world):
+        self.world = world
+
+    def label(self, aircraft_id) -> str:
+        operations = self.world.operations
+        if operations is not None:
+            return operations.callsign_for(aircraft_id)
+        entity = self.world.get_entity(aircraft_id) if isinstance(aircraft_id, UUID) else None
+        callsign = getattr(entity, "callsign", "") or ""
+        return callsign or str(aircraft_id)[:8]
+
+    def find(self, label: str):
+        """The flying aircraft of that label (the inverse of label(); the first one on a duplicate)."""
+        for aircraft in self.world.aircraft():
+            if self.label(aircraft.id) == label:
+                return aircraft
+        return None
+
+    def resolve(self, label: str) -> UUID:
+        aircraft = self.find(label)
+        if aircraft is not None:
+            return aircraft.id
+        operations = self.world.operations
+        if operations is not None:
+            return operations.aircraft_id_for(label)
+        return uuid5(NAMESPACE_URL, f"atc-sim/unknown/{label}")
+
+
+def _fix_ref(fix: Waypoint) -> v1.FixRef:
+    loc = fix.location
+    return v1.FixRef(identifier=fix.identifier, lat_deg=loc.latitude, lon_deg=loc.longitude, alt_ft=loc.altitude)
+
+
+class CommandCodec:
+    """Legacy command objects <-> v1.Command (lossless for the 14 command types)."""
+
+    def __init__(self, labels: AircraftLabels):
+        self.labels = labels
+
+    # -- encode ----------------------------------------------------------
+
+    def body(self, command) -> v1.CommandBody:
+        name = type(command).__name__
+        if name == "HeadingCommand":
+            return v1.CommandBody(heading=v1.HeadingParams(
+                heading_deg=command.heading, turn_direction=TURN_KINDS[command.turn_direction]))
+        if name == "AltitudeCommand":
+            return v1.CommandBody(altitude=v1.AltitudeParams(altitude_ft=command.altitude))
+        if name == "SpeedCommand":
+            return v1.CommandBody(speed=v1.SpeedParams(ground_speed_kt=command.ground_speed, mach=command.mach))
+        if name == "VerticalSpeedCommand":
+            return v1.CommandBody(vertical_speed=v1.VerticalSpeedParams(vertical_speed_fpm=command.vertical_speed))
+        if name == "DirectToCommand":
+            return v1.CommandBody(direct_to=v1.DirectToParams(fix=_fix_ref(command.fix)))
+        if name == "HoldCommand":
+            return v1.CommandBody(hold=v1.HoldParams(
+                fix=_fix_ref(command.fix), inbound_course_deg=command.inbound_course, leg_s=command.leg_seconds,
+                right_turns=command.right_turns, speed_kt=command.speed))
+        if name == "OfferHandoffCommand":
+            return v1.CommandBody(offer_handoff=v1.OfferHandoffParams(to_position=command.to_position))
+        if name == "ReassignMOACommand":
+            return v1.CommandBody(reassign_moa=v1.ReassignMoaParams(
+                moa_id=command.moa_id, reason=command.reason, expected_wait_s=command.expected_wait_s))
+        if name == "CommitCommand":
+            target = command.target_id if isinstance(command.target_id, UUID) else UUID(str(command.target_id))
+            return v1.CommandBody(commit=v1.CommitParams(target=self.labels.label(target)))
+        if name == "SetIdentityCommand":
+            return v1.CommandBody(set_identity=v1.SetIdentityParams(code=command.code))
+        kind = {
+            "ResumeCruiseCommand": K.CMD_RESUME_CRUISE, "ResumeNavigationCommand": K.CMD_RESUME_NAV,
+            "AcceptHandoffCommand": K.CMD_ACCEPT_HANDOFF, "CancelCommitCommand": K.CMD_CANCEL_COMMIT,
+        }[name]                                   # KeyError: outside the contract (T10)
+        return v1.CommandBody(discriminator=kind, value=v1.NoParams(reserved=0))
+
+    def command(self, command) -> v1.Command:
+        return v1.Command(callsign=self.labels.label(command.aircraft_id), body=self.body(command))
+
+    def control_input(self, command, stamp: v1.Stamp, input_id: str) -> v1.ControlInput:
+        agent = getattr(command, "origin", None)
+        origin = (v1.Origin.ORIGIN_SYSTEM if agent is None
+                  else v1.Origin.ORIGIN_HUMAN if agent == "HUMAN" else v1.Origin.ORIGIN_AI)
+        return v1.ControlInput(
+            stamp=stamp, input_id=input_id, issuer=command.issuer or "", origin=origin, decision=[],
+            commands=[self.command(command)], agent=agent, decision_ref=getattr(command, "decision_id", None),
+        )
+
+    # -- decode ----------------------------------------------------------
+
+    def decode(self, message: v1.ControlInput) -> list:
+        issuer = message.issuer or None
+        out = []
+        for cmd in message.commands:
+            command = self.legacy(cmd, issuer)
+            if message.agent is not None:
+                command.origin = message.agent
+            if message.decision_ref is not None:
+                command.decision_id = message.decision_ref
+            out.append(command)
+        return out
+
+    def legacy(self, cmd: v1.Command, issuer: str | None):
+        aircraft_id = self.labels.resolve(cmd.callsign)
+        kind = cmd.body.discriminator
+        p = cmd.body.value
+        if kind == K.CMD_HEADING:
+            return HeadingCommand(aircraft_id=aircraft_id, heading=p.heading_deg,
+                                  turn_direction=TURN_DIRECTIONS[p.turn_direction], issuer=issuer)
+        if kind == K.CMD_ALTITUDE:
+            return AltitudeCommand(aircraft_id=aircraft_id, altitude=p.altitude_ft, issuer=issuer)
+        if kind == K.CMD_SPEED:
+            return SpeedCommand(aircraft_id=aircraft_id, ground_speed=p.ground_speed_kt, mach=p.mach, issuer=issuer)
+        if kind == K.CMD_RESUME_CRUISE:
+            return ResumeCruiseCommand(aircraft_id=aircraft_id, issuer=issuer)
+        if kind == K.CMD_VERTICAL_SPEED:
+            return VerticalSpeedCommand(aircraft_id=aircraft_id, vertical_speed=p.vertical_speed_fpm, issuer=issuer)
+        if kind == K.CMD_DIRECT_TO:
+            return DirectToCommand(aircraft_id=aircraft_id, fix=waypoint(p.fix), issuer=issuer)
+        if kind == K.CMD_HOLD:
+            return HoldCommand(aircraft_id=aircraft_id, fix=waypoint(p.fix), inbound_course=p.inbound_course_deg,
+                               leg_seconds=p.leg_s, right_turns=p.right_turns, speed=p.speed_kt, issuer=issuer)
+        if kind == K.CMD_RESUME_NAV:
+            return ResumeNavigationCommand(aircraft_id=aircraft_id, issuer=issuer)
+        if kind == K.CMD_ACCEPT_HANDOFF:
+            return AcceptHandoffCommand(aircraft_id=aircraft_id, issuer=issuer)
+        if kind == K.CMD_OFFER_HANDOFF:
+            return OfferHandoffCommand(aircraft_id=aircraft_id, to_position=p.to_position, issuer=issuer)
+        if kind == K.CMD_REASSIGN_MOA:
+            return ReassignMOACommand(aircraft_id=aircraft_id, moa_id=p.moa_id, reason=p.reason,
+                                      expected_wait_s=p.expected_wait_s, issuer=issuer)
+        if kind == K.CMD_COMMIT:
+            return CommitCommand(aircraft_id=aircraft_id, target_id=self.labels.resolve(p.target), issuer=issuer)
+        if kind == K.CMD_CANCEL_COMMIT:
+            return CancelCommitCommand(aircraft_id=aircraft_id, issuer=issuer)
+        if kind == K.CMD_SET_IDENTITY:
+            return SetIdentityCommand(aircraft_id=aircraft_id, code=p.code, issuer=issuer)
+        raise ValueError(f"unknown command kind {kind}")
+
+
+class ControlBoundary:
+    """
+    The engine's command path through the bus (in one process until slice F):
+    receive() -> process() -> settle() for every queued command.
+    """
+
+    def __init__(self, world, bus, processor, registry, clock):
+        self.world = world
+        self.bus = bus
+        self.processor = processor
+        self.registry = registry
+        self.clock = clock
+        self.labels = AircraftLabels(world)
+        self.codec = CommandCodec(self.labels)
+        self.pilot = PseudoPilot(self.labels.find)              # simulator side
+        self._inputs = bus.reader(topics.CONTROL_INPUT)          # core side
+        self._clearances = bus.reader(topics.CLEARANCE)          # simulator side
+        self._messages: dict[int, tuple[str, v1.Command]] = {}  # id(decoded command) -> (input id, message)
+        self._seq = (-1, 0)
+        self.stats: Counter = Counter()
+
+    def reset(self) -> None:
+        self._inputs.take()
+        self._clearances.take()
+        self._messages.clear()
+        self._seq = (-1, 0)
+
+    def _stamp(self) -> v1.Stamp:
+        return v1.Stamp(tick=self.clock.tick, time_s=self.clock.time)
+
+    def _input_id(self) -> str:
+        tick, n = self._seq
+        n = n + 1 if tick == self.clock.tick else 1
+        self._seq = (self.clock.tick, n)
+        return f"{self.clock.tick}.i{n}"
+
+    def receive(self, command):
+        """The command as the core receives it: encoded, sent, decoded."""
+        try:
+            message = self.codec.control_input(command, self._stamp(), self._input_id())
+            self.bus.publish(topics.CONTROL_INPUT, message)
+            (received,) = self._inputs.take()
+            (decoded,) = self.codec.decode(received)
+        except KeyError:
+            self.stats["legacy"] += 1                            # T10: outside the contract
+            return command
+        except Exception:  # noqa: BLE001 - e.g. a string longer than the contract allows
+            self._inputs.take()
+            self.stats["unencodable"] += 1                       # T10: never abort the tick
+            return command
+        self._messages[id(decoded)] = (received.input_id, received.commands[0])
+        self.stats["messages"] += 1
+        return decoded
+
+    def process(self, command) -> CommandResult:
+        """Validate and authorize (core); a flight clearance goes to the pseudo-pilot (simulator)."""
+        entry = self._messages.get(id(command))
+        try:
+            if entry is None:
+                return self.processor.process(command)              # T10: legacy path
+            message = entry[1]
+            self.processor.check(command)
+            if message.body.discriminator in FLIGHT_KINDS:
+                self.bus.publish(topics.CLEARANCE, v1.ClearanceIssued(
+                    stamp=self._stamp(), command_id=self.registry.peek_id(self.clock.tick), command=message))
+                for clearance in self._clearances.take():
+                    self.pilot.apply(clearance)
+            else:
+                command.execute(self.world)
+            return CommandResult(success=True, command=command)
+        except Exception as exc:  # noqa: BLE001 - recorded like the legacy engine
+            return CommandResult(success=False, command=command, error=str(exc))
+
+    def settle(self, submitted, handled, result: CommandResult) -> None:
+        """After the core recorded the command: reply (ControlResult), mirror ids onto the submitted object."""
+        if handled is not submitted:
+            for name in ("command_id", "status"):
+                if hasattr(handled, name):
+                    setattr(submitted, name, getattr(handled, name))
+        entry = self._messages.pop(id(handled), None)
+        if entry is None:
+            return
+        input_id, message = entry
+        self.bus.publish(topics.CONTROL_RESULT, v1.ControlResult(
+            stamp=self._stamp(), input_id=input_id, issuer=getattr(handled, "issuer", None) or "",
+            decision_event_id="",
+            outcomes=[v1.CommandOutcome(
+                command_id=getattr(handled, "command_id", "") or "", kind=message.body.discriminator,
+                callsign=message.callsign,
+                status=v1.CommandStatus.CS_ACKNOWLEDGED if result.success else v1.CommandStatus.CS_REJECTED,
+                reason=(result.error or "")[:REASON_MAX],
+            )],
+        ))

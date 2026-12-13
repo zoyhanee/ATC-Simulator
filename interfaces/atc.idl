@@ -33,7 +33,7 @@ module v1 {
   typedef string<8>  BaseId;        // "RKTN"
   typedef string<8>  AircraftType;  // "F-16", "KT-1", "A320"
   typedef string<32> Id;            // 결정적 id: 이벤트 "<tick>.<n>", 명령 "<tick>.c<n>", 결정 id
-  typedef string<2>  IdentityCode;  // F A J N H S K P U C R (knowledge/identity.py)
+  typedef string<4>  IdentityCode;  // F A J N H S K P U C R I T (knowledge/identity.py), AUTO = 자동 식별로 복귀
 
   @appendable struct Stamp {
     int64   tick;                   // 1초 처리 주기 번호
@@ -331,6 +331,7 @@ module v1 {
     string<16> identifier;
     double     lat_deg;
     double     lon_deg;
+    Feet       alt_ft;
   };
 
   @appendable struct HeadingParams       { DegTrue heading_deg; TurnDirection turn_direction; };
@@ -402,6 +403,8 @@ module v1 {
     Origin                origin;
     sequence<Decision, 1> decision;
     sequence<Command>     commands;
+    @optional string<48>  agent;             // 입력을 만든 주체 ("HUMAN", "RuleBasedWAO" ...)
+    @optional Id          decision_ref;      // 앞서 보낸 결정에 속한 명령이면 그 decision_id
   };
 
   enum CommandStatus {

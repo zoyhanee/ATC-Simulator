@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from commands.base_command import BaseCommand
+from sim import pilot  # the pseudo-pilot flies cleared commands (slice B)
 from runtime.world import World
 
 
@@ -35,13 +36,8 @@ class AltitudeCommand(BaseCommand):
                 f"Altitude exceeds service ceiling ({ceiling:.0f} ft)."
             )
 
-    def execute(
-        self,
-        world: World,
-    ) -> None:
+    def execute(self, world: World) -> None:
         aircraft = self.get_aircraft(world)
-
         if aircraft is None:
             return
-
-        aircraft.state.target_altitude = self.altitude
+        pilot.climb_descend(aircraft, self.altitude)

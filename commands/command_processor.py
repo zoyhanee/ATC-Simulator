@@ -31,6 +31,19 @@ class CommandProcessor:
 
         return self._success_result(command)
 
+    def check(
+        self,
+        command: BaseCommand,
+    ) -> None:
+        """
+        Validate and authorize without executing: on the control
+        boundary (runtime.control_boundary) the simulator's
+        pseudo-pilot executes the cleared flight commands.
+        """
+
+        self._validate(command)
+        self._authorize(command)
+
     def _validate(
         self,
         command: BaseCommand,

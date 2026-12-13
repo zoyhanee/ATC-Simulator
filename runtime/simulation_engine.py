@@ -20,7 +20,9 @@ from knowledge.nav_mode import NavMode
 from navigation.navigation_follower import NavigationFollower
 from navigation.route_tracker import RouteTracker
 from physics.aircraft_dynamics import AircraftDynamics
+from bus import InProcessBus
 from runtime.clock import SimulationClock
+from runtime.control_boundary import ControlBoundary
 from runtime.event import BaseEvent
 from runtime.event_processor import EventProcessor
 from runtime.observation import Observation
@@ -90,6 +92,16 @@ class SimulationEngine:
 
     # Optional callable(step_result) e.g. a JSONL session recorder.
     recorder: Callable[[SimulationStepResult], None] | None = None
+
+    # message bus between the core and the simulator (phase 0-2);
+    # None: an InProcessBus of the engine's own
+    bus: Any = None
+
+    # command path through the bus (runtime.control_boundary)
+    control: Any = field(
+        default=None,
+        init=False,
+    )
 
     scheduler: Scheduler = field(
         init=False,
@@ -202,6 +214,16 @@ class SimulationEngine:
         )
 
         self.command_queue = CommandQueue()
+
+        if self.bus is None:
+            self.bus = InProcessBus()
+        self.control = ControlBoundary(
+            world=self.world,
+            bus=self.bus,
+            processor=self.command_processor,
+            registry=self.command_log,
+            clock=self.clock,
+        )
 
         self._initialize_scenario()
         self._initialize_controller()
@@ -470,21 +492,25 @@ class SimulationEngine:
 
     def _process_commands(self) -> None:
         """
-        Process all queued commands. A failing command is recorded
-        as a failed CommandResult (and a COMMAND_REJECTED event);
-        processing continues with the next command.
+        Process all queued commands through the control boundary
+        (runtime.control_boundary, phase 0-2 slice B): each is sent to
+        the core as a ControlInput message and handled as decoded from
+        it; a cleared flight command is flown by the simulator's
+        pseudo-pilot (ClearanceIssued). A failing command is recorded as
+        a failed CommandResult (and a COMMAND_REJECTED event);
+        processing continues with the next command. Results name the
+        command object that was submitted.
         """
 
         self.last_command_results.clear()
 
         while not self.command_queue.empty():
-            command = self.command_queue.pop()
+            submitted = self.command_queue.pop()
+            command = self.control.receive(submitted)
             receiver = self._receiver_of(command)
 
             try:
-                result = self.command_processor.process(
-                    command,
-                )
+                result = self.control.process(command)
             except Exception as exc:  # noqa: BLE001 - recorded
                 result = CommandResult(
                     success=False,
@@ -492,8 +518,12 @@ class SimulationEngine:
                     error=str(exc),
                 )
 
-            self.last_command_results.append(result)
+            self.last_command_results.append(
+                result if command is submitted
+                else CommandResult(success=result.success, command=submitted, error=result.error)
+            )
             self._emit_command_event(result, receiver)
+            self.control.settle(submitted, command, result)
 
     def _receiver_of(self, command) -> str | None:
         """
@@ -862,6 +892,7 @@ class SimulationEngine:
         self.clock.reset()
         self.scheduler.clear()
         self.command_queue.clear()
+        self.control.reset()
         self.last_command_results.clear()
         self.last_conflicts = []
         self.last_predictions = []

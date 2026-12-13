@@ -69,7 +69,8 @@ DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 그래�
 | `operations.moa_board.MOAStatus` | `MoaState` |
 | `conflict.prediction.PredictedConflict` | `StcaAlert` (UUID 대신 호출부호·항적 번호) |
 | `runtime.decision.Decision` | `Decision` (목표는 열거형) |
-| `commands.*Command` 14종 | `Command` = 호출부호 + `CommandBody` 공용체 |
+| `commands.*Command` 14종 | `Command` = 호출부호 + `CommandBody` 공용체 (변환: `runtime/control_boundary.py` `CommandCodec`) |
+| 명령의 `origin`·`decision_id` | `ControlInput.agent`·`ControlInput.decision_ref` |
 | `runtime.command_registry.CommandRecord` | `CommandState`, `ControlResult` |
 | `runtime.sim_event.SimEvent` | `Event` (`data`는 JSON 문자열 그대로) |
 | `operations.day_plan` 편조 | `PlannedFlight` |

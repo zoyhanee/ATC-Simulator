@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from commands.base_command import BaseCommand
+from sim import pilot  # the pseudo-pilot flies cleared commands (slice B)
 from runtime.world import World
 
 
@@ -25,14 +26,8 @@ class VerticalSpeedCommand(BaseCommand):
     ) -> None:
         self.require_aircraft(world)
 
-    def execute(
-        self,
-        world: World,
-    ) -> None:
+    def execute(self, world: World) -> None:
         aircraft = self.get_aircraft(world)
-
         if aircraft is None:
             return
-
-        aircraft.state.target_altitude = None
-        aircraft.state.vertical_speed = self.vertical_speed
+        pilot.assign_vertical_speed(aircraft, self.vertical_speed)
