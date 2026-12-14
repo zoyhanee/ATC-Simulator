@@ -222,7 +222,7 @@ def test_command_window_sends_heading_altitude_speed_in_one_go(app) -> None:
     # C opens the window; before the hand-off it is read-only
     _key(app, pg.K_c, "c")
     app._draw()
-    assert window.visible and window.rect is not None and not window.can_command(target)
+    assert window.visible and window.rect is not None and not window.can_command(app.flight(target.callsign))
     assert app.view.rect.contains(window.rect)
     layout = app.tracks.layout_of(target.callsign)
     assert layout is not None                             # opens beside the selected track
@@ -234,7 +234,7 @@ def test_command_window_sends_heading_altitude_speed_in_one_go(app) -> None:
     labels["ACCEPT K"].action()
     app.step()
     app._draw()
-    assert window.can_command(target)
+    assert window.can_command(app.flight(target.callsign))
     # one transmission: heading, altitude and speed
     for ch in "270L":
         _key(app, 0, ch)
@@ -318,9 +318,10 @@ def test_console_commands_are_recorded_as_human_decisions(app) -> None:
     # a clearance with an explicit intent is one decision for all its commands
     app._draw()
     composer = app.clearance
-    composer.bind(target)
-    composer.nudge_heading(target, 30)
-    composer.nudge_altitude(target, 4000)
+    flight = app.flight(target.callsign)
+    composer.bind(flight)
+    composer.nudge_heading(flight, 30)
+    composer.nudge_altitude(flight, 4000)
     composer.intent = "SEPARATION"
     app.send_clearance()
     result = app.engine.tick()
@@ -342,7 +343,7 @@ def test_cdcm_buttons_and_commit_pick(app) -> None:
         app.step()
         sortie = next((s for s in ops.sorties.values()
                        if s.airborne_time is not None and not s.initial_moa_occupant and s.cdcm_code is None
-                       and app.seen(app.engine.world.get_entity(s.aircraft_id)) is not None), None)
+                       and app.picture.track_of(s.callsign) is not None), None)
         if sortie:
             break
     app.selected = sortie.callsign
@@ -359,7 +360,7 @@ def test_cdcm_buttons_and_commit_pick(app) -> None:
     buttons["COMMIT"].action()
     assert app.commit_pick
     target = next(a for a in app.engine.world.aircraft()
-                  if a.id != sortie.aircraft_id and app.seen(a) is not None)
+                  if a.id != sortie.aircraft_id and app.picture.track_of(a.callsign) is not None)
     app.cmd_commit(target.callsign)
     app.step()
     assert ops.commits.get(sortie.aircraft_id) == target.id and not app.commit_pick

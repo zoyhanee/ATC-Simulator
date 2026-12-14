@@ -96,6 +96,7 @@ from knowledge.identity import IDENTITIES, identity
 from traffic.routes import RouteLookup
 from ui.geodata import load_coastline, project_polygon
 from ui.labels import LabelPlacer, place_text
+from console.flight import ConsoleFlight, console_flight, moa_free_at, moa_reserved_by_other
 from console.picture import ConsolePicture
 from ui.tracks import HistoryDot, PlotRef, TrackRenderer, flight_name
 from ui.display_settings import HISTORY_SECONDS, DisplaySettings
@@ -218,7 +219,7 @@ class ConsoleApp:
         self.selected: str | None = None
         self.commit_pick = False
         self.input_mode: str | None = None
-        self.clearance = ClearanceComposer(observe=self.seen)
+        self.clearance = ClearanceComposer()
         self.command_window = CommandWindow(self)
         self.input_buffer = ""
         self.show_reassign = False
@@ -607,18 +608,20 @@ class ConsoleApp:
     # Event log
     # ------------------------------------------------------------------
 
-    def seen(self, aircraft):
-        """
-        What the controller sees of an aircraft: its state in the last
-        observation (radar plot + flight data), None when there is no
-        radar track or no observation yet. The console never shows the
-        ground truth (phase 0-4b: no fallback to it before the first tick).
-        """
+    def radar_line(self, track) -> str:
+        """The track's last plot: source and site, age, accuracy (console.picture); "" for an IDEAL picture."""
+        if track is None or track.source == v1.TrackSource.TRACK_IDEAL.value:     # the batch carries the enum's value
+            return ""
+        source = {v1.TrackSource.TRACK_ADSB.value: "ADS-B", v1.TrackSource.TRACK_FUSED.value: "FUSED"}.get(
+            track.source, "RADAR")
+        code = self.picture.site_code(track.sac, track.sic) if track.sac or track.sic else None
+        site = f" {code}" if code else ""
+        return f"{source}{site} plot {track.plot_age_s:.0f}s ago  ±{track.sigma_nm:.2f}NM"
 
-        observation = self.engine.last_observation
-        if observation is None:
-            return None
-        return observation.aircraft_states.get(aircraft.id)
+    @property
+    def airspace(self):
+        """Static airspace data (bases, MOAs): Operations.airspace now, a data file in 0-4d."""
+        return self.operations.airspace if self.operations is not None else None
 
     def _log(self, time: float, text: str, color) -> None:
         self.event_log.append((time, text, color))
@@ -753,8 +756,6 @@ class ConsoleApp:
                 continue
             elif event.type == pygame.MOUSEWHEEL and self.command_window.wheel(pygame.mouse.get_pos(), event.y):
                 pass
-            elif event.type == pygame.MOUSEWHEEL and self._clearance_wheel(pygame.mouse.get_pos(), event.y):
-                pass
             elif event.type == pygame.MOUSEWHEEL and self.bay.contains(pygame.mouse.get_pos()):
                 self.bay.wheel(pygame.mouse.get_pos(), event.y)
             elif event.type == pygame.MOUSEWHEEL:
@@ -800,10 +801,9 @@ class ConsoleApp:
             return
         if self.clearance.picking and event.button == 1 and self.view.contains_screen(*event.pos):
             aircraft = self._selected()
-            if aircraft is not None:
+            if aircraft is not None and aircraft.state is not None:
                 lat, lon = self.view.screen_to_latlon(*event.pos)
-                seen = self.seen(aircraft)
-                self.clearance.pick(aircraft, lat, lon, origin=seen.location if seen else None)
+                self.clearance.pick(aircraft, lat, lon, origin=aircraft.state.location)
             return
         if not self.view.contains_screen(*event.pos):
             return
@@ -1013,19 +1013,27 @@ class ConsoleApp:
     # Commands
     # ------------------------------------------------------------------
 
-    def flight_aircraft(self, callsign: str | None):
+    def flight_id(self, callsign: str | None):
         """
-        Bridge for the panels and commands not yet on the bus (0-4b/0-4c,
-        docs/architecture/21 section 14): the flight of a callsign as the
-        simulated aircraft (the core's flight id is the aircraft's id).
+        The core's flight id of a callsign, to address a command (until
+        commands go as ControlInput by callsign, 0-4c).
         """
 
         if not callsign or self.operations is None:
             return None
-        return self.engine.world.get_entity(self.operations.flight_id_of(callsign))
+        return self.operations.flight_id_of(callsign)
 
-    def _selected(self):
-        return self.flight_aircraft(self.selected)
+    def flight_aircraft(self, callsign: str | None):
+        """Instructor only: the simulated aircraft of a flight (the core's flight id is the aircraft's id)."""
+        flight_id = self.flight_id(callsign)
+        return self.engine.world.get_entity(flight_id) if flight_id is not None else None
+
+    def flight(self, callsign: str | None) -> ConsoleFlight | None:
+        """A flight of the picture: its strip and system track (console.flight)."""
+        return console_flight(self.picture, callsign, self.flight_id(callsign))
+
+    def _selected(self) -> ConsoleFlight | None:
+        return self.flight(self.selected)
 
     def _issuer(self) -> str | None:
         return self.position
@@ -1046,6 +1054,9 @@ class ConsoleApp:
         self.input_mode = None
         if aircraft is None or not text:
             return
+        if aircraft.state is None:
+            self.flash("no radar contact")
+            return
         self.clearance.bind(aircraft)
         if not self.clearance.apply_text(aircraft, mode, text):
             self.flash("invalid value")
@@ -1061,6 +1072,10 @@ class ConsoleApp:
         aircraft = self._selected()
         composer = self.clearance
         if aircraft is None or not composer.pending:
+            return
+        if aircraft.state is None:          # the track was lost: nothing to vector from
+            composer.clear()
+            self.flash("no radar contact")
             return
         composer.bind(aircraft)
         text = composer.phraseology(aircraft)
@@ -1080,14 +1095,12 @@ class ConsoleApp:
         self._log(self.engine.time, f"ME {text}", theme.OWN)
         composer.clear()
 
-    def _assigned_moa(self, aircraft):
-        operations = self.operations
-        if operations is None:
+    def _assigned_moa(self, flight):
+        """The flight's assigned MOA (its strip) in the static airspace."""
+        airspace = self.airspace
+        if airspace is None or flight is None or not flight.info.assigned_moa:
             return None
-        sortie = operations.sortie_for(aircraft.id)
-        if sortie is None:
-            return None
-        return operations.airspace.moas.get(sortie.assigned_moa)
+        return airspace.moas.get(flight.info.assigned_moa)
 
     def cmd_cdcm(self, code: str) -> None:
         """CDCM: mission symbol I (divert-capable) / A (RTB on endurance)."""
@@ -1105,8 +1118,8 @@ class ConsoleApp:
         """Commit the selected flight against a target flight (its callsign)."""
         aircraft = self._selected()
         self.commit_pick = False
-        target_aircraft = self.flight_aircraft(target)
-        target_id = target_aircraft.id if target_aircraft is not None else None
+        # a flight the core publishes (its strip), not any callsign
+        target_id = self.flight_id(target) if self.picture.strip_of(target) is not None else None
         if aircraft is None or target_id is None or target_id == aircraft.id:
             return
         self.submit(CommitCommand(aircraft_id=aircraft.id, target_id=target_id, issuer=self._issuer() or "MCRC"))
@@ -1122,12 +1135,12 @@ class ConsoleApp:
         if aircraft and self.operations:
             self.submit(AcceptHandoffCommand(aircraft_id=aircraft.id, issuer=self._issuer()))
 
-    def _transit_destination(self, aircraft):
-        operations = self.operations
-        sortie = operations.sortie_for(aircraft.id) if operations and aircraft else None
-        if sortie is None or sortie.kind != "TRANSIT":
+    def _transit_destination(self, flight):
+        """A transit sortie's destination airfield (its strip) in the static airspace."""
+        airspace = self.airspace
+        if airspace is None or flight is None or flight.info.sortie_kind != "TRANSIT":
             return None
-        return operations.airspace.bases.get(sortie.destination_base)
+        return airspace.bases.get(flight.info.destination_base) if flight.info.destination_base else None
 
     def cmd_direct_moa(self) -> None:
         aircraft = self._selected()
@@ -1163,7 +1176,7 @@ class ConsoleApp:
         """
 
         aircraft = self._selected()
-        target = self.operations.next_position(aircraft.id) if aircraft and self.operations else None
+        target = aircraft.info.next_position if aircraft is not None else None
         if target is None:
             self.flash("no next position")
             return
@@ -1176,10 +1189,10 @@ class ConsoleApp:
 
     def cmd_reassign(self, moa_id: str) -> None:
         aircraft = self._selected()
-        operations = self.operations
-        if aircraft is None or operations is None:
+        airspace = self.airspace
+        if aircraft is None or airspace is None:
             return
-        moa = operations.airspace.moas[moa_id]
+        moa = airspace.moas[moa_id]
         issuer = self._issuer()
         self.submit(ReassignMOACommand(aircraft_id=aircraft.id, moa_id=moa_id, reason="trainee decision", issuer=issuer))
         self.submit(DirectToCommand(aircraft_id=aircraft.id, fix=moa.entry, issuer=issuer))
@@ -1335,15 +1348,18 @@ class ConsoleApp:
         bounds = self.view.visible_bounds(5.0)
         show_labels = self.layers.enabled["LABELS"] and self.view.range_nm <= 900
 
-        board = operations.board
-        now = self.engine.time
+        # MOA state from the core's board messages (MoaState); shapes and fixes are static airspace data
+        moas = self.picture.moas
+        now = self.picture.time_s
         overlay = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
         for moa_id, shape in self.moa_shapes.items():
             if not shape.visible(bounds):
                 continue
             moa = airspace.moas[moa_id]
-            status = board.status(moa_id)
-            if not status.active:
+            status = moas.get(moa_id)
+            if status is None:
+                color = theme.MOA_INACTIVE
+            elif not status.active:
                 color = theme.MOA_INACTIVE
             elif status.occupant:
                 color = theme.MOA_BUSY
@@ -1354,11 +1370,11 @@ class ConsoleApp:
             points = [self.view.nm_to_screen(x, y) for x, y in shape.points]
             pygame.draw.polygon(overlay, (*color, 34), points)
             pygame.draw.lines(self.screen, color, True, points, 2)
-            if show_labels:
+            if show_labels and status is not None:
                 cx, cy = self.view.to_screen(moa.center.latitude, moa.center.longitude)
                 cy += 22
                 if status.occupant:
-                    release = status.expected_release_time
+                    release = status.expected_release_s
                     remaining = "" if release is None else f" {fmt_time(release - now)}"
                     place_text(self, placer, f"{status.occupant}{remaining}", (cx, cy + 15), color, self.font_tiny, "center")
                 elif status.reserved_by:
@@ -1412,7 +1428,7 @@ class ConsoleApp:
 
     def _draw_routes(self) -> None:
         """Instructor: the selected aircraft's own route or holding fix (the simulator's navigation)."""
-        aircraft = self._selected()
+        aircraft = self.flight_aircraft(self.selected)
         if aircraft is None:
             return
         location = aircraft.state.location
@@ -1584,71 +1600,69 @@ class ConsoleApp:
         return y + 18
 
     def _draw_selected(self, x, y, w) -> int:
+        """The selected flight: its system track and strip (console.flight)."""
         y = self._section("SELECTED TRACK", x, y)
         aircraft = self._selected()
         if aircraft is None:
             self._text("click a track on the scope", (x, y), theme.TEXT_DIM)
             return y + 18
-        state = self.seen(aircraft)
-        operations = self.operations
-        info = operations.track_info(aircraft) if operations else None
-        color = self._track_color(self.picture.strip_of(aircraft.callsign))
+        state = aircraft.state
+        info = aircraft.info
+        color = self._track_color(aircraft.strip)
         if state is None:
-            name = aircraft.callsign + (f" x{aircraft.formation_size}" if aircraft.formation_size > 1 else "")
-            self._text(f"{name}  NO RADAR CONTACT", (x, y), theme.ALERT, self.font_big)
+            self._text(f"{aircraft.name}  NO RADAR CONTACT", (x, y), theme.ALERT, self.font_big)
             return y + 22
-        name = aircraft.callsign + (f" x{aircraft.formation_size}" if aircraft.formation_size > 1 else "")
-        self._text(f"{name}  {aircraft.aircraft_type or ''}  {aircraft.category.value}", (x, y), color, self.font_big)
+        self._text(f"{aircraft.name}  {aircraft.aircraft_type or ''}  {aircraft.category}", (x, y), color, self.font_big)
         y += 20
+        cleared = aircraft.cleared
+        if state.velocity_known:
+            speed = f"GS {state.ground_speed:.0f} M{kt_to_mach(state.ground_speed, state.location.altitude):.2f}"
+            heading = f"HDG {state.heading:03.0f}"
+        else:
+            speed, heading = "GS ---", "HDG ---"
         lines = [
-            f"FL {fmt_fl(state.location.altitude)}  CFL {fmt_fl(state.target_altitude)}  VS {state.vertical_speed:+.0f}",
-            f"HDG {state.heading:03.0f}  SEL {('---' if state.target_heading is None else f'{state.target_heading:03.0f}')}  GS {state.ground_speed:.0f} M{kt_to_mach(state.ground_speed, state.location.altitude):.2f}  {aircraft.nav_mode.value}".replace(" M0.", " M."),
+            f"FL {fmt_fl(state.location.altitude)}  CFL {fmt_fl(cleared.altitude)}  VS {state.vertical_speed:+.0f}",
+            f"{heading}  SEL {('---' if cleared.heading is None else f'{cleared.heading:03.0f}')}  {speed}  {aircraft.nav_mode}".replace(" M0.", " M."),
         ]
-        observation = self.engine.last_observation
-        quality = observation.quality.get(aircraft.id) if observation is not None else None
-        if quality is not None and quality.source == "RADAR":
-            site = f" {quality.site}" if quality.site else ""
-            lines.append(f"RADAR{site} plot {quality.age_s:.0f}s ago  ±{quality.sigma_nm:.2f}NM  conf {quality.confidence:.0%}")
+        radar = self.radar_line(aircraft.track)
+        if radar:
+            lines.append(radar)
         if state.fuel_minutes is not None:
             lines.append(f"FUEL {state.fuel_minutes:.0f} min")
-        if aircraft.metadata.get("adsb_hex"):
-            lines.append(
-                f"ADS-B {aircraft.metadata['adsb_hex'].upper()}  REG {aircraft.metadata.get('registration') or '-'}"
-                f"  SQ {aircraft.metadata.get('squawk') or '-'}"
-            )
-        if info is not None:
-            lines.append(f"OWNER {info.owner}  OFFER {info.offered_to or '-'}")
-            if info.sortie_kind == "TRANSIT" and info.destination_base:
-                dest = operations.airspace.bases[info.destination_base]
-                d = distance_nm(state.location, dest.location)
-                eta = d / max(state.ground_speed, 1.0) * 3600.0
-                lines.append(f"VFR RTB {dest.icao}  {d:.0f}NM ETA {fmt_time(eta)}  next {info.next_position or '-'}")
-            if info.assigned_moa:
-                kind = " TEST" if info.sortie_kind == "TEST" else ""
-                moa_line = f"{info.assigned_moa}{kind} (plan {info.planned_moa})"
-                moa = operations.airspace.moas.get(info.assigned_moa)
-                if moa is not None:
-                    d = distance_nm(state.location, moa.entry.location)
-                    eta = d / max(state.ground_speed, 1.0) * 3600.0
-                    moa_line += f"  {d:.0f}NM ETA {fmt_time(eta)}"
-                lines.append(moa_line)
-            if info.sortie_status:
-                mission = f"  MSN {info.mission_duration_s / 60:.0f}m" if info.mission_duration_s else ""
-                pending_cdcm = info.identity == "F" and info.cdcm_responsible == self.position
-                cdcm = "CDCM PENDING" if pending_cdcm else f"CDCM {info.identity}"
-                lines.append(f"{cdcm}  by {info.cdcm_responsible or '-'}{mission}"
-                             + (f"  COMMIT > {info.commit_target}" if info.commit_target else ""))
-            if self.agent is not None and aircraft.callsign in self.agent.rationale:
-                lines.append(f"AI: {self.agent.rationale[aircraft.callsign]}")
+        track = aircraft.track
+        if track.mode_s or track.mode3a:
+            lines.append(f"MODE S {track.mode_s:06X}  SQ {track.mode3a:04o}")
+        airspace = self.airspace
+        lines.append(f"OWNER {info.owner}  OFFER {info.offered_to or '-'}")
+        if info.sortie_kind == "TRANSIT" and info.destination_base and airspace is not None:
+            dest = airspace.bases[info.destination_base]
+            d = distance_nm(state.location, dest.location)
+            lines.append(f"VFR RTB {dest.icao}  {d:.0f}NM ETA {self._eta(state, d)}  next {info.next_position or '-'}")
+        if info.assigned_moa:
+            kind = " TEST" if info.sortie_kind == "TEST" else ""
+            moa_line = f"{info.assigned_moa}{kind} (plan {info.planned_moa})"
+            moa = airspace.moas.get(info.assigned_moa) if airspace is not None else None
+            if moa is not None:
+                d = distance_nm(state.location, moa.entry.location)
+                moa_line += f"  {d:.0f}NM ETA {self._eta(state, d)}"
+            lines.append(moa_line)
+        if info.sortie_status:
+            mission = f"  MSN {info.mission_duration_s / 60:.0f}m" if info.mission_duration_s else ""
+            pending_cdcm = info.identity == "F" and info.cdcm_responsible == self.position
+            cdcm = "CDCM PENDING" if pending_cdcm else f"CDCM {info.identity}"
+            lines.append(f"{cdcm}  by {info.cdcm_responsible or '-'}{mission}"
+                         + (f"  COMMIT > {info.commit_target}" if info.commit_target else ""))
+        if self.agent is not None and aircraft.callsign in self.agent.rationale:
+            lines.append(f"AI: {self.agent.rationale[aircraft.callsign]}")
         for line in lines:
             self._text(line, (x, y), theme.TEXT)
             y += 16
 
-        own = info is None or info.owner == self.position
-        pending = info is not None and info.offered_to == self.position and info.owner != self.position
-        has_moa = info is not None and bool(info.assigned_moa)
-        transit = info is not None and info.sortie_kind == "TRANSIT"
-        has_next = info is not None and info.next_position is not None
+        own = info.owner == self.position
+        pending = info.offered_to == self.position and info.owner != self.position
+        has_moa = bool(info.assigned_moa)
+        transit = info.sortie_kind == "TRANSIT"
+        has_next = info.next_position is not None
         bw, bh, gap = 88, 24, 6
         specs = [
             ("ACCEPT K", self.cmd_accept, pending),
@@ -1656,9 +1670,9 @@ class ConsoleApp:
             ("HOLD L", self.cmd_hold, own and has_moa),
             ("REASSIGN M", self.toggle_reassign, own and has_moa and info.sortie_kind == "MOA"),
             (f"HO {_short_position(info.next_position)} O" if has_next else "HO WC O", self.cmd_offer_handoff, own and has_next),
-            ("RESUME R", self.cmd_resume, own and aircraft.navigation is not None),
+            ("RESUME R", self.cmd_resume, own and aircraft.can_resume),
         ]
-        sortie_track = info is not None and bool(info.sortie_status)
+        sortie_track = bool(info.sortie_status)
         cdcm_ok = sortie_track and self.position in (info.cdcm_responsible, info.owner)
         if sortie_track:
             committed = bool(info.commit_target)
@@ -1676,14 +1690,21 @@ class ConsoleApp:
             self._button((x + col * (bw + gap), y + row * (bh + gap), bw, bh), label, action, enabled,
                          active=active)
         y += ((len(specs) + 3) // 4) * (bh + gap)
-        hint = "C: COMMAND WINDOW (HDG / ALT / SPD)" if own and info is not None else "C: TRACK WINDOW"
+        hint = "C: COMMAND WINDOW (HDG / ALT / SPD)" if own else "C: TRACK WINDOW"
         self._button((x, y + 2, 4 * (bw + gap) - gap, 24), hint, lambda: self.command_window.open(0),
                      active=self.command_window.visible)
         y += 30
 
-        if self.show_reassign and operations is not None and info is not None:
+        if self.show_reassign and self.airspace is not None:
             y = self._draw_reassign_menu(x, y, aircraft, info)
         return y
+
+    @staticmethod
+    def _eta(state, distance: float) -> str:
+        """Time to go at the track's ground speed ("--:--" until the speed is estimated)."""
+        if not state.velocity_known or state.ground_speed < 1.0:
+            return "-:--:--"
+        return fmt_time(distance / state.ground_speed * 3600.0)
 
     def _draw_clearance_preview(self) -> None:
         """
@@ -1693,9 +1714,9 @@ class ConsoleApp:
 
         aircraft = self._selected()
         composer = self.clearance
-        if aircraft is None or composer.aircraft_id != aircraft.id or self.seen(aircraft) is None:
+        if aircraft is None or composer.aircraft_id != aircraft.id or aircraft.state is None:
             return
-        loc = self.seen(aircraft).location
+        loc = aircraft.state.location
         start = self.view.to_screen(loc.latitude, loc.longitude)
         if composer.picking or self.command_window.picking:
             mouse = pygame.mouse.get_pos()
@@ -1713,132 +1734,6 @@ class ConsoleApp:
             angle = math.radians(composer.heading)
             end = (start[0] + math.sin(angle) * length, start[1] - math.cos(angle) * length)
             pygame.draw.line(self.screen, theme.PENDING, start, end, 1)
-
-    def _clearance_wheel(self, pos, dy: int) -> bool:
-        aircraft = self._selected()
-        if aircraft is None or self.clearance.aircraft_id != aircraft.id:
-            return False
-        for name, rect in self.clearance.rects.items():
-            if rect.collidepoint(pos):
-                if name == "HDG":
-                    self.clearance.nudge_heading(aircraft, 5 * dy)
-                elif name == "ALT":
-                    self.clearance.nudge_altitude(aircraft, 1000 * dy)
-                elif name == "SPD":
-                    self.clearance.nudge_speed(aircraft, dy)
-                return True
-        return False
-
-    def _draw_clearance(self, x, y, w, aircraft) -> int:
-        """
-        Clearance composer: HDG / ALT / SPD with pending values
-        (yellow) and the R/T phraseology, SEND / CLEAR.
-        """
-
-        composer = self.clearance
-        composer.bind(aircraft)
-        composer.rects = {}
-        y = self._section("CLEARANCE  (wheel on a value, Enter SEND, Esc clear)", x, y)
-        state = self.seen(aircraft) or aircraft.state
-        perf = aircraft.performance
-        row_h = 26
-        label_w = 36
-        typing = self.input_mode
-
-        def value_box(name, text, pending, bx, by, width=74):
-            rect = pygame.Rect(bx, by, width, 22)
-            composer.rects[name] = rect
-            editing = typing == {"HDG": "HDG", "ALT": "FL", "SPD": "SPD"}[name]
-            pygame.draw.rect(self.screen, (30, 40, 52), rect, border_radius=3)
-            color = theme.PENDING if pending or editing else theme.TEXT_BRIGHT
-            pygame.draw.rect(self.screen, color if (pending or editing) else theme.PANEL_BORDER, rect, 1, border_radius=3)
-            shown = f"{self.input_buffer}_" if editing else text
-            self._text(shown, rect.center, color, self.font, "center")
-            return rect
-
-        # HDG
-        self._text("HDG", (x, y + 4), theme.TEXT_DIM, self.font_small)
-        bx = x + label_w
-        self._button((bx, y, 22, 22), "L", lambda: composer.set_turn("L"), active=composer.turn == "L")
-        self._button((bx + 24, y, 22, 22), "R", lambda: composer.set_turn("R"), active=composer.turn == "R")
-        bx += 52
-        self._button((bx, y, 32, 22), "-10", lambda: composer.nudge_heading(aircraft, -10))
-        self._button((bx + 34, y, 26, 22), "-5", lambda: composer.nudge_heading(aircraft, -5))
-        heading = composer.shown_heading(aircraft)
-        value_box("HDG", f"{int(round(heading)) % 360 or 360:03d}", composer.heading is not None, bx + 62, y, 60)
-        self._button((bx + 124, y, 26, 22), "+5", lambda: composer.nudge_heading(aircraft, 5))
-        self._button((bx + 152, y, 32, 22), "+10", lambda: composer.nudge_heading(aircraft, 10))
-        self._button((bx + 188, y, 44, 22), "PICK", lambda: setattr(composer, "picking", not composer.picking),
-                     active=composer.picking)
-        self._button((bx + 234, y, 22, 22), "H", lambda: self._start_input("HDG"))
-        y += row_h
-
-        # ALT
-        self._text("ALT", (x, y + 4), theme.TEXT_DIM, self.font_small)
-        bx = x + label_w + 52
-        self._button((bx - 52, y, 48, 22), "-10", lambda: composer.nudge_altitude(aircraft, -10000))
-        self._button((bx, y, 32, 22), "-1", lambda: composer.nudge_altitude(aircraft, -1000))
-        self._button((bx + 34, y, 26, 22), "-.5", lambda: composer.nudge_altitude(aircraft, -500))
-        altitude = composer.shown_altitude(aircraft)
-        from ui.clearance import fmt_level
-
-        value_box("ALT", fmt_level(altitude).replace(" FT", ""), composer.altitude is not None, bx + 62, y, 60)
-        self._button((bx + 124, y, 26, 22), "+.5", lambda: composer.nudge_altitude(aircraft, 500))
-        self._button((bx + 152, y, 32, 22), "+1", lambda: composer.nudge_altitude(aircraft, 1000))
-        self._button((bx + 188, y, 44, 22), "+10", lambda: composer.nudge_altitude(aircraft, 10000))
-        self._button((bx + 234, y, 22, 22), "A", lambda: self._start_input("FL"))
-        y += row_h
-
-        # SPD
-        self._text("SPD", (x, y + 4), theme.TEXT_DIM, self.font_small)
-        bx = x + label_w + 52
-        kt, mach = composer.shown_speed(aircraft)
-        mach_unit = composer.unit == "M"
-        self._button((bx - 52, y, 48, 22), "KT" if mach_unit else "MACH", lambda: composer.toggle_unit(aircraft))
-        self._button((bx, y, 32, 22), "-", lambda: composer.nudge_speed(aircraft, -1))
-        speed_text = f"M{mach:.2f}".replace("M0.", "M.") if mach_unit else f"{kt:.0f}KT"
-        pending_speed = composer.mach is not None or composer.speed_kt is not None or composer.cruise
-        value_box("SPD", speed_text, pending_speed, bx + 34, y, 88)
-        self._button((bx + 124, y, 26, 22), "+", lambda: composer.nudge_speed(aircraft, 1))
-        cruise_active = (state.cruise_speed and state.target_mach is None and not pending_speed) or composer.cruise
-        self._button((bx + 152, y, 80, 22), "CRZ", composer.set_cruise, active=cruise_active)
-        self._button((bx + 234, y, 22, 22), "S", lambda: self._start_input("SPD"))
-        y += row_h
-        sub = f"{kt:.0f} kt TAS / M{mach:.2f}".replace("M0.", "M.")
-        mode = "CRUISE" if state.cruise_speed and state.target_mach is None else ("ASSIGNED M" if state.target_mach else "ASSIGNED KT")
-        self._text(f"now {state.ground_speed:.0f} kt M{kt_to_mach(state.ground_speed, state.location.altitude):.2f} ({mode})"
-                   .replace("M0.", "M."), (x + label_w, y), theme.TEXT_DIM, self.font_small)
-        self._text(f"bank {perf.bank_angle_deg or '-'}°  turn {perf.turn_rate_at(state.ground_speed):.1f}°/s",
-                   (x + w, y), theme.TEXT_DIM, self.font_small, "topright")
-        y += 16
-
-        if composer.picking:
-            self._text("PICK: click a point on the scope for the heading", (x, y), theme.ALERT, self.font_small)
-            y += 15
-        text = composer.phraseology(aircraft)
-        if text:
-            line, lines = "", []
-            for word in ("R/T: " + text).split(" "):
-                if self.font_small.size(line + " " + word)[0] > w:
-                    lines.append(line)
-                    line = word
-                else:
-                    line = (line + " " + word).strip()
-            lines.append(line)
-            for line in lines[:3]:
-                self._text(line, (x, y), theme.PENDING, self.font_small)
-                y += 14
-        self._text("INTENT", (x, y + 6), theme.TEXT_DIM, self.font_small)
-        ix = x + 52
-        for intent, label in ((None, "AUTO"), ("SEPARATION", "SEP"), ("TRANSIT", "TRANSIT"), ("HOLD_FOR_MOA", "HOLD"), ("VECTOR", "OTHER")):
-            self._button((ix, y + 2, 62, 20), label, lambda i=intent: setattr(composer, "intent", i),
-                         active=composer.intent == intent)
-            ix += 65
-        y += 26
-        self._button((x, y + 2, 120, 24), "SEND (Enter)", self.send_clearance, enabled=composer.pending,
-                     active=composer.pending)
-        self._button((x + 126, y + 2, 110, 24), "CLEAR (Esc)", composer.clear, enabled=composer.pending or composer.picking)
-        return y + 32
 
     def _draw_base(self, x, y) -> int:
         operations = self.operations
@@ -2118,25 +2013,40 @@ class ConsoleApp:
         self._text("Shift+click a dot: radar site", (x, y + 30), theme.TEXT_DIM, self.font_small)
 
     def _draw_reassign_menu(self, x, y, aircraft, info) -> int:
-        operations = self.operations
-        now = self.engine.time
+        """
+        MOAs to reassign to, nearest first, from the core's MOA board
+        (MoaState) and the track: busy when the MOA is not free on
+        arrival. Before the track's speed is estimated the arrival time
+        is not known: distance only, no BUSY / AVAILABLE verdict.
+        """
+
+        now = self.picture.time_s
+        state = aircraft.state
         rows = []
-        for moa in operations.airspace.moas.values():
+        if state is None:
+            return y
+        for moa in self.airspace.moas.values():
             if moa.identifier == info.assigned_moa:
                 continue
-            status = operations.board.status(moa.identifier)
-            seen = self.seen(aircraft) or aircraft.state
-            d = distance_nm(seen.location, moa.entry.location)
-            eta = now + d / max(seen.ground_speed, 1.0) * 3600.0
-            free_at = status.free_time_for(aircraft.callsign, now)
-            if not status.active:
+            status = self.picture.moas.get(moa.identifier)
+            d = distance_nm(state.location, moa.entry.location)
+            known = state.velocity_known and state.ground_speed >= 1.0
+            eta = now + d / state.ground_speed * 3600.0 if known else None
+            if status is None:
+                state_txt, ok = "NO BOARD", False
+            elif not status.active:
                 state_txt, ok = "INACTIVE", False
-            elif status.reserved_by_other(aircraft.callsign):
+            elif moa_reserved_by_other(status, aircraft.callsign):
                 state_txt, ok = "RSV " + ",".join(status.reserved_by), False
-            elif free_at > eta:
-                state_txt, ok = f"BUSY wait {fmt_time(free_at - eta)}", False
             else:
-                state_txt, ok = "AVAILABLE", True
+                free_at = moa_free_at(status, aircraft.callsign, now)
+                if eta is None:
+                    state_txt, ok = "FREE NOW, SPEED ?" if free_at <= now else "BUSY NOW, SPEED ?", False
+                elif free_at > eta:
+                    wait = "" if math.isinf(free_at) else f" wait {fmt_time(free_at - eta)}"
+                    state_txt, ok = f"BUSY{wait}", False
+                else:
+                    state_txt, ok = "AVAILABLE", True
             rows.append((d, moa.identifier, state_txt, ok))
         rows.sort()
         y = self._section("REASSIGN TO (nearest first)", x, y)

@@ -54,9 +54,9 @@ class ClearanceComposer:
     picking: bool = False
     # objective of the clearance for the decision record (None: inferred)
     intent: str | None = None
-    rects: dict = field(default_factory=dict)
-    # what the controller sees of an aircraft (console: App.seen - the
-    # observed track with the flight data); None: the aircraft's state
+    # what the controller sees of an aircraft (tests: an observed state);
+    # None: the aircraft's own state (console: console.flight.ConsoleFlight,
+    # the system track with the strip's cleared values)
     observe: object | None = field(default=None, repr=False)
 
     def _state(self, aircraft):

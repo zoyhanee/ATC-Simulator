@@ -118,12 +118,16 @@ def test_a_reset_starts_the_picture_again() -> None:
     assert picture.strips == core_strips(engine.world.operations) == {}
 
 
+# static reference data the console reads like the core (a position, the type performance table), 0-4d
+STATIC = {"knowledge.location", "knowledge.aircraft_performance"}
+
+
 def test_the_console_imports_nothing_but_the_bus() -> None:
     for path in (ROOT / "console").glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                assert node.module.split(".")[0] in {"bus", "__future__", "json", "collections", "dataclasses"}, \
-                    (path.name, node.module)
+                allowed = node.module.split(".")[0] in {"bus", "__future__", "json", "collections", "dataclasses", "typing"}
+                assert allowed or node.module in STATIC, (path.name, node.module)
             elif isinstance(node, ast.Import):
                 assert all(a.name.split(".")[0] in {"json", "math"} for a in node.names), path.name
 

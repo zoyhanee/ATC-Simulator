@@ -106,17 +106,11 @@ class CommandWindow:
 
     # -- authority --------------------------------------------------------
 
-    def _info(self, aircraft):
-        operations = self.app.operations
-        return operations.track_info(aircraft) if operations is not None else None
-
-    def can_command(self, aircraft) -> bool:
-        if self.app.replay is not None:
+    def can_command(self, flight) -> bool:
+        """The trainee's position owns the flight (its strip) and the flight has a radar track."""
+        if self.app.replay is not None or flight.state is None:
             return False
-        if self.app.operations is None:
-            return True
-        info = self._info(aircraft)
-        return info is not None and info.owner == self.app.position   # not a flight the core does not know
+        return flight.info.owner == self.app.position
 
     # -- composing --------------------------------------------------------
 
@@ -153,7 +147,7 @@ class CommandWindow:
             return composer.heading is not None and 0.0 < composer.heading <= 360.0
         if name == "ALT":
             return composer.altitude is not None and 1000.0 <= composer.altitude <= perf.service_ceiling_ft
-        altitude = aircraft.state.location.altitude
+        altitude = aircraft.state.location.altitude if aircraft.state is not None else 0.0
         if composer.mach is not None:
             kt = mach_to_kt(composer.mach, altitude)
         else:
@@ -275,7 +269,7 @@ class CommandWindow:
 
     def pick_at(self, latitude: float, longitude: float) -> None:
         aircraft = self.app._selected()
-        seen = self.app.seen(aircraft) if aircraft is not None else None
+        seen = aircraft.state if aircraft is not None else None
         self.picking = False
         if seen is None:
             return
@@ -303,8 +297,8 @@ class CommandWindow:
             return
         if aircraft.id != self.aircraft_id:
             self._bind(aircraft)
-        info = self._info(aircraft)
-        seen = app.seen(aircraft)
+        info = aircraft.info
+        seen = aircraft.state
         own = self.can_command(aircraft)
         font, small = app.font, app.font_small
         lines = self._status_lines(aircraft, info, seen)
@@ -329,9 +323,7 @@ class CommandWindow:
         pygame.draw.rect(screen, theme.SELECT if own else theme.PANEL_BORDER, box, 1)
 
         # title
-        name = aircraft.callsign + (f" x{aircraft.formation_size}" if aircraft.formation_size > 1 else "")
-        code = info.identity if info is not None else "-"
-        title = f"{name}  {aircraft.aircraft_type or '----'}  [{code}]  {aircraft.category.value}"
+        title = f"{aircraft.name}  {aircraft.aircraft_type or '----'}  [{info.identity}]  {aircraft.category}"
         app._text(title, (x + 8, y + 5), app._track_color(app.picture.strip_of(aircraft.callsign)), font)
         mode = "COMMAND" if own else ("VIEW (owner " + (info.owner if info and info.owner else "-") + ")")
         app._text(mode, (box.right - 30, y + 6), theme.PENDING if own else theme.TEXT_DIM, small, "topright")
@@ -347,13 +339,13 @@ class CommandWindow:
         app._text("CLR", (cols[2], ty), theme.TEXT_DIM, small)
         app._text("NEW", (cols[3], ty), theme.TEXT_DIM, small)
         ty += 18
-        state = aircraft.state
+        cleared = aircraft.cleared
         rows = {
-            "HDG": (f"{seen.heading:03.0f}" if seen else "---",
-                    "---" if state.target_heading is None else f"{state.target_heading % 360 or 360:03.0f}"
-                    + (state.turn_direction or "")),
-            "ALT": (_fl(seen.location.altitude) if seen else "---", _fl(state.target_altitude)),
-            "SPD": (self._speed(seen) if seen else "---", self._cleared_speed(aircraft)),
+            "HDG": (f"{seen.heading:03.0f}" if seen and seen.velocity_known else "---",
+                    "---" if cleared.heading is None else f"{cleared.heading % 360 or 360:03.0f}"
+                    + (cleared.turn_direction or "")),
+            "ALT": (_fl(seen.location.altitude) if seen else "---", _fl(cleared.altitude)),
+            "SPD": (self._speed(seen) if seen and seen.velocity_known else "---", self._cleared_speed(cleared)),
         }
         self.field_rects = {}
         for index, field in enumerate(FIELDS):
@@ -405,7 +397,7 @@ class CommandWindow:
             ("REASGN", app.toggle_reassign, own and has_moa and info.sortie_kind == "MOA", app.show_reassign),
             ("HO " + self._short(info.next_position if has_next else None), app.cmd_offer_handoff,
              own and has_next, False),
-            ("RESUME", app.cmd_resume, own and aircraft.navigation is not None, False),
+            ("RESUME", app.cmd_resume, own and aircraft.can_resume, False),
         ]
         self._button_row(procedures, x + 8, ty)
         ty += 28
@@ -465,21 +457,21 @@ class CommandWindow:
             parts.append(f"MSN {info.mission_duration_s / 60:.0f}m")
         vs = seen.vertical_speed
         parts.append(f"VS {vs:+.0f}" if abs(vs) > 100 else "LEVEL")
-        parts.append(aircraft.nav_mode.value)
+        parts.append(aircraft.nav_mode)
         lines.append(("  ".join(parts), theme.TEXT))
-        operations = app.operations
-        if info is not None and operations is not None:
+        airspace = app.airspace
+        if info is not None and airspace is not None:
             route = ""
             if info.sortie_kind == "TRANSIT" and info.destination_base:
-                dest = operations.airspace.bases[info.destination_base]
+                dest = airspace.bases[info.destination_base]
                 d = distance_nm(seen.location, dest.location)
-                route = f"RTB {dest.icao}  {d:.0f}NM ETA {d / max(seen.ground_speed, 1.0) * 60:.0f}m"
+                route = f"RTB {dest.icao}  {d:.0f}NM ETA {self._eta_min(seen, d)}"
             elif info.assigned_moa:
-                moa = operations.airspace.moas.get(info.assigned_moa)
+                moa = airspace.moas.get(info.assigned_moa)
                 route = info.assigned_moa + ("" if info.assigned_moa == info.planned_moa else f" (plan {info.planned_moa})")
                 if moa is not None:
                     d = distance_nm(seen.location, moa.entry.location)
-                    route += f"  {d:.0f}NM ETA {d / max(seen.ground_speed, 1.0) * 60:.0f}m"
+                    route += f"  {d:.0f}NM ETA {self._eta_min(seen, d)}"
             elif info.origin or info.destination:
                 route = f"{info.origin or '????'} > {info.destination or '????'}"
             extra = []
@@ -491,11 +483,9 @@ class CommandWindow:
             text = "  ".join(p for p in [route] + extra if p)
             if text:
                 lines.append((text, theme.TEXT))
-        observation = app.engine.last_observation
-        quality = observation.quality.get(aircraft.id) if observation is not None else None
-        if quality is not None and quality.source == "RADAR":
-            site = f" {quality.site}" if getattr(quality, "site", None) else ""
-            lines.append((f"RADAR{site} plot {quality.age_s:.0f}s ago  +-{quality.sigma_nm:.2f}NM", theme.TEXT_DIM))
+        radar = app.radar_line(aircraft.track)
+        if radar:
+            lines.append((radar.replace("±", "+-"), theme.TEXT_DIM))
         agent = app.agent
         if agent is not None and agent.enabled and aircraft.callsign in agent.rationale:
             lines.append((f"AI: {agent.rationale[aircraft.callsign]}"[:66], theme.OFFERED_OUT))
@@ -507,12 +497,18 @@ class CommandWindow:
         return f"{state.ground_speed:.0f} M{mach:.2f}".replace("M0.", "M.")
 
     @staticmethod
-    def _cleared_speed(aircraft) -> str:
-        state = aircraft.state
-        if state.cruise_speed:
+    def _eta_min(state, distance: float) -> str:
+        """Minutes to go at the track's ground speed ("--" until the speed is estimated)."""
+        if not state.velocity_known or state.ground_speed < 1.0:
+            return "--"
+        return f"{distance / state.ground_speed * 60:.0f}m"
+
+    @staticmethod
+    def _cleared_speed(cleared) -> str:
+        if cleared.cruise_speed:
             return "CRZ"
-        if state.target_mach is not None:
-            return f"M{state.target_mach:.2f}".replace("M0.", "M.")
-        if state.target_speed is not None:
-            return f"{state.target_speed:.0f}"
+        if cleared.mach is not None:
+            return f"M{cleared.mach:.2f}".replace("M0.", "M.")
+        if cleared.speed_kt is not None:
+            return f"{cleared.speed_kt:.0f}"
         return "---"

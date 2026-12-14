@@ -92,3 +92,105 @@ def test_the_ground_truth_is_the_instructor_overlay(app, monkeypatch) -> None:
     app._draw()
     assert drawn == [[tuple(callsigns)]]
     app.layers.enabled["INSTR"] = False
+
+
+def _modules_and_attributes(path: Path) -> tuple[set, set]:
+    tree = ast.parse(path.read_text())
+    imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    return imported, {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+
+
+def test_the_command_window_and_the_console_flight_read_only_the_picture() -> None:
+    for path in (ROOT / "ui" / "command_window.py", ROOT / "console" / "flight.py"):
+        imported, attributes = _modules_and_attributes(path)
+        assert not {m for m in imported if m and m.split(".")[0] in ("runtime", "operations", "sim", "core", "scenario")}
+        assert not attributes & {"engine", "world", "operations", "last_observation", "navigation", "metadata"}
+
+
+def _texts(app, monkeypatch) -> list[str]:
+    texts: list[str] = []
+    draw_text = app._text
+    monkeypatch.setattr(app, "_text", lambda text, *a, **k: (texts.append(str(text)), draw_text(text, *a, **k))[1])
+    return texts
+
+
+def test_the_selected_flight_is_its_track_and_strip_not_the_aircraft(app, monkeypatch) -> None:
+    from knowledge.location import Location
+
+    app.reset()
+    track = None
+    for _ in range(200):
+        app.step()
+        track = next((t for t in app.picture.tracks.values() if t.callsign and t.velocity_known
+                      and app.picture.strip_of(t.callsign) is not None), None)
+        if track is not None:
+            break
+    assert track is not None
+    app.selected = track.callsign
+    flight = app._selected()
+    assert flight.state.location.altitude == track.altitude_ft and flight.track is track
+    # the simulated aircraft moves away; the panels keep showing the system track
+    aircraft = app.flight_aircraft(track.callsign)
+    location = aircraft.state.location
+    aircraft.state.location = Location(location.latitude, location.longitude, 77_700.0)
+    texts = _texts(app, monkeypatch)
+    app.command_window.open(0)
+    app._draw()
+    fl = f"FL {round(track.altitude_ft / 100):03d}"
+    assert any(text.startswith(fl) for text in texts)
+    assert not any("777" in text for text in texts)
+    app.command_window.close()
+
+
+def test_an_unknown_speed_gives_no_arrival_verdict(app, monkeypatch) -> None:
+    import dataclasses
+
+    from console.flight import state_of
+
+    flight = next(f for f in map(app.flight, (t.callsign for t in app.picture.tracks.values())) if f and f.state)
+    track = dataclasses.replace(flight.track, velocity_known=False, ground_speed_kt=0.0)
+    info = dataclasses.replace(flight.info, assigned_moa=None)          # every MOA is a reassignment
+    unknown = dataclasses.replace(flight, track=track, state=state_of(track, flight.strip), info=info)
+    texts = _texts(app, monkeypatch)
+    app._draw_reassign_menu(10, 10, unknown, unknown.info)
+    rows = [text for text in texts if "NM" in text]
+    assert rows and all("SPEED ?" in text or "INACTIVE" in text or "RSV" in text for text in rows)
+    assert app._eta(unknown.state, 50.0) == "-:--:--"
+
+
+def test_the_radar_line_names_the_track_source(app) -> None:
+    import dataclasses
+
+    from bus import v1
+
+    track = next(t for t in app.picture.tracks.values())
+    ideal = dataclasses.replace(track, source=v1.TrackSource.TRACK_IDEAL.value)
+    adsb = dataclasses.replace(track, source=v1.TrackSource.TRACK_ADSB.value, sac=0, sic=0)
+    assert app.radar_line(None) == "" and app.radar_line(ideal) == ""
+    assert app.radar_line(adsb).startswith("ADS-B plot ")
+
+
+def test_a_lost_track_drops_the_pending_clearance(app, monkeypatch) -> None:
+    import dataclasses
+
+    flight = next(f for f in map(app.flight, (t.callsign for t in app.picture.tracks.values())) if f and f.state)
+    app.selected = flight.callsign
+    app.clearance.bind(flight)
+    app.clearance.heading = 90.0
+    lost = dataclasses.replace(flight, track=None, state=None)
+    monkeypatch.setattr(app, "_selected", lambda: lost)
+    sent = []
+    monkeypatch.setattr(app, "submit", lambda command, *a, **k: sent.append(command))
+    monkeypatch.setattr(app, "human_decision", lambda *a, **k: sent.append("decision"))
+    app.send_clearance()
+    assert not sent and not app.clearance.pending
+
+
+def test_a_commit_needs_a_published_target(app, monkeypatch) -> None:
+    flight = next(f for f in map(app.flight, (t.callsign for t in app.picture.tracks.values())) if f and f.state)
+    app.selected = flight.callsign
+    sent = []
+    monkeypatch.setattr(app, "submit", lambda command, *a, **k: sent.append(command))
+    app.cmd_commit("NOSUCH99")
+    assert not sent
