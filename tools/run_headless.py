@@ -32,7 +32,7 @@ from scenario.sortie_plan import DIFFICULTIES, WAOSessionConfig
 from scenario.wao_scenario import WAOScenario
 from scenario.wao_training_scenario import WAOTrainingScenario
 from operations.day_plan import DayPlan
-from operations.live_traffic import LiveTrafficManager
+from sim.live_traffic import LiveTrafficManager
 from traffic.feed import ScheduledFeed
 from traffic.providers import open_replay_provider
 

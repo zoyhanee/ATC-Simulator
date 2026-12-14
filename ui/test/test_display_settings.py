@@ -96,11 +96,15 @@ def app():
 
 def add_track(app, callsign="DSP001", heading=90.0, speed=480.0, lat=36.6, lon=126.3):
     aircraft = Aircraft(
+        id=app.operations.aircraft_id_for(callsign),
         callsign=callsign,
         aircraft_type="A320",
         category=AircraftCategory.CIVIL,
         state=AircraftState(location=Location(lat, lon, 30000), heading=heading, ground_speed=speed),
     )
+    # a civil flight with a plan: the core correlates its radar track by the SSR code
+    # (phase 0-3e: a track with neither a plan nor an ADS-B identity is not shown)
+    aircraft.metadata["transponder_3a"] = app.operations.ssr_code_for(callsign)
     app.engine.world.add_entity(aircraft)
     app.operations.handoff.assign(aircraft.id, "ACC")
     app.operations.register_callsign(aircraft.id, aircraft.callsign)

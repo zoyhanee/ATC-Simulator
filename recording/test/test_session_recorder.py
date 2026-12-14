@@ -1,7 +1,7 @@
 import json
 from uuid import UUID
 
-from operations.live_traffic import LiveTrafficManager
+from sim.live_traffic import LiveTrafficManager
 from recording.session_recorder import SCHEMA_VERSION, SessionRecorder
 from replay.replay_session import ReplaySession
 from runtime.simulation_engine import SimulationEngine

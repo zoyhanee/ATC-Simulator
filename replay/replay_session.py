@@ -130,7 +130,7 @@ class ReplaySession:
         if metadata.get("civil_traffic") in ("LIVE", "REPLAY") or any(
             e["kind"] == "LIVE_TRAFFIC_SNAPSHOT" for e in self.events
         ):
-            from operations.live_traffic import LiveTrafficManager
+            from sim.live_traffic import LiveTrafficManager
             from traffic.feed import ScheduledFeed
             from traffic.providers import JsonlReplayProvider
 

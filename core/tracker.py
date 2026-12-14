@@ -226,6 +226,6 @@ class RadarTracker:
         )
 
     def drop(self, addresses: Iterable[int]) -> None:
-        """Drop these tracks now (a flight the core has ended; T1: an uncorrelated track's aircraft gone)."""
+        """Drop these tracks now (a flight the core has ended; an uncorrelated track with no ADS-B flight)."""
         for address in addresses:
             self.tracks.pop(address, None)

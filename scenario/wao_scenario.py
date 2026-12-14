@@ -62,7 +62,7 @@ class WAOScenario(BaseScenario):
     position: str = "WAO1"
     seed: int = 7
     time_limit_s: float = 3600.0
-    # operations.live_traffic.LiveTrafficManager: real civil ADS-B
+    # sim.live_traffic.LiveTrafficManager: real civil ADS-B
     # traffic replaces the scripted civil flights when given.
     live_traffic: object | None = None
     grants_authority_on_spawn = False

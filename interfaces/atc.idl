@@ -120,7 +120,7 @@ module v1 {
     sequence<double> lon_deg;
     sequence<uint16> mode3a;          // 8진 코드를 정수로 (예: 4021(8))
     sequence<int32>  mode_c_ft;       // 100 ft 단위
-    sequence<uint32> mode_s;          // 24비트 주소
+    sequence<uint32> mode_s;          // 24비트 ICAO 주소, 비ICAO('~')는 NON_ICAO(0x1000000) 비트, 모의 표적은 0x2000000부터
     sequence<uint8>  valid;           // PLOT_*_VALID 비트
     // 단순화된 플롯 모델 (0-2 조각 A, docs/architecture/21 5장 T6·T7):
     // Mode S 수직율 보고(T6). heading_deg·ground_speed_kt는 0-3d부터 0으로 보낸다
@@ -133,7 +133,7 @@ module v1 {
   // 한 틱의 ADS-B 보고 (ASTERIX CAT021 핵심 항목)
   @appendable struct AdsbBatch {
     Stamp stamp;
-    sequence<uint32>   address;
+    sequence<uint32>   address;         // 24비트 ICAO 주소, 비ICAO('~')는 NON_ICAO(0x1000000) 비트
     sequence<Callsign> callsign;
     sequence<double>   report_time_s;
     sequence<double>   lat_deg;
@@ -142,6 +142,9 @@ module v1 {
     sequence<double>   ground_speed_kt;
     sequence<double>   track_deg;
     sequence<double>   vertical_rate_fpm;
+    // 실측 피드의 항공기 데이터베이스 항목 (CAT021 밖, 피드가 함께 줌. 0-3e)
+    sequence<AircraftType> aircraft_type;
+    sequence<string<16> >  registration;
   };
 
   // ------------------------------------------------------------------ 비행계획·조정 (시뮬레이터·상대 시스템 ↔ 코어)

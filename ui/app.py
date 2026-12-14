@@ -85,9 +85,10 @@ from ui.command_window import CommandWindow
 from knowledge.atmosphere import kt_to_mach
 from ui import theme
 from operations.data.korea_mcrc import transit_altitude
-from operations.live_traffic import ADSB_SOURCE, LiveTrafficManager
+from sim.live_traffic import LiveTrafficManager
 from traffic.feed import ScheduledFeed, ThreadedFeed
 from traffic.providers import ATTRIBUTION, AdsbLolProvider, open_replay_provider
+from traffic.reports import ADSB_SOURCE
 from ui.chart_layers import LAYERS, ChartLayers
 from commands.identity_command import SetIdentityCommand
 from knowledge.identity import IDENTITIES, identity

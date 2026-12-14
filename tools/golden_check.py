@@ -26,7 +26,8 @@ interrupted, the same command resumes with the cases still missing.
 
 Cases: every log under logs/ re-simulated from its recorded inputs
 (replay), plus headless rule-based runs (every WAO position with
-encounters, a SURGE run, an open-loop run, the fixed WAO1 script).
+encounters, a SURGE run, an open-loop run, the fixed WAO1 script, an
+afternoon run, a run with synthetic civil ADS-B traffic).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 import time
 import traceback
 from collections import Counter
@@ -55,6 +57,9 @@ HEADLESS_CASES = [
     # afternoon: KT-1 VFR returns through WAO6 to Sacheon approach (transit hand-offs, landing)
     {"name": "headless_WAO6_HARD_pm_s1", "position": "WAO6", "difficulty": "HARD", "seed": 1, "start": "15:00",
      "duration": 120.0},
+    # civil ADS-B traffic (tools.synthetic_adsb): the live-traffic path without the recorded logs
+    {"name": "headless_WAO1_HARD_adsb_s1", "position": "WAO1", "difficulty": "HARD", "seed": 1, "duration": 40.0,
+     "synthetic_adsb": True},
 ]
 
 
@@ -78,15 +83,29 @@ def _replay_case(log: str, out: str) -> dict:
 def _headless_case(case: dict, out: str) -> dict:
     from tools.run_headless import run
 
+    civil = None
+    if case.get("synthetic_adsb"):
+        civil = _synthetic_adsb(case.get("duration", 60.0), case["seed"])
     args = argparse.Namespace(
         position=case.get("position", "WAO1"), difficulty=case.get("difficulty", "NORMAL"),
         start=case.get("start", "09:00"),
         duration=case.get("duration", 60.0), script=case.get("script", False), plan=None, observation="RADAR_NET",
-        civil=None, civil_start=0.0, no_separation=case.get("no_separation", False),
+        civil=civil, civil_start=0.0, no_separation=case.get("no_separation", False),
         encounters=case.get("encounters", False), scoring=False,
     )
     result = run(args, case["seed"], out, verbose=False)
     return {"success": result.success}
+
+
+def _synthetic_adsb(minutes: float, seed: int) -> str:
+    """The synthetic ADS-B recording, at a fixed path (the session header records the path)."""
+    from tools.synthetic_adsb import write
+
+    path = os.path.join(tempfile.gettempdir(), f"atc_golden_synthetic_adsb_{minutes:g}min_s{seed}.jsonl")
+    part = f"{path}.{os.getpid()}"
+    write(part, minutes=minutes, seed=seed)
+    os.replace(part, path)
+    return path
 
 
 def _run_case(case: dict, out_dir: str) -> dict:

@@ -42,7 +42,7 @@ def plan_for(cfg: WAOSessionConfig):
 @dataclass(slots=True)
 class WAOTrainingScenario(BaseScenario):
     config: WAOSessionConfig = field(default_factory=WAOSessionConfig)
-    # operations.live_traffic.LiveTrafficManager (real civil traffic)
+    # sim.live_traffic.LiveTrafficManager (real civil traffic)
     live_traffic: object | None = None
     grants_authority_on_spawn = False
     _world_time: float = field(default=0.0, init=False)

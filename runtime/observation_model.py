@@ -48,7 +48,10 @@ sim.radar_plots -> PlotBatch -> core.tracker, docs/architecture/21):
   listed in last_plots after observe() - the console's track history.
 * the core numbers its tracks and correlates them with the flight plans
   by the SSR code (phase 0-3a); a correlated track is observed as its
-  flight.
+  flight. An uncorrelated track is observed as the ADS-B flight of its
+  Mode S address (operations.adsb, from the AdsbBatch reports, phase
+  0-3e); a track with neither a flight plan nor an ADS-B identity is
+  not shown (counted in `unidentified`).
 * flight data (cleared values, fuel) is the core's flight data
   (core.flight_data, phase 0-3b), not a copy of the aircraft: a flight
   on its route or in a hold has no selected heading, a flight without
@@ -210,9 +213,9 @@ class RadarNetworkObservationModel:
     The public API (observe, last_plots, covering, in_coverage,
     site_geometry, sigma_at, sites) is unchanged. observe() builds the
     per-flight observation from the core's tracks (correlated by the SSR
-    code) and the core's flight data (set_flight_data). Truth bridge
-    left: T1 for uncorrelated tracks (observed as their aircraft, and
-    dropped with it) - docs/architecture/21 section 5.
+    code, or identified as an ADS-B flight by the Mode S address) and the
+    core's flight data (set_flight_data). Truth bridge left: T1 for
+    scenarios without flight plans (T9) - docs/architecture/21 section 5.
     """
 
     sites: tuple = ()
@@ -248,9 +251,12 @@ class RadarNetworkObservationModel:
         self.flight_id = None
         self.cleared_of = None
         self.ended = None
-        # tracks per observe() mapped through the flight plan / through the truth bridge T1
+        self.adsb_flight = None
+        # tracks per observe(): correlated with a plan / uncorrelated (ADS-B flight, or T1 without
+        # flight data) / dropped without a flight the core knows
         self.correlated = 0
         self.uncorrelated = 0
+        self.unidentified = 0
 
     def attach_bus(self, bus) -> None:
         """Plots travel on the engine's bus (InProcessBus or DdsBus) instead of an own one."""
@@ -268,7 +274,7 @@ class RadarNetworkObservationModel:
         self.generator.reset()
         self.tracker.reset()
         self._plots.take()
-        self.correlated = self.uncorrelated = 0
+        self.correlated = self.uncorrelated = self.unidentified = 0
 
     # -- geometry (simulated sites) --------------------------------------
 
@@ -290,24 +296,35 @@ class RadarNetworkObservationModel:
 
     def set_flight_data(self, flight_plans: dict | None, flight_id: Callable[[str], Any] | None,
                         cleared_of: Callable[[Any], Any] | None = None,
-                        ended: Callable[[Any], bool] | None = None) -> None:
+                        ended: Callable[[Any], bool] | None = None,
+                        adsb_flight: Callable[[int], Any] | None = None) -> None:
         """
         Core flight data (phase 0-3): the flight plans' SSR codes
         {code: callsign} and the core's flight id of a callsign for the
         correlation (without them every track stays uncorrelated), and
         the flight's cleared values / fuel estimate (core.flight_data:
-        cleared_of(flight id) -> FlightClearance or None), and whether the
-        core has ended a flight (ended(flight id): its track goes at once).
+        cleared_of(flight id) -> FlightClearance or None), whether the
+        core has ended a flight (ended(flight id): its track goes at once),
+        and the core's ADS-B flight of a Mode S address (adsb_flight(address)
+        -> flight id or None, operations.adsb, phase 0-3e).
         """
 
         self.tracker.set_flight_plans(flight_plans if flight_plans is not None else {})
         self.flight_id = flight_id
         self.cleared_of = cleared_of
         self.ended = ended
+        self.adsb_flight = adsb_flight
 
-    def set_transponders(self, transponder: Callable[[Any], int | None] | None) -> None:
-        """Simulator side: the Mode 3/A code each simulated aircraft's transponder replies with."""
+    def set_transponders(self, transponder: Callable[[Any], int | None] | None,
+                         mode_s: Callable[[Any], int | None] | None = None) -> None:
+        """
+        Simulator side: the Mode 3/A code each simulated aircraft's
+        transponder replies with, and its own Mode S address (ADS-B
+        traffic: its ICAO address; None: a simulated address).
+        """
+
         self.generator.transponder = transponder
+        self.generator.mode_s = mode_s
 
     def observe(self, truth: dict, time: float):
         self.bus.publish(self._plots_topic, self.generator.generate(truth, time, tick=round(time)))
@@ -317,10 +334,12 @@ class RadarNetworkObservationModel:
         if self.bus.has_readers(self._tracks_topic):
             self.bus.publish(self._tracks_topic, self.tracker.batch(tick, time))
 
-        # A correlated track is the flight of its plan (flight id from the core's flight data).
+        # A correlated track is the flight of its plan (flight id from the core's flight data),
+        # an uncorrelated one the core's ADS-B flight of its Mode S address (phase 0-3e).
         observed, quality = {}, {}
         flight_id = self.flight_id
         ended = self.ended
+        adsb_flight = self.adsb_flight
         dropped = []
         for address, track in self.tracker.tracks.items():
             if track.callsign and flight_id is not None:
@@ -329,10 +348,19 @@ class RadarNetworkObservationModel:
                     dropped.append(address)       # the core ended the flight (T4 removed, 0-3d)
                     continue
                 self.correlated += 1
+            elif flight_id is not None:
+                # no flight plan: an ADS-B flight, or no flight the core knows - the track goes at
+                # once (every simulated aircraft has a plan or an ADS-B identity; T1 removed)
+                aircraft_id = adsb_flight(address) if adsb_flight is not None else None
+                if aircraft_id is None:
+                    dropped.append(address)
+                    self.unidentified += 1
+                    continue
+                self.uncorrelated += 1
             else:
-                # T1 (uncorrelated tracks: live ADS-B traffic, scenarios without flight plans)
+                # T1, scenarios without flight plans (T9): the track is observed as its aircraft
                 aircraft_id = self.generator.aircraft_of(address)
-                if aircraft_id not in truth:      # dropped with the aircraft (T1)
+                if aircraft_id not in truth:
                     dropped.append(address)
                     continue
                 self.uncorrelated += 1

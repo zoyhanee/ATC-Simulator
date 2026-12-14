@@ -33,8 +33,10 @@ def add_dense_traffic(app, count=60, seed=1):
     rng = random.Random(seed)
     ops = app.operations
     for i in range(count):
+        callsign = f"TST{i:03d}"
         aircraft = Aircraft(
-            callsign=f"TST{i:03d}",
+            id=ops.aircraft_id_for(callsign),
+            callsign=callsign,
             aircraft_type="A320",
             category=AircraftCategory.CIVIL,
             state=AircraftState(
@@ -43,6 +45,9 @@ def add_dense_traffic(app, count=60, seed=1):
                 ground_speed=450,
             ),
         )
+        # a civil flight with a plan: the core correlates its radar track by the SSR code
+        # (phase 0-3e: a track with neither a plan nor an ADS-B identity is not shown)
+        aircraft.metadata["transponder_3a"] = ops.ssr_code_for(callsign)
         app.engine.world.add_entity(aircraft)
         ops.handoff.assign(aircraft.id, "ACC")
         ops.register_callsign(aircraft.id, aircraft.callsign)

@@ -28,17 +28,17 @@
 
 ## 3. 검증: 골든 검사
 
-`tools/golden_check.py`가 고정된 사례(리플레이 39 + 헤드리스 9, 조각 C2에서 헤드리스 1개 추가)를 다시 돌려 세션 로그를 만들고, 두 결과를 기록 하나하나 비교한다.
+`tools/golden_check.py`가 고정된 사례(리플레이 39 + 헤드리스 10, 조각 C2에서 헤드리스 1개, 0-3e에서 1개 추가)를 다시 돌려 세션 로그를 만들고, 두 결과를 기록 하나하나 비교한다.
 
-* 사례: `logs/`의 세션 39개를 기록된 입력으로 재시뮬레이션 + 헤드리스 규칙 기반 실행 8개(WAO 1·2·3·5·6 HARD 조우 투입, SURGE, 개루프 SURGE, WAO1 고정 시나리오)
+* 사례: `logs/`의 세션 39개를 기록된 입력으로 재시뮬레이션 + 헤드리스 규칙 기반 실행 10개(WAO 1·2·3·5·6 HARD 조우 투입, SURGE, 개루프 SURGE, WAO6 HARD 오후, WAO1 고정 시나리오, WAO1 HARD 합성 ADS-B 40분)
 * 비교: 헤더의 작성 시각만 빼고 모든 기록이 같아야 한다. `replay --verify`(위치 허용오차, 이벤트 개수만 비교)보다 엄격하다.
-* 기준선: 개편 전 코드(`91e6cbd`)로 기록. 같은 코드를 두 번 돌려 47/47 동일함을 먼저 확인했다. 사례를 더할 때는 개편 전 코드(`git archive 91e6cbd`)에 지금의 `golden_check.py`만 넣어 그 사례의 기준 기록을 만든다.
+* 기준선: 개편 전 코드(`91e6cbd`)로 기록. 같은 코드를 두 번 돌려 47/47 동일함을 먼저 확인했다. 사례를 더할 때는 개편 전 코드(`git archive 91e6cbd`)에 지금의 `golden_check.py`만 넣어 그 사례의 기준 기록을 만든다. 예외: 합성 ADS-B 사례(0-3e)는 `tools/synthetic_adsb.py`가 개편 전 코드에 없어, 그 사례를 더한 직전 코드(0-3d 후속)로 기준을 기록했다. 0-3d부터 기준선은 결과를 바꾼 조각 뒤의 코드다(12.6).
 * 이미 있던 비결정성: 예전 데모 시나리오(ARRIVAL·CONFLICT)는 항공기 ID를 무작위(uuid4)로 만든다. 비교할 때 ID를 처음 나온 순서로 바꿔 비교한다. WAO 시나리오는 결정적이다.
 * 이미 있던 실패: 스키마 1.0 로그 1개(`session_WAO1_20261120_152000`)는 개편 전에도 재생되지 않는다. 같은 오류가 나는지를 비교한다.
 
 ```bash
 python -m tools.golden_check record /tmp/golden_after
-python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # identical 48, different 0
+python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # identical 49, different 0
 ```
 
 ## 4. 조각 계획
@@ -59,10 +59,10 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 
 | 번호 | 위치 | 내용 | 0-3에서 |
 |---|---|---|---|
-| T1 | `RadarNetworkObservationModel.observe` | 코어 항적(Mode S 주소 키)을 실제 항공기 ID로 되돌려 관측을 만든다 | **0-3a: 상관된 항적은 비행계획(호출부호 → 코어 비행 id)으로 찾음.** 미상관 항적(실측 ADS-B·계획 없는 예전 시나리오)만 남음(T14·T9와 함께 제거) |
+| T1 | `RadarNetworkObservationModel.observe` | 코어 항적(Mode S 주소 키)을 실제 항공기 ID로 되돌려 관측을 만든다 | **0-3a: 상관된 항적은 비행계획(호출부호 → 코어 비행 id)으로 찾음.** 미상관 항적(실측 ADS-B·계획 없는 예전 시나리오)만 남음(T14·T9와 함께 제거). **0-3e 제거**(운용 있는 시나리오): 미상관 항적은 Mode S 주소로 코어의 ADS-B 비행(`operations/adsb.py`)을 찾고, 계획도 ADS-B 식별도 없는 항적은 보이지 않음. 운용이 없는 예전 시나리오만 남음(T9) |
 | T2 | 같은 곳 | 허가 heading·고도·속도·순항·선회 방향·연료를 실제 상태에서 복사 | **0-3b 제거**: 코어 비행자료(`core/flight_data.py`)가 원천 |
 | T3 | 같은 곳 | `TrackQuality.in_coverage`를 시뮬레이터 탐지 기하에서 가져옴 | **0-3c 제거**: 코어 추적기가 판단(가장 느린 사이트의 1회전 안에 플롯이 있으면 커버리지 안) |
-| T4 | 같은 곳 | 사라진 항공기의 항적을 즉시 삭제 | **0-3d 제거**: 코어가 끝낸 비행(`CO_FLIGHT_TERMINATED`, 임무 완료)의 항적만 바로 지우고, 다른 상관 항적은 소실 시간(36 s)까지 coast. 미상관 항적은 항공기와 함께 지움(T1) |
+| T4 | 같은 곳 | 사라진 항공기의 항적을 즉시 삭제 | **0-3d 제거**: 코어가 끝낸 비행(`CO_FLIGHT_TERMINATED`, 임무 완료)의 항적만 바로 지우고, 다른 상관 항적은 소실 시간(36 s)까지 coast. 미상관 항적은 항공기와 함께 지움(T1). **0-3e**: 미상관 항적은 코어의 ADS-B 비행이 끝날 때(보고 60 s 없음) 지우고, ADS-B 비행도 없는 항적은 바로 지움 |
 | T5 | `RadarPlotGenerator` | 처음 잡히는 표적은 가장 가까운 사이트가 회전과 무관하게 즉시 플롯(코어 항적 유무를 시뮬레이터가 흉내) | **0-3d 제거**: 덮는 사이트의 빔이 지나갈 때 처음 플롯(최대 1회전 12 s 늦음) |
 | T6 | `PlotBatch.vertical_rate_fpm` | 기준 플롯이 없을 때 쓰는 수직율을 실제값에서 줌(Mode S 보고 모델) | 유지 여부 결정 |
 | T7 | `PlotBatch.heading_deg`·`ground_speed_kt` | 플롯에 잡음 섞인 실제 방향·속도를 실음(CAT048에는 없음) | **0-3d 제거**: 생성기는 0을 보내고, 추적기가 최근 24 s 플롯 위치의 가중 최소제곱으로 추정 |
@@ -72,7 +72,7 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | T11 | `SimulatedPositions` (조각 C1) | 모의 상대 포지션이 코어의 이양 상태·MOA 현황판·출격 단계와 실제 항공기 위치를 직접 읽어 행동 시점을 정함 | 상대 포지션이 코어가 내보내는 `FlightStrip`·`MoaState`와 자기 감시 정보로 판단 (C3부터) |
 | T12 | `Sortie` 객체 (조각 C) | 출격 계획(이륙 시각·임무 시간·지연·초과)과 운용 상태(단계·배정 MOA·해제 시각)가 한 객체에 있어 시뮬레이터와 코어가 같은 객체를 봄. 시뮬레이터는 보고 표시(`reported`, `overrun_reported`)만 씀 | `PlannedFlight`(계획)와 코어 스트립(상태)으로 나눔 |
 | T13 | `Operations._flight_activated`·`_auto_identify_civil` (조각 C2) | 코어가 CDCM 판정(연료·성능)과 민항 ADIZ 식별(위치)에 실제 항공기를 읽음 | **0-3c 일부 제거**: 비행 시작 때의 CDCM 판정은 보고된 위치(`CO_FLIGHT_ACTIVATED` value/value2)와 조종사 연료 보고로(민항 진입 때의 ADIZ 식별은 0-3c에서 아직 실제 위치였음). 4초마다 다시 하는 민항 ADIZ 식별(`_auto_identify_civil`)은 아직 실제 위치 — 시스템 항적 위치로 바꾸면 경계 근처 시각이 달라져 0-3d(동작이 바뀌는 조각)로. **0-3d 제거**: 4초 식별은 코어 공중상황의 시스템 항적 위치로, 대상은 코어가 아는 민항 비행(계획이 있는 활성 비행 + 실측 ADS-B, T14). 민항 진입 때 식별도 보고된 진입 위치로. 남은 것: 수동 식별 해제(`clear_manual_identity`)의 재식별과, 위치 보고가 없는 진입의 대체 경로가 실제 위치를 읽음 |
-| T14 | `operations/live_traffic.py`, `operations/encounters.py` | 실측 ADS-B 입력이 코어 상태(이양 ACC·호출부호·식별·이벤트)를 직접 씀. 분리 훈련 조우 투입이 코어 민항 계획 목록에 직접 추가하고 이양 상태를 읽음 | ADS-B는 `AdsbBatch` → 코어 항적 개시·상관(0-3). 조우는 `PlannedFlight` |
+| T14 | `operations/live_traffic.py`, `operations/encounters.py` | 실측 ADS-B 입력이 코어 상태(이양 ACC·호출부호·식별·이벤트)를 직접 씀. 분리 훈련 조우 투입이 코어 민항 계획 목록에 직접 추가하고 이양 상태를 읽음 | ADS-B는 `AdsbBatch` → 코어 항적 개시·상관(0-3). 조우는 `PlannedFlight`. **0-3e ADS-B 제거**: 시뮬레이터(`sim/live_traffic.py`)는 보고를 `AdsbBatch`로 내고, 코어(`operations/adsb.py`)가 받아 이양 ACC·호출부호·ADIZ 식별을 정함(입력 부분). ADS-B 비행에 대해 아직 시뮬레이터 항공기를 읽는 곳: 스트립 허가값(`operations/flight_data.py`), 수동 식별 해제(T13), 명령 검증 대체 경로(T8). 조우 투입은 남음 |
 | T15 | `operations/flight_data.py` (조각 C3) | `FlightStrip`의 항법 모드·허가값(`cleared`)·연료를 실제 항공기 목표값에서 복사. 그래서 공중 비행은 연료가 줄 때마다(거의 매 틱) 스트립을 다시 냄 | **0-3b 제거**: 코어 비행자료에서. 연료는 분 단위로 반올림해 1분에 한 번만 바뀜. 비행자료가 없는 실측 ADS-B 항적만 예전대로(T14) |
 | T16 | `SimulationEngine._predict_conflicts`, `conflict/prediction.py` (조각 D) | STCA 입력 항적이 관측(T1·T2)에서 오고 비행 규칙은 실제 항공기에서 읽음. 항공기가 시뮬레이션에서 사라지면 경보가 바로 끝나고, 실제값 기준 분리 상실 중인 쌍은 경보에서 뺌 | **0-3c 일부 제거**: 입력 항적은 관측(코어 항적 + 비행자료) 전체, 비행 규칙은 비행자료(`flight_rules_of`, 지금은 전부 IFR), 경보 유지 범위는 시스템 항적 ∪ 코어가 관리하는 비행, 경보 쌍 호출부호는 코어. 남은 것: 실제값 분리 상실 중인 쌍 제외 — 0-3d. **0-3d 제거**(코어 경로): 분리 상실 중인 쌍도 경보. 비행계획이 없는 시나리오·TRUTH 비교 경로만 예전대로 |
 | T17 | `Observation.losses`, 화면 LOS 표시 (조각 D) | 에이전트 관측과 콘솔이 시뮬레이터의 분리 상실(실제값)을 받음 | 운용 코어 메시지에는 없음. 훈련 평가 화면(교관용)으로만 |
@@ -412,6 +412,25 @@ SimulationEngine (조정자: 틱 순서 고정, 예전 속성 이름은 양쪽�
 * 0-3d 코드 두 번 기록 9/9 동일.
 
 새 골든 기준선은 이 수정을 포함한 0-3d 코드로 기록한다. 이후 조각의 '기록 단위 동일'은 이 기준선과 비교한다.
+
+### 12.9 0-3e: ADS-B를 코어 입력으로 (구현)
+
+0-3e는 남은 실제값 다리를 없애는 조각이다. 첫 부분은 실측 ADS-B(T14 절반)와 미상관 항적의 관측(T1)이다. 결과를 바꾸지 않는 것이 목표라, 골든 검사는 0-3d 후속 기준선과 기록 단위로 비교한다.
+
+* **입력 (T14)**: `LiveTrafficManager`를 `sim/live_traffic.py`로 옮겼다. 세계에 항공기를 넣고 움직이는 일과 `AIRCRAFT_SPAWNED`·`AIRCRAFT_REMOVED` 이벤트는 그대로 시뮬레이터가 하고, 코어 상태(이양 ACC, 호출부호 등록, ADIZ 식별)는 더 쓰지 않는다. 대신 갱신마다 받은 보고를 `AdsbBatch`(`topics.ADSB`)로 낸다. `AdsbBatch`에 피드의 기체 DB 항목인 기종(`aircraft_type`)과 등록부호(`registration`)를 더했다(CAT021 밖의 정보, IDL appendable).
+* **코어 (T14)**: `operations/adsb.py`의 `AdsbFlights`가 `AdsbBatch`를 읽어 Mode S 주소마다 ADS-B 비행(`flight_id`: 주소의 UUID5)을 만든다. 처음 보는 주소는 ACC에 배정하고, 호출부호(없으면 등록부호, 그것도 없으면 주소)를 등록하고, 보고 위치를 보고 나이만큼 외삽한 위치로 ADIZ 식별을 한다. 호출부호가 바뀌면 다시 등록한다. 보고가 `max_age_s`(60 s) 넘게 없으면 비행을 지운다. 4초 민항 재식별(`_civil_tracks`)의 대상도 이 목록이다. 운용 틱 순서는 `live_traffic.update` 바로 뒤.
+* **관측 (T1)**: 플롯 생성기는 항공기 자신의 Mode S 주소(실측 ADS-B: `metadata.adsb_hex`)를 쓰고, 없으면 모의 주소(0x2000000부터, ICAO·비ICAO 범위 밖이라 실측 주소와 겹치지 않음)를 붙인다. ADS-B 비행 id는 시뮬레이터 항공기 id와 같다(`traffic.reports.adsb_flight_id`, 주소를 정규형으로 바꿔 계산). 관측 파사드는 비행계획과 상관되지 않은 항적을 그 주소의 ADS-B 비행으로 관측하고, ADS-B 비행도 없으면 보이지 않게 한다(`unidentified` 집계). 운용이 없는 예전 시나리오(ARRIVAL·CONFLICT)만 T1 경로가 남는다(T9).
+* **골든 사례**: 헤드리스 사례에 실측 ADS-B가 없어서 `tools/synthetic_adsb.py`로 만든 합성 피드(15편, KADIZ·JADIZ 진입, 보고 끊김, 늦게 오는 호출부호, 호출부호 변경, 스쿼크 변경, 군용 보고; 시드 고정)를 쓰는 사례 `headless_WAO1_HARD_adsb_s1`(40분)을 더했다. 헤드리스 사례는 10개.
+* 화면 시험 2개(`ui/test/test_visibility.py`, `test_display_settings.py`)의 항공기는 비행계획이 있는 민항으로 바꿨다. 계획도 ADS-B도 없는 항공기는 0-3e부터 화면에 나오지 않는다.
+
+### 12.10 0-3e ADS-B 검증 결과 (2026-12-14, 클라우드 VM)
+
+| 항목 | 결과 |
+|---|---|
+| 테스트 | 601개 통과, 2개 건너뜀(pyarrow 없음). 새 9(`operations/test/test_adsb.py`): 메시지만으로 ACC 배정·호출부호·KADIZ 식별, 등록부호·주소 대체와 호출부호 변경, 외삽 위치 식별, 보고 끊김 뒤 삭제와 같은 id로 복귀, 비ICAO 주소 왕복, 항적이 항공기가 아닌 ADS-B 비행으로 관측됨, 식별 없는 항적은 관측되지 않음, 시뮬레이터·코어의 같은 비행 id(대소문자 무관), 모의 주소가 실측 주소 범위 밖. `ATC_BUS=dds`로 버스·ADS-B·실측 교통 시험 통과. IDL 왕복 검사 통과 |
+| 결정성 | 기준선(0-3d 후속 코드 + 새 도구) 2회 10/10 기록 단위 동일 |
+| 골든 | 0-3e ADS-B 코드 vs 기준선: 10/10 기록 단위 동일(합성 ADS-B 사례 포함) |
+| 리플레이 사례 | `logs/`(39개)는 Mac에만 있어 돌리지 못함. 실측 ADS-B가 든 리플레이 사례는 Mac에서 기준선과 비교해야 함 |
 
 ## 13. 남은 위험
 

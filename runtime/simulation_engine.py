@@ -21,6 +21,7 @@ from runtime.simulation_step_result import SimulationStepResult
 from runtime.world import World
 from scenario.base_scenario import BaseScenario
 from sim.engine import SimulatorEngine
+from sim.live_traffic import LiveTrafficManager
 
 
 def _delegate(side: str, name: str, writable: bool = False) -> property:
@@ -270,7 +271,7 @@ class SimulationEngine:
         operations = self.world.operations
         if operations is not None:
             model.set_flight_data(operations.ssr.by_code, operations.aircraft_id_for, operations.flight_store.get,
-                                 operations.flight_ended)
+                                 operations.flight_ended, operations.adsb.flight_of)
         else:
             model.set_flight_data(None, None)
         world = self.world
@@ -279,7 +280,11 @@ class SimulationEngine:
             entity = world.get_entity(aircraft_id)
             return entity.metadata.get("transponder_3a") if entity is not None else None
 
-        model.set_transponders(transponder)
+        def mode_s(aircraft_id):
+            entity = world.get_entity(aircraft_id)
+            return LiveTrafficManager.mode_s_address(entity) if entity is not None else None
+
+        model.set_transponders(transponder, mode_s)
 
     def _initialize_controller(self) -> None:
         if not self.controllers:

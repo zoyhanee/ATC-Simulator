@@ -17,9 +17,10 @@ only these plots (core.tracker).
   the core tracker estimates them from the positions);
 * a target is first plotted when a covering site's beam next passes it
   (phase 0-3d, T5: no immediate plot for track initiation);
-* every target gets a Mode S address (in order of its first plot), the
-  key the core tracker files its tracks under until 0-3 brings track
-  numbers and SSR correlation.
+* every target replies with a Mode S address, the key the core tracker
+  files its tracks under: an ADS-B aircraft its ICAO address (the core
+  identifies its track by it, phase 0-3e), any other target a simulated
+  address given in order of its first plot.
 
 The noise is drawn from a generator seeded with (seed, aircraft id,
 site, rotation number), so a session replays to the same plots.
@@ -38,7 +39,7 @@ from knowledge.geodesy import destination, distance_nm, initial_bearing_deg
 from knowledge.location import Location
 
 SIM_SAC = 0                       # System Area Code of the simulated sites
-SIM_ADDRESS_BASE = 0xF00000       # Mode S addresses given to simulated targets
+SIM_ADDRESS_BASE = 0x2000000      # Mode S addresses given to simulated targets: above the ICAO and NON_ICAO ranges
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +85,9 @@ class RadarPlotGenerator:
     _by_address: dict = field(default_factory=dict) # Mode S address -> id
     # aircraft id -> Mode 3/A code its transponder replies with (None: no code), set by the simulator
     transponder: Callable[[UUID], int | None] | None = None
+    # aircraft id -> its own Mode S address (ICAO address of ADS-B traffic; None: a simulated one)
+    mode_s: Callable[[UUID], int | None] | None = None
+    _next_sim_address: int = SIM_ADDRESS_BASE
 
     def __post_init__(self) -> None:
         self._locations = [Location(s.latitude, s.longitude) for s in self.sites]
@@ -93,6 +97,7 @@ class RadarPlotGenerator:
         self._sweeps.clear()
         self._addresses.clear()
         self._by_address.clear()
+        self._next_sim_address = SIM_ADDRESS_BASE
         self.last_plots = []
 
     # -- sites -----------------------------------------------------------
@@ -138,8 +143,18 @@ class RadarPlotGenerator:
     def address_of(self, aircraft_id: UUID) -> int | None:
         return self._addresses.get(aircraft_id)
 
+    def _address_for(self, aircraft_id: UUID) -> int:
+        own = self.mode_s(aircraft_id) if self.mode_s is not None else None
+        if own is not None:
+            return own
+        address = self._next_sim_address
+        while address in self._by_address:
+            address += 1
+        self._next_sim_address = address + 1
+        return address
+
     def aircraft_of(self, address: int) -> UUID | None:
-        """Truth bridge T1 for uncorrelated tracks (no flight plan): the simulated aircraft of a Mode S address."""
+        """Truth bridge T1, scenarios without flight plans only (T9): the simulated aircraft of a Mode S address."""
         return self._by_address.get(address)
 
     # -- plots -----------------------------------------------------------
@@ -163,7 +178,8 @@ class RadarPlotGenerator:
         plot, range_nm, bearing = made
         address = self._addresses.get(aircraft_id)
         if address is None:
-            address = self._addresses[aircraft_id] = SIM_ADDRESS_BASE + len(self._addresses)
+            address = self._address_for(aircraft_id)
+            self._addresses[aircraft_id] = address
             self._by_address[address] = aircraft_id
         cols.sac.append(self.sac)
         cols.sic.append(self.sic_of(index))

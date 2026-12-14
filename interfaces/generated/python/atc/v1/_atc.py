@@ -167,6 +167,8 @@ class AdsbBatch(idl.IdlStruct, typename="atc.v1.AdsbBatch"):
     ground_speed_kt: types.sequence[types.float64]
     track_deg: types.sequence[types.float64]
     vertical_rate_fpm: types.sequence[types.float64]
+    aircraft_type: types.sequence['atc.v1.AircraftType']
+    registration: types.sequence[types.bounded_str[16]]
 
 @annotate.final
 class Category(idl.IdlEnum, typename="atc.v1.Category", default="CAT_MILITARY"):

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from bus import v1
+from bus import InProcessBus, v1
 from knowledge.aircraft import Aircraft
 from knowledge.aircraft_category import AircraftCategory
 from knowledge.geodesy import initial_bearing_deg
@@ -27,6 +27,7 @@ from operations.runway import (
 )
 from operations.position_names import ACC_POSITION, departure_position  # noqa: F401 (re-exported)
 from operations.sortie import Sortie, SortieStatus
+from operations.adsb import AdsbFlights
 from operations.coordination import CoordinationLink
 from operations.flight_data import FlightDataPublisher, strip_fields, strip_for
 from sim.positions import SimulatedPositions
@@ -191,8 +192,10 @@ class Operations:
         self.adiz_zones = build_adiz_zones(airspace.adiz)
         self.adiz_check_interval_s = 4.0
         self._callsigns: dict[UUID, str] = {}
-        # operations.live_traffic.LiveTrafficManager (real ADS-B traffic)
+        # sim.live_traffic.LiveTrafficManager (real ADS-B traffic, simulator side) and the
+        # core's ADS-B flights it reports to (AdsbBatch, phase 0-3e)
         self.live_traffic = live_traffic
+        self.adsb = AdsbFlights(self)
         # local time of day at T+0 (None: scenario without a clock)
         self.clock_offset_s: float | None = None
         # setup-screen settings of a generated session (for the log)
@@ -362,15 +365,14 @@ class Operations:
     def _civil_tracks(self):
         """
         Civil flights the core knows, as (flight id, ICAO hex, callsign):
-        the active civil flight plans, then the live ADS-B traffic (T14).
+        the active civil flight plans, then the live ADS-B flights (operations.adsb).
         """
 
         for flight in self.civil_flights:
             if flight.spawned and flight.aircraft_id is not None and flight.aircraft_id not in self.ended_flights:
                 yield flight.aircraft_id, None, flight.callsign
-        if self.live_traffic is not None:
-            for hex_id, (aircraft_id, _seen) in self.live_traffic.tracked.items():
-                yield aircraft_id, hex_id, self._callsigns.get(aircraft_id)
+        for flight in self.adsb:
+            yield flight.flight_id, flight.hex, flight.callsign
 
     def _auto_identify_civil(self, world: World) -> None:
         """
@@ -426,8 +428,15 @@ class Operations:
     # ------------------------------------------------------------------
 
     def attach_bus(self, bus) -> None:
-        """Coordination messages travel on the engine's bus (default: an own InProcessBus)."""
+        """Coordination and ADS-B messages travel on the engine's bus (default: an own InProcessBus)."""
         self.coordination.attach(bus)
+        self.adsb.attach(bus)
+
+    def engine_bus(self):
+        """The engine's bus (an own InProcessBus when no engine attached one)."""
+        if self.coordination.bus is None:
+            self.attach_bus(InProcessBus())
+        return self.coordination.bus
 
     def _aircraft_of(self, callsign: str) -> UUID:
         sortie = self.sorties.get(callsign)
@@ -854,6 +863,7 @@ class Operations:
         self._spawn_civil(world)
         if self.live_traffic is not None:
             self.live_traffic.update(world, self)
+        self.adsb.update(world)
         self._auto_identify_civil(world)
         self._report_delays(world)
         self._report_overruns(world)

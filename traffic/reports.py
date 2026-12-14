@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 MILITARY_FLAG = 1  # dbFlags bit 0
 
@@ -141,3 +142,37 @@ def is_civil(report: TrafficReport) -> bool:
     if report.callsign.startswith("@"):
         return False
     return True
+
+
+ADSB_SOURCE = "ADSB"      # event / identity source of live ADS-B traffic
+NON_ICAO = 0x1000000      # '~' addresses of the feed (TIS-B, non-ICAO), above the 24-bit ICAO range
+
+
+def address_of_hex(hex_id: str) -> int:
+    """
+    Mode S / ADS-B address of a feed hex id as a number (AdsbBatch.address,
+    PlotBatch.mode_s): the 24-bit ICAO address, or with NON_ICAO set for
+    the feed's '~' (non-ICAO) addresses. hex_of_address is the inverse for
+    the feed's lower-case ids.
+    """
+
+    if hex_id.startswith("~"):
+        return NON_ICAO | int(hex_id[1:], 16)
+    return int(hex_id, 16)
+
+
+def hex_of_address(address: int) -> str:
+    if address & NON_ICAO:
+        return f"~{address & 0xFFFFFF:06x}"
+    return f"{address:06x}"
+
+
+def adsb_flight_id(hex_id: str) -> UUID:
+    """
+    Id of an ADS-B flight, the same on the simulator side (the aircraft)
+    and in the core (operations.adsb): from the address in the feed's
+    canonical form (lower-case, '~' for non-ICAO), so "71C011" and
+    "71c011" are one flight.
+    """
+
+    return uuid5(NAMESPACE_URL, f"atc-sim/adsb/{hex_of_address(address_of_hex(hex_id))}")

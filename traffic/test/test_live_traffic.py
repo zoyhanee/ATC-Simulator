@@ -8,7 +8,7 @@ import pytest
 from knowledge.aircraft_category import AircraftCategory
 from knowledge.geodesy import distance_nm
 from knowledge.location import Location
-from operations.live_traffic import LiveTrafficManager
+from sim.live_traffic import LiveTrafficManager
 from recording.session_recorder import SessionRecorder
 from runtime.sim_event import EventKind
 from runtime.simulation_engine import SimulationEngine
