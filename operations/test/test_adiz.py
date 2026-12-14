@@ -11,6 +11,7 @@ from knowledge.aircraft_state import AircraftState
 from knowledge.location import Location
 from operations.adiz import build_adiz_zones, civil_identity_at, zones_at
 from operations.chart import load_chart
+from operations.operations import CivilFlight
 from runtime.sim_event import EventKind
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
@@ -71,6 +72,9 @@ def test_identity_follows_the_aircraft_across_the_adiz_boundary() -> None:
     world, ops = engine.world, engine.world.operations
     # in JADIZ just east of the KADIZ line (36.0N 130.5E - 37.28N 133E), westbound
     aircraft = _civil(world, ops, 36.3, 131.5)
+    # the core re-identifies the civil flights it has a plan for, at their system track (phase 0-3d)
+    ops.civil_flights.append(CivilFlight(aircraft.callsign, "A320", 0.0, [], 33000.0, 480.0,
+                                         spawned=True, aircraft_id=aircraft.id))
     assert ops.identity_of(aircraft.id) == "J"
     events = []
     for _ in range(600):

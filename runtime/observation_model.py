@@ -36,9 +36,13 @@ sim.radar_plots -> PlotBatch -> core.tracker, docs/architecture/21):
   the picture is refreshed several times per rotation.
 * the system track takes the newest plot of any site (position with
   range / azimuth noise of that site, Mode C altitude, vertical speed
-  from the latest plot at least 8 s older); a track without a plot for
-  max_coast_s is dropped. A new track is initiated by the nearest
-  covering site.
+  from the latest plot at least 8 s older; heading and ground speed
+  estimated from the plot positions, phase 0-3d); a track without a
+  plot for max_coast_s is dropped. A new target is first plotted when a
+  site's beam passes it.
+* the track of a flight the core has ended (flight terminated, mission
+  completed) goes at once; any other correlated track coasts until
+  max_coast_s (phase 0-3d, T4).
 * every plot (time, position, site, range / bearing from the site) is
   listed in last_plots after observe() - the console's track history.
 * the core numbers its tracks and correlates them with the flight plans
@@ -204,16 +208,14 @@ class RadarNetworkObservationModel:
     The public API (observe, last_plots, covering, in_coverage,
     site_geometry, sigma_at, sites) is unchanged. observe() builds the
     per-flight observation from the core's tracks (correlated by the SSR
-    code) and the core's flight data (set_flight_data). Truth bridges
-    left: T1 for uncorrelated tracks, T4 (tracks of removed aircraft
-    dropped at once) - docs/architecture/21 section 5.
+    code) and the core's flight data (set_flight_data). Truth bridge
+    left: T1 for uncorrelated tracks (observed as their aircraft, and
+    dropped with it) - docs/architecture/21 section 5.
     """
 
     sites: tuple = ()
     range_sigma_nm: float = 0.03          # ASSUMED plot accuracy
     azimuth_sigma_deg: float = 0.03
-    heading_sigma_deg: float = 1.0
-    speed_sigma_kt: float = 3.0
     altitude_step_ft: float = 100.0
     max_coast_s: float = 36.0             # three rotations without a plot
     geometry_refresh_s: float = 10.0      # which sites cover a target
@@ -229,9 +231,7 @@ class RadarNetworkObservationModel:
 
         self.generator = RadarPlotGenerator(
             sites=self.sites, range_sigma_nm=self.range_sigma_nm, azimuth_sigma_deg=self.azimuth_sigma_deg,
-            heading_sigma_deg=self.heading_sigma_deg, speed_sigma_kt=self.speed_sigma_kt,
-            altitude_step_ft=self.altitude_step_ft, max_coast_s=self.max_coast_s,
-            geometry_refresh_s=self.geometry_refresh_s, seed=self.seed,
+            altitude_step_ft=self.altitude_step_ft, geometry_refresh_s=self.geometry_refresh_s, seed=self.seed,
         )
         self.tracker = RadarTracker(
             range_sigma_nm=self.range_sigma_nm, azimuth_sigma_deg=self.azimuth_sigma_deg,
@@ -245,6 +245,7 @@ class RadarNetworkObservationModel:
         self._plots = self.bus.reader(topics.PLOTS)
         self.flight_id = None
         self.cleared_of = None
+        self.ended = None
         # tracks per observe() mapped through the flight plan / through the truth bridge T1
         self.correlated = 0
         self.uncorrelated = 0
@@ -286,18 +287,21 @@ class RadarNetworkObservationModel:
     # -- observation -----------------------------------------------------
 
     def set_flight_data(self, flight_plans: dict | None, flight_id: Callable[[str], Any] | None,
-                        cleared_of: Callable[[Any], Any] | None = None) -> None:
+                        cleared_of: Callable[[Any], Any] | None = None,
+                        ended: Callable[[Any], bool] | None = None) -> None:
         """
         Core flight data (phase 0-3): the flight plans' SSR codes
         {code: callsign} and the core's flight id of a callsign for the
         correlation (without them every track stays uncorrelated), and
         the flight's cleared values / fuel estimate (core.flight_data:
-        cleared_of(flight id) -> FlightClearance or None).
+        cleared_of(flight id) -> FlightClearance or None), and whether the
+        core has ended a flight (ended(flight id): its track goes at once).
         """
 
         self.tracker.set_flight_plans(flight_plans if flight_plans is not None else {})
         self.flight_id = flight_id
         self.cleared_of = cleared_of
+        self.ended = ended
 
     def set_transponders(self, transponder: Callable[[Any], int | None] | None) -> None:
         """Simulator side: the Mode 3/A code each simulated aircraft's transponder replies with."""
@@ -313,24 +317,23 @@ class RadarNetworkObservationModel:
 
         # A correlated track is the flight of its plan (flight id from the core's flight data).
         observed, quality = {}, {}
-        present = set()
-        for aircraft_id in truth:
-            address = self.generator.address_of(aircraft_id)
-            if address is not None:
-                present.add(address)
         flight_id = self.flight_id
+        ended = self.ended
+        dropped = []
         for address, track in self.tracker.tracks.items():
-            if address not in present:
-                continue
             if track.callsign and flight_id is not None:
                 aircraft_id = flight_id(track.callsign)
+                if ended is not None and ended(aircraft_id):
+                    dropped.append(address)       # the core ended the flight (T4 removed, 0-3d)
+                    continue
                 self.correlated += 1
             else:
                 # T1 (uncorrelated tracks: live ADS-B traffic, scenarios without flight plans)
                 aircraft_id = self.generator.aircraft_of(address)
+                if aircraft_id not in truth:      # dropped with the aircraft (T1)
+                    dropped.append(address)
+                    continue
                 self.uncorrelated += 1
-            if aircraft_id not in truth:          # T4
-                continue
             # surveillance from the track, cleared values and fuel from the core's flight data (0-3b);
             # a flight without flight data (live ADS-B, scenarios without plans) shows none
             cleared = self.cleared_of(aircraft_id) if self.cleared_of is not None else None
@@ -352,8 +355,7 @@ class RadarNetworkObservationModel:
                 self.tracker.in_coverage(track, time), track.site, self.max_coast_s,
                 track.track_number, track.mode3a, track.callsign,
             )
-        # T4: the tracks of aircraft that left the simulation go at once
-        self.tracker.retain(present)
+        self.tracker.drop(dropped)
         return observed, quality
 
 

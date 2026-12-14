@@ -396,7 +396,8 @@ class RuleBasedWAO(BaseController):
                 continue
             own = observation.aircraft_states[aircraft_id]
             other = observation.aircraft_states.get(other_id)
-            if other is None:
+            if other is None or other_id not in observation.tracks:
+                # no track info (a coasting track whose aircraft is gone, phase 0-3d)
                 continue
             other_level = (
                 other.target_altitude

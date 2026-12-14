@@ -66,3 +66,39 @@ def test_plots_without_mode_s_are_not_tracked_yet() -> None:
     t = tracker()
     t.update(batch(0.0, [{"valid": v1.PLOT_MODEC_VALID}]))
     assert t.tracks == {}
+
+
+def test_heading_and_speed_are_estimated_from_the_plot_positions() -> None:
+    # phase 0-3d (T7): the plots' own heading / speed columns are not used
+    from knowledge.geodesy import destination
+    from knowledge.location import Location
+
+    t = tracker()
+    start = Location(36.2, 127.4)
+    for time in (0.0, 4.0, 8.0, 12.0, 16.0):
+        p = destination(start, 60.0, 480.0 * time / 3600.0)       # 480 kt on 060
+        t.update(batch(time, [{"lat_deg": p.latitude, "lon_deg": p.longitude,
+                               "heading_deg": 0.0, "ground_speed_kt": 0.0}]))
+        track = t.tracks[0xF00000]
+        if time == 0.0:
+            assert (track.heading_deg, track.ground_speed_kt, track.velocity_known) == (0.0, 0.0, False)
+    assert track.velocity_known
+    assert abs(track.heading_deg - 60.0) < 0.5
+    assert abs(track.ground_speed_kt - 480.0) < 3.0
+
+
+def test_the_estimate_keeps_its_last_value_until_the_plots_span_enough_time() -> None:
+    t = tracker()
+    t.update(batch(0.0, [{"lat_deg": 36.0, "lon_deg": 127.5}]))
+    t.update(batch(3.0, [{"lat_deg": 36.0, "lon_deg": 127.502}]))     # 3 s apart: < velocity_min_span_s
+    assert not t.tracks[0xF00000].velocity_known
+    t.update(batch(12.0, [{"lat_deg": 36.0, "lon_deg": 127.508}]))
+    assert t.tracks[0xF00000].velocity_known
+    assert abs(t.tracks[0xF00000].heading_deg - 90.0) < 1.0
+
+
+def test_drop_removes_tracks_now() -> None:
+    t = tracker()
+    t.update(batch(0.0, [{}]))
+    t.drop([0xF00000, 0xF00001])
+    assert t.tracks == {}

@@ -11,11 +11,12 @@ only these plots (core.tracker).
   the target's bearing - if the target is within range, above the radar
   horizon (4/3 earth) and outside the cone of silence;
 * a plot carries the position with the range / azimuth noise of that
-  site, Mode C altitude (100 ft), the measured heading and ground speed
-  and the Mode S vertical rate (simplified plot model, T6 / T7);
-* a target that has no system track is plotted at once by the nearest
-  covering site (track initiation, T5: the generator mirrors the core's
-  coasting rule to know when a target has no track);
+  site, Mode C altitude (100 ft) and the Mode S vertical rate
+  (simplified plot model, T6). Like CAT048 it carries no heading or
+  ground speed (phase 0-3d, T7: the PlotBatch columns are sent as 0;
+  the core tracker estimates them from the positions);
+* a target is first plotted when a covering site's beam next passes it
+  (phase 0-3d, T5: no immediate plot for track initiation);
 * every target gets a Mode S address (in order of its first plot), the
   key the core tracker files its tracks under until 0-3 brings track
   numbers and SSR correlation.
@@ -71,10 +72,7 @@ class RadarPlotGenerator:
     sites: tuple = ()
     range_sigma_nm: float = 0.03          # ASSUMED plot accuracy
     azimuth_sigma_deg: float = 0.03
-    heading_sigma_deg: float = 1.0
-    speed_sigma_kt: float = 3.0
     altitude_step_ft: float = 100.0
-    max_coast_s: float = 36.0             # the core's coasting rule (T5 mirror)
     geometry_refresh_s: float = 10.0      # which sites cover a target
     seed: int = 0
     sac: int = SIM_SAC
@@ -82,7 +80,6 @@ class RadarPlotGenerator:
     last_plots: list = field(default_factory=list)
     _geometry: dict = field(default_factory=dict)   # id -> (time, [(site index, bearing, range)])
     _sweeps: dict = field(default_factory=dict)     # id -> {site index: last sweep}
-    _tracked: dict = field(default_factory=dict)    # id -> time of its last plot (core track exists)
     _addresses: dict = field(default_factory=dict)  # id -> Mode S address
     _by_address: dict = field(default_factory=dict) # Mode S address -> id
     # aircraft id -> Mode 3/A code its transponder replies with (None: no code), set by the simulator
@@ -94,7 +91,6 @@ class RadarPlotGenerator:
     def reset(self) -> None:
         self._geometry.clear()
         self._sweeps.clear()
-        self._tracked.clear()
         self._addresses.clear()
         self._by_address.clear()
         self.last_plots = []
@@ -159,14 +155,12 @@ class RadarPlotGenerator:
         offset = abs(rng.gauss(0.0, sigma))
         position = destination(Location(loc.latitude, loc.longitude), rng.uniform(0.0, 360.0), offset)
         altitude = round(loc.altitude / self.altitude_step_ft) * self.altitude_step_ft
-        heading = (state.heading + rng.gauss(0.0, self.heading_sigma_deg)) % 360.0
-        speed = max(0.0, state.ground_speed + rng.gauss(0.0, self.speed_sigma_kt))
         plot = RadarPlot(time, position.latitude, position.longitude, altitude, site.code,
                          round(range_nm, 2), round(bearing, 1))
-        return plot, heading, speed, range_nm, bearing
+        return plot, range_nm, bearing
 
     def _emit(self, cols: _Columns, aircraft_id: UUID, state, index: int, made) -> None:
-        plot, heading, speed, range_nm, bearing = made
+        plot, range_nm, bearing = made
         address = self._addresses.get(aircraft_id)
         if address is None:
             address = self._addresses[aircraft_id] = SIM_ADDRESS_BASE + len(self._addresses)
@@ -183,8 +177,8 @@ class RadarPlotGenerator:
         cols.mode_c_ft.append(int(plot.altitude_ft))
         cols.mode_s.append(address)
         cols.valid.append(v1.PLOT_MODEC_VALID | v1.PLOT_MODES_VALID | (v1.PLOT_MODE3A_VALID if code else 0))
-        cols.heading_deg.append(heading)
-        cols.ground_speed_kt.append(speed)
+        cols.heading_deg.append(0.0)          # not in a CAT048 plot (T7)
+        cols.ground_speed_kt.append(0.0)
         cols.vertical_rate_fpm.append(state.vertical_speed)
         self.last_plots.append((aircraft_id, plot))
 
@@ -205,8 +199,6 @@ class RadarPlotGenerator:
                     del sweeps[index]
             covering = geometry[1]
             sweeps = self._sweeps.setdefault(aircraft_id, {})
-            tracked = aircraft_id in self._tracked
-            plotted = False
             for index, bearing, _range in covering:
                 sweep = sites[index].beam_sweep(time, bearing)
                 last = sweeps.get(index)
@@ -217,20 +209,7 @@ class RadarPlotGenerator:
                 made = self._plot(aircraft_id, state, index, sweep, time)
                 if made is not None:
                     self._emit(cols, aircraft_id, state, index, made)
-                    plotted = True
-            if not tracked and not plotted and covering:
-                # track initiation by the nearest covering site (T5)
-                index, bearing, _range = min(covering, key=lambda c: c[2])
-                made = self._plot(aircraft_id, state, index, sites[index].beam_sweep(time, bearing), time)
-                if made is not None:
-                    self._emit(cols, aircraft_id, state, index, made)
-                    plotted = True
-            if plotted:
-                self._tracked[aircraft_id] = time
-            last_plot = self._tracked.get(aircraft_id)
-            if last_plot is not None and time - last_plot > self.max_coast_s:
-                del self._tracked[aircraft_id]
-        for store in (self._tracked, self._geometry, self._sweeps):
+        for store in (self._geometry, self._sweeps):
             for aircraft_id in [a for a in store if a not in truth]:
                 del store[aircraft_id]
         return cols.batch(tick, time)

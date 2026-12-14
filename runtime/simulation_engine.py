@@ -198,7 +198,7 @@ class SimulationEngine:
         self.simulator.move(dt)
         self.simulator.record_state(tick, now)
         conflicts = self.simulator.evaluate_separation(self.core.excluded_pairs(), tick, now)
-        # STCA; truth bridge T16: pairs in loss of separation get no alert
+        # STCA (scenarios without flight plans: truth bridge T16, pairs in loss of separation get no alert)
         self.core.predict_conflicts(self.last_observation, conflicts)
 
         # entity relationships (every radar sweep)
@@ -269,7 +269,8 @@ class SimulationEngine:
             return
         operations = self.world.operations
         if operations is not None:
-            model.set_flight_data(operations.ssr.by_code, operations.aircraft_id_for, operations.flight_store.get)
+            model.set_flight_data(operations.ssr.by_code, operations.aircraft_id_for, operations.flight_store.get,
+                                 operations.flight_ended)
         else:
             model.set_flight_data(None, None)
         world = self.world

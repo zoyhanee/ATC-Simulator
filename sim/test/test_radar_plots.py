@@ -43,20 +43,26 @@ def test_batch_columns_line_up_and_carry_site_and_address() -> None:
     assert all(v & v1.PLOT_MODES_VALID and v & v1.PLOT_MODEC_VALID for batch in batches for v in batch.valid)
 
 
-def test_first_sighting_is_plotted_at_once_by_the_nearest_site() -> None:
+def test_a_new_target_is_first_plotted_when_a_beam_passes_it() -> None:
+    # phase 0-3d (T5): no immediate plot for track initiation
     gen = RadarPlotGenerator(sites=(SITE_A, SITE_B), seed=1)
     aircraft = uuid4()
-    batch = gen.generate({aircraft: state(lon=127.2)}, 0.0)
-    assert len(batch.mode_s) == 1
-    assert batch.sic[0] == 1                      # SITE_A is nearer to 127.2 E
-    assert gen.last_plots[0][1].site == "AAA"
+    batches = [gen.generate({aircraft: state(lon=127.2)}, float(t), tick=t) for t in range(13)]
+    assert len(batches[0].mode_s) == 0
+    first = next(t for t, b in enumerate(batches) if b.mode_s)
+    assert 0 < first <= 12                        # within one rotation (12 s)
+    assert set(batches[first].sic) <= {1, 2}
 
 
-def test_mode_c_is_rounded_and_vertical_rate_reported() -> None:
+def test_mode_c_is_rounded_vertical_rate_reported_no_heading_or_speed() -> None:
     gen = RadarPlotGenerator(sites=(SITE_A,), seed=3)
-    batch = gen.generate({uuid4(): state(alt=25_049.0, vs=-1530.0)}, 0.0)
+    aircraft = uuid4()
+    batch = next(b for b in (gen.generate({aircraft: state(alt=25_049.0, vs=-1530.0)}, float(t), tick=t)
+                             for t in range(13)) if b.mode_s)
     assert batch.mode_c_ft == [25_000]
     assert batch.vertical_rate_fpm == [-1530.0]
+    # like CAT048, a plot carries no heading or ground speed (phase 0-3d, T7)
+    assert batch.heading_deg == [0.0] and batch.ground_speed_kt == [0.0]
 
 
 def test_plots_are_deterministic_and_survive_serialisation() -> None:

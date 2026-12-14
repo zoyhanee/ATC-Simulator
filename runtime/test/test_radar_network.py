@@ -50,8 +50,8 @@ def test_one_site_plots_once_per_rotation() -> None:
     aircraft = uuid4()
     plots, seen, quality = run(model, {aircraft: state()}, 61)
     times = [p.time for _a, p in plots]
-    # track initiation at once, then every antenna rotation (12 s)
-    assert times[0] == 0.0 and len(times) == 6
+    # first plotted when the beam passes it (phase 0-3d), then every antenna rotation (12 s)
+    assert 0.0 < times[0] <= 12.0 and len(times) == int((60.0 - times[0]) // 12.0) + 1
     assert all(b - a == pytest.approx(12.0) for a, b in zip(times[1:], times[2:]))
     assert all(p.site == "AAA" for _a, p in plots)
     assert quality[aircraft].site == "AAA" and quality[aircraft].coast_s == 36.0

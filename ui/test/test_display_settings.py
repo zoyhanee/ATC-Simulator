@@ -115,7 +115,8 @@ def test_console_starts_with_the_defaults(app) -> None:
 
 def test_vector_length_follows_the_setting(app) -> None:
     aircraft = add_track(app, "DSPVEC")
-    app.step()
+    for _ in range(25):         # first plot when a beam passes it, speed from the plots (phase 0-3d)
+        app.step()
     app.view.set_range(60)
     app.view.center_on(36.6, 126.3)
     for seconds in (30, 0, 120):

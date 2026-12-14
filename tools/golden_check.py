@@ -14,6 +14,12 @@ events one by one.
     python -m tools.golden_check record /tmp/golden_before          # before a change
     python -m tools.golden_check record /tmp/golden_after           # after it
     python -m tools.golden_check compare /tmp/golden_before /tmp/golden_after
+    python -m tools.golden_check metrics /tmp/golden_before /tmp/golden_after
+
+`metrics` compares what a change that is meant to alter the results
+(phase 0-3d) did to them, case by case: counts per event kind, losses
+of separation (count, seconds), STCA alerts and their warning time
+before each loss, and the outcome of the AI's separation actions.
 
 `record` appends each finished case to manifest.jsonl; if it is
 interrupted, the same command resumes with the cases still missing.
@@ -29,9 +35,11 @@ import argparse
 import json
 import os
 import re
+import statistics
 import sys
 import time
 import traceback
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -227,6 +235,148 @@ def compare(dir_a: str, dir_b: str) -> int:
     return 1 if differ else 0
 
 
+LEAD_WINDOW_S = 300.0      # an alert counts for a loss / an action for its pair within this long
+
+
+def _pair(callsigns) -> frozenset:
+    return frozenset(callsigns or ())
+
+
+def case_metrics(path: Path) -> dict:
+    """
+    Result metrics of one session log:
+
+    * events: count per event kind;
+    * los: LOSS_OF_SEPARATION count and seconds until SEPARATION_RESTORED
+      (or the end of the log);
+    * alerts: CONFLICT_PREDICTED count; alerted_los: losses with an
+      alert for the pair in the LEAD_WINDOW_S before; late_alerted_los:
+      losses whose pair was alerted only while separation was lost (the
+      STCA alerts pairs in loss of separation from 0-3d); unalerted_los:
+      neither; lead_s: warning time of each alerted loss (loss time minus
+      the pair's first alert in the window); alert_in_los: alerts raised
+      while the pair's separation was lost; alert_no_los: other alerts
+      not followed by a loss of the pair within LEAD_WINDOW_S;
+    * separation: the AI's SEPARATION decisions; separation_los: those
+      followed by a loss of the decided pair within LEAD_WINDOW_S.
+    """
+
+    kinds: Counter = Counter()
+    alerts: list[tuple[float, frozenset]] = []
+    losses: list[tuple[float, frozenset]] = []
+    intervals: list[tuple[float, float, frozenset]] = []
+    open_losses: dict[frozenset, float] = {}
+    decisions: list[tuple[float, frozenset]] = []
+    end = 0.0
+    for _n, rec in _records(path):
+        end = max(end, rec.get("time") or 0.0)
+        if rec.get("type") != "event":
+            continue
+        kind, t, data = rec["kind"], rec["time"], rec.get("data") or {}
+        kinds[kind] += 1
+        if kind == "CONFLICT_PREDICTED":
+            alerts.append((t, _pair(data.get("callsigns"))))
+        elif kind == "LOSS_OF_SEPARATION":
+            pair = _pair(data.get("callsigns"))
+            losses.append((t, pair))
+            open_losses[pair] = t
+        elif kind == "SEPARATION_RESTORED":
+            pair = _pair(data.get("callsigns"))
+            start = open_losses.pop(pair, None)
+            if start is not None:
+                intervals.append((start, t, pair))
+        elif kind == "DECISION_MADE" and data.get("objective") == "SEPARATION":
+            other = (data.get("situation") or {}).get("other")
+            decisions.append((t, _pair((data.get("callsign"), other))))
+    intervals += [(start, end, pair) for pair, start in open_losses.items()]
+    los_seconds = sum(stop - start for start, stop, _pair_ in intervals)
+
+    def in_loss(a: float, pair: frozenset) -> bool:
+        return any(p == pair and start < a <= stop for start, stop, p in intervals)
+
+    lead = []
+    late = unalerted = 0
+    for t, pair in losses:
+        before = [a for a, p in alerts if p == pair and t - LEAD_WINDOW_S <= a <= t]
+        stop = min((s for b, s, p in intervals if p == pair and b == t), default=end)
+        if before:
+            lead.append(t - min(before))
+        elif any(p == pair and t < a <= stop for a, p in alerts):
+            late += 1
+        else:
+            unalerted += 1
+    alert_in_los = sum(1 for a, pair in alerts if in_loss(a, pair))
+    alert_no_los = sum(
+        1 for a, pair in alerts
+        if not in_loss(a, pair) and not any(p == pair and a <= t <= a + LEAD_WINDOW_S for t, p in losses)
+    )
+    separation_los = sum(1 for d, pair in decisions if any(p == pair and d <= t <= d + LEAD_WINDOW_S for t, p in losses))
+    return {
+        "events": dict(kinds), "los": len(losses), "los_s": round(los_seconds, 1), "alerts": len(alerts),
+        "alerted_los": len(lead), "late_alerted_los": late, "unalerted_los": unalerted, "lead_s": sorted(lead),
+        "alert_in_los": alert_in_los, "alert_no_los": alert_no_los,
+        "separation": len(decisions), "separation_los": separation_los,
+    }
+
+
+def _lead(values: list) -> str:
+    if not values:
+        return "-"
+    return f"{statistics.median(values):.0f}/{min(values):.0f}"
+
+
+def metrics(dir_a: str, dir_b: str, as_json: bool = False) -> int:
+    """Per-case result metrics of two recorded sets (B against A), and the totals."""
+
+    man_a, man_b = _load_manifest(dir_a), _load_manifest(dir_b)
+    rows = {}
+    skipped = sorted(set(man_a) ^ set(man_b))
+    for name in sorted(set(man_a) & set(man_b)):
+        if man_a[name]["status"] != "ok" or man_b[name]["status"] != "ok":
+            skipped.append(name)
+            continue
+        rows[name] = (case_metrics(Path(dir_a, name + ".jsonl")), case_metrics(Path(dir_b, name + ".jsonl")))
+    if as_json:
+        print(json.dumps({n: {"a": a, "b": b} for n, (a, b) in rows.items()}, indent=1))
+        return 0
+    fields = (
+        "los", "los_s", "alerts", "alerted_los", "late_alerted_los", "unalerted_los", "alert_in_los", "alert_no_los",
+        "separation", "separation_los",
+    )
+    print(f"{'case':38s} " + " ".join(f"{f:>15s}" for f in fields) + f" {'lead med/min s':>16s}")
+    total = {f: [0, 0] for f in fields}
+    leads: tuple[list, list] = ([], [])
+    for name, (a, b) in rows.items():
+        cells = []
+        for f in fields:
+            total[f][0] += a[f]
+            total[f][1] += b[f]
+            cells.append(f"{a[f]:g}" if a[f] == b[f] else f"{a[f]:g}->{b[f]:g}")
+        leads[0].extend(a["lead_s"])
+        leads[1].extend(b["lead_s"])
+        lead = _lead(a["lead_s"]) if a["lead_s"] == b["lead_s"] else f"{_lead(a['lead_s'])}->{_lead(b['lead_s'])}"
+        print(f"{name[:38]:38s} " + " ".join(f"{c:>15s}" for c in cells) + f" {lead:>16s}")
+    cells = [f"{round(x, 1):g}" if x == y else f"{round(x, 1):g}->{round(y, 1):g}" for x, y in total.values()]
+    lead = _lead(leads[0]) if leads[0] == leads[1] else f"{_lead(leads[0])}->{_lead(leads[1])}"
+    print(f"{'TOTAL':38s} " + " ".join(f"{c:>15s}" for c in cells) + f" {lead:>16s}")
+    print("\nevent counts that changed (A -> B, summed over the cases):")
+    kinds_a: dict = {}
+    kinds_b: dict = {}
+    for a, b in rows.values():
+        for k, v in a["events"].items():
+            kinds_a[k] = kinds_a.get(k, 0) + v
+        for k, v in b["events"].items():
+            kinds_b[k] = kinds_b.get(k, 0) + v
+    changed = [k for k in sorted(set(kinds_a) | set(kinds_b)) if kinds_a.get(k, 0) != kinds_b.get(k, 0)]
+    for k in changed:
+        print(f"  {k:28s} {kinds_a.get(k, 0):6d} -> {kinds_b.get(k, 0):6d}")
+    if not changed:
+        print("  none")
+    if skipped:
+        print(f"\nnot compared (missing from one set or not ok): {', '.join(skipped)}")
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -239,10 +389,16 @@ def main() -> None:
     cmp_ = sub.add_parser("compare")
     cmp_.add_argument("dir_a")
     cmp_.add_argument("dir_b")
+    met = sub.add_parser("metrics")
+    met.add_argument("dir_a")
+    met.add_argument("dir_b")
+    met.add_argument("--json", action="store_true", help="every metric of every case as JSON")
     args = parser.parse_args()
     if args.cmd == "record":
         os.environ["ATC_BUS"] = args.bus
         record(args.out_dir, args.logs, args.workers)
+    elif args.cmd == "metrics":
+        sys.exit(metrics(args.dir_a, args.dir_b, args.json))
     else:
         sys.exit(compare(args.dir_a, args.dir_b))
 

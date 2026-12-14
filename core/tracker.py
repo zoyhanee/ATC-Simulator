@@ -14,6 +14,11 @@ nothing from the simulator and never sees the ground truth.
 * vertical speed from the latest plot at least vs_baseline_s older
   (Mode C altitudes, 100 ft); without one, the plot's reported vertical
   rate, rounded to 100 ft/min;
+* heading and ground speed from the plot positions (phase 0-3d, T7: a
+  CAT048 plot carries neither): a weighted least-squares fit (weight
+  1/sigma^2) of the plots of the last velocity_window_s, once they span
+  at least velocity_min_span_s; until then the track keeps its previous
+  estimate (a new track: none, 0 / 0);
 * a track without a plot for max_coast_s is dropped.
 
 Plots are associated with tracks by their Mode S address. Each new track
@@ -28,6 +33,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from bus import v1
@@ -46,6 +52,8 @@ class SystemTrack:
     site: str | None              # code of the site of the last plot
     sigma_nm: float
     altitudes: deque              # (time, Mode C altitude) of recent plots
+    positions: deque = field(default_factory=deque)   # (time, lat, lon, weight) of recent plots
+    velocity_known: bool = False  # heading / ground speed estimated from the plots
     track_number: int = 0         # system track number
     mode3a: int = 0               # last Mode 3/A code (0: none)
     callsign: str = ""            # correlated flight plan ("": uncorrelated)
@@ -60,6 +68,8 @@ class RadarTracker:
     max_coast_s: float = 36.0             # three rotations without a plot
     vs_baseline_s: float = 8.0
     altitude_window_s: float = 20.0
+    velocity_window_s: float = 24.0      # two rotations of a 12 s site
+    velocity_min_span_s: float = 10.0    # plots of overlapping sites a few seconds apart are too noisy
     tracks: dict = field(default_factory=dict)      # Mode S address -> SystemTrack
     _sites: dict = field(default_factory=dict)      # (SAC, SIC) -> site code
     # Mode 3/A code -> callsign of the flight plans (core flight data)
@@ -130,24 +140,67 @@ class RadarTracker:
         if base is not None:
             vertical = (altitude - base[1]) / (time - base[0]) * 60.0
             vertical = round(vertical / 100.0) * 100.0
+        sigma = self.sigma_at(batch.rho_nm[i])
+        positions = previous.positions if previous is not None else deque()
+        positions.append((time, batch.lat_deg[i], batch.lon_deg[i], 1.0 / max(sigma, 1e-3) ** 2))
+        while positions and positions[0][0] < time - self.velocity_window_s:
+            positions.popleft()
+        velocity = self._velocity(positions)
+        if velocity is not None:
+            heading, speed, known = velocity[0], velocity[1], True
+        elif previous is not None:
+            heading, speed, known = previous.heading_deg, previous.ground_speed_kt, previous.velocity_known
+        else:
+            heading, speed, known = 0.0, 0.0, False
         return SystemTrack(
             address=address,
             latitude=batch.lat_deg[i],
             longitude=batch.lon_deg[i],
             altitude_ft=altitude,
-            heading_deg=batch.heading_deg[i],
-            ground_speed_kt=batch.ground_speed_kt[i],
+            heading_deg=heading,
+            ground_speed_kt=speed,
             vertical_speed_fpm=vertical,
             plot_time=time,
             site=self._sites.get((batch.sac[i], batch.sic[i])),
-            sigma_nm=self.sigma_at(batch.rho_nm[i]),
+            sigma_nm=sigma,
             altitudes=altitudes,
+            positions=positions,
+            velocity_known=known,
             track_number=number,
             mode3a=mode3a,
             callsign=self.flight_plans.get(mode3a, "") if mode3a else "",
             sac=batch.sac[i],
             sic=batch.sic[i],
         )
+
+    def _velocity(self, positions: deque) -> tuple[float, float] | None:
+        """
+        (heading deg, ground speed kt) of a weighted least-squares line
+        through the plot positions (local flat frame, NM), or None while
+        they span less than velocity_min_span_s.
+        """
+
+        if len(positions) < 2 or positions[-1][0] - positions[0][0] < self.velocity_min_span_s:
+            return None
+        t0, lat0, lon0, _w = positions[-1]
+        east = math.cos(math.radians(lat0)) * 60.0
+        sw = st = sx = sy = 0.0
+        for t, lat, lon, w in positions:
+            sw += w
+            st += w * (t - t0)
+            sx += w * (lon - lon0) * east
+            sy += w * (lat - lat0) * 60.0
+        mt, mx, my = st / sw, sx / sw, sy / sw
+        stt = stx = sty = 0.0
+        for t, lat, lon, w in positions:
+            dt = t - t0 - mt
+            stt += w * dt * dt
+            stx += w * dt * ((lon - lon0) * east - mx)
+            sty += w * dt * ((lat - lat0) * 60.0 - my)
+        if stt <= 0.0:
+            return None
+        vx, vy = stx / stt, sty / stt                      # NM/s east, north
+        return math.degrees(math.atan2(vx, vy)) % 360.0, math.hypot(vx, vy) * 3600.0
 
     def batch(self, tick: int, time: float) -> v1.SystemTrackBatch:
         """The system tracks as a SystemTrackBatch message (interfaces/atc.idl)."""
@@ -172,7 +225,7 @@ class RadarTracker:
             coast_s=[max(0.0, time - t.plot_time) for t in tracks],
         )
 
-    def retain(self, addresses: set) -> None:
-        """Keep only these tracks (truth bridge T4: aircraft removed from the simulation)."""
-        for address in [a for a in self.tracks if a not in addresses]:
-            del self.tracks[address]
+    def drop(self, addresses: Iterable[int]) -> None:
+        """Drop these tracks now (a flight the core has ended; T1: an uncorrelated track's aircraft gone)."""
+        for address in addresses:
+            self.tracks.pop(address, None)

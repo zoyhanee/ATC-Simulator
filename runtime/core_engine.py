@@ -352,20 +352,20 @@ class CoreEngine:
         """
 
         operations = self.world.operations
-        excluded = self.excluded_pairs() | {
-            # truth bridge T16: pairs in loss of separation (ground truth) get no alert
-            frozenset((c.first_aircraft_id, c.second_aircraft_id))
-            for c in losses
-        }
+        excluded = self.excluded_pairs()
         if self.stca_source == "OBSERVED" and observation is not None and operations is not None:
             # the core's tracks and flight data (phase 0-3c). An alert lasts while both are
-            # system tracks or flights the core manages (hand-off records: held over a track loss)
+            # system tracks or flights the core manages (hand-off records: held over a track loss).
+            # A pair already in loss of separation is alerted like any other (phase 0-3d: the
+            # core does not know the ground truth's losses)
             present = set(observation.aircraft_states) | set(operations.handoff.owners())
             tracks = observed_tracks(
                 observation, self.clock.time + self.clock.delta_time, operations.flight_rules_of,
             )
         else:
-            # scenarios without flight plans / TRUTH comparison (T16)
+            # scenarios without flight plans / TRUTH comparison (T16): pairs in loss of
+            # separation (ground truth) get no alert
+            excluded = excluded | {frozenset((c.first_aircraft_id, c.second_aircraft_id)) for c in losses}
             aircraft = list(self.world.aircraft())
             present = {a.id for a in aircraft}
             tracks = aircraft

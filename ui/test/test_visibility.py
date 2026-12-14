@@ -46,7 +46,8 @@ def add_dense_traffic(app, count=60, seed=1):
         app.engine.world.add_entity(aircraft)
         ops.handoff.assign(aircraft.id, "ACC")
         ops.register_callsign(aircraft.id, aircraft.callsign)
-    app.step()      # the console shows the observation: let the radar plot them
+    for _ in range(13):         # the console shows the observation: let the radar plot them (one rotation)
+        app.step()
 
 
 def test_blocks_never_overlap_text_or_symbols(app) -> None:

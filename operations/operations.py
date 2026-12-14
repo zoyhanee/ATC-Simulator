@@ -207,6 +207,8 @@ class Operations:
         self.flight_store = FlightDataStore()
         # the core's air picture of the current tick (set_picture)
         self.picture = None
+        # flights the core has ended (terminated, mission completed): their tracks go at once
+        self.ended_flights: set[UUID] = set()
         for sortie in sorted(self.sorties.values(), key=lambda s: (s.takeoff_time, s.callsign)):
             self.ssr.assign(sortie.callsign, military=True)
         for flight in sorted(self.civil_flights, key=lambda f: (f.spawn_time, f.callsign)):
@@ -233,6 +235,10 @@ class Operations:
     def set_picture(self, observation) -> None:
         """The core's air picture of this tick (system tracks + flight data), for command validation."""
         self.picture = observation
+
+    def flight_ended(self, aircraft_id) -> bool:
+        """The core has ended this flight (terminated, or its mission in the MOA completed)."""
+        return aircraft_id in self.ended_flights
 
     def flight_view(self, aircraft_id: UUID):
         """
@@ -353,26 +359,46 @@ class Operations:
     def adiz_of(self, aircraft: Aircraft) -> str | None:
         return adiz_name_at(self.adiz_zones, aircraft.state.location)
 
+    def _civil_tracks(self):
+        """
+        Civil flights the core knows, as (flight id, ICAO hex, callsign):
+        the active civil flight plans, then the live ADS-B traffic (T14).
+        """
+
+        for flight in self.civil_flights:
+            if flight.spawned and flight.aircraft_id is not None and flight.aircraft_id not in self.ended_flights:
+                yield flight.aircraft_id, None, flight.callsign
+        if self.live_traffic is not None:
+            for hex_id, (aircraft_id, _seen) in self.live_traffic.tracked.items():
+                yield aircraft_id, hex_id, self._callsigns.get(aircraft_id)
+
     def _auto_identify_civil(self, world: World) -> None:
         """
         Civil tracks take the identity of the ADIZ they are in
         (KADIZ -> F, JADIZ -> J, CADIZ -> C), re-evaluated as they
-        move, unless a controller has set the ID.
+        move, unless a controller has set the ID. The position is the
+        system track's in the core's air picture (phase 0-3d, T13: not the
+        aircraft's); a flight without a track keeps its identity.
         """
 
         interval = max(1, int(round(self.adiz_check_interval_s)))
         if self.tick % interval:
             return
-        for entity in list(world.aircraft()):
-            if not isinstance(entity, Aircraft) or entity.category != AircraftCategory.CIVIL:
+        picture = self.picture
+        if picture is None:
+            return
+        states = picture.aircraft_states
+        for aircraft_id, hex_id, callsign in list(self._civil_tracks()):
+            if aircraft_id in self.manual_identities:
                 continue
-            if entity.id in self.manual_identities:
+            state = states.get(aircraft_id)
+            if state is None:
                 continue
-            code = self.civil_identity_for(entity)
-            if code != self.identities.get(entity.id):
+            code = civil_identity_at(self.adiz_zones, state.location, hex_id, callsign)
+            if code != self.identities.get(aircraft_id):
                 self.set_identity(
-                    world, entity.id, code, source="ADIZ", auto=True,
-                    adiz=self.adiz_of(entity),
+                    world, aircraft_id, code, source="ADIZ", auto=True,
+                    adiz=adiz_name_at(self.adiz_zones, state.location),
                 )
 
     def moa_for_controller(self, position: str) -> MOA | None:
@@ -462,6 +488,7 @@ class Operations:
 
         callsign = message.callsign
         aircraft_id = self.aircraft_id_for(callsign)
+        self.ended_flights.discard(aircraft_id)
         sortie = self.sorties.get(callsign)
         if sortie is None:
             self._civil_activated(world, message, aircraft_id)
@@ -547,8 +574,12 @@ class Operations:
         # the flight plan's cruise level and speed (ACC's clearance)
         self.flight_store.open(aircraft_id, altitude=flight.altitude_ft, speed_kt=flight.speed_kt,
                                route="PLAN" if len(flight.route) >= 2 else "")
-        # truth bridge T13: ADIZ identification from the aircraft's position
-        self.identities[aircraft_id] = self.civil_identity_for(world.get_entity(aircraft_id))
+        # ADIZ identification at the reported entry position (phase 0-3d; T13 without one)
+        if message.value is not None and message.value2 is not None:
+            entry = Location(latitude=message.value, longitude=message.value2)
+            self.identities[aircraft_id] = civil_identity_at(self.adiz_zones, entry, None, callsign)
+        else:
+            self.identities[aircraft_id] = self.civil_identity_for(world.get_entity(aircraft_id))
         self.handoff.assign(aircraft_id, message.from_position)
         extra = {"encounter_for": flight.metadata["encounter_for"]} \
             if flight.metadata and flight.metadata.get("encounter_for") else {}
@@ -606,6 +637,7 @@ class Operations:
         if sortie is not None:
             sortie.status = SortieStatus.COMPLETE
             if sortie.aircraft_id is not None:
+                self.ended_flights.add(sortie.aircraft_id)
                 self.handoff.remove(sortie.aircraft_id)
         self.emit(
             world,
@@ -643,6 +675,7 @@ class Operations:
         self.flight_store.apply_clearance(aircraft_id, command)
 
     def _flight_terminated(self, world: World, message) -> None:
+        self.ended_flights.add(self._aircraft_of(message.callsign))
         self.flight_store.close(self._aircraft_of(message.callsign))
         self.handoff.remove(self._aircraft_of(message.callsign))
         sortie = self.sorties.get(message.callsign)
