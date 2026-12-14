@@ -309,6 +309,7 @@ class SystemTrackBatch(idl.IdlStruct, typename="atc.v1.SystemTrackBatch"):
     last_sac: types.sequence[types.uint8]
     last_sic: types.sequence[types.uint8]
     coast_s: types.sequence[types.float64]
+    velocity_known: types.sequence[bool]
 
 
 @dataclass

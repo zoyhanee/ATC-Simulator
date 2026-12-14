@@ -260,6 +260,7 @@ module v1 {
     sequence<uint8>    last_sac;
     sequence<uint8>    last_sic;
     sequence<double>   coast_s;
+    sequence<boolean>  velocity_known;    // 방향·대지속도를 플롯으로 추정했는지 (0-4, 끝에 추가). 아니면 0 kt는 '모름'
   };
 
   // 비행 스트립 (TrackInfo + Sortie + 비행자료). 호출부호마다 한 인스턴스,

@@ -41,3 +41,12 @@ TYPES: dict[str, type] = {
     CONTROL_RESULT: v1.ControlResult,
     CLEARANCE: v1.ClearanceIssued,
 }
+
+# Session-scoped topics a reader created later still gets (DDS
+# TRANSIENT_LOCAL, KEEP_LAST 1 per key; bus.dds.QOS_TABLE): the key of an
+# instance. The in-process bus keeps the last sample of each instance of
+# these, so a console started after the session sees it (phase 0-4).
+LATCHED: dict = {
+    SESSION: lambda message: message.session_id,
+    SENSOR_STATUS: lambda message: (message.sac, message.sic),
+}

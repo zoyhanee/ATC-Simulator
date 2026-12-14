@@ -264,6 +264,8 @@ class RadarNetworkObservationModel:
 
         self.bus = bus
         self._plots = bus.reader(topics.PLOTS)
+        for status in self.generator.sensor_status():     # the radar sites, for the console (phase 0-4)
+            bus.publish(topics.SENSOR_STATUS, status)
 
     @property
     def last_plots(self) -> list:
@@ -330,9 +332,6 @@ class RadarNetworkObservationModel:
         self.bus.publish(self._plots_topic, self.generator.generate(truth, time, tick=round(time)))
         for batch in self._plots.take():
             self.tracker.update(batch)
-        tick = round(time)
-        if self.bus.has_readers(self._tracks_topic):
-            self.bus.publish(self._tracks_topic, self.tracker.batch(tick, time))
 
         # A correlated track is the flight of its plan (flight id from the core's flight data),
         # an uncorrelated one the core's ADS-B flight of its Mode S address (phase 0-3e).
@@ -386,6 +385,9 @@ class RadarNetworkObservationModel:
                 track.track_number, track.mode3a, track.callsign, track.velocity_known,
             )
         self.tracker.drop(dropped)
+        # the system tracks the core keeps, after the drop (a console sees what the observation sees)
+        if self.bus.has_readers(self._tracks_topic):
+            self.bus.publish(self._tracks_topic, self.tracker.batch(round(time), time))
         return observed, quality
 
 

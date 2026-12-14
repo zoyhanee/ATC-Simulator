@@ -223,6 +223,7 @@ class RadarTracker:
             last_sac=[t.sac for t in tracks],
             last_sic=[t.sic for t in tracks],
             coast_s=[max(0.0, time - t.plot_time) for t in tracks],
+            velocity_known=[t.velocity_known for t in tracks],
         )
 
     def drop(self, addresses: Iterable[int]) -> None:

@@ -23,7 +23,8 @@ aircraft type, the route lookup's origin / destination). The core holds
 no clearance for an ADS-B flight: its strip shows it on its reported
 track (HEADING) with no cleared values. Strips are published for the
 flights the core manages (a hand-off owner, not ended), not for the
-simulated aircraft.
+simulated aircraft. When a flight leaves that set (ended, or no longer
+owned) its strip instance is disposed (phase 0-4), so a console drops it.
 """
 
 from __future__ import annotations
@@ -155,22 +156,39 @@ class FlightDataPublisher:
         self.ops = operations
         self._last: dict[tuple[str, str], object] = {}
         self.published = 0
+        self.disposed = 0
 
     def publish(self, world, bus) -> None:
         if bus is None:
             return
         if not (bus.has_readers(topics.FLIGHT_STRIPS) or bus.has_readers(topics.MOA_BOARD)):
             # nobody reads: skip building the messages; a reader joining later gets everything again
-            self._last.clear()
+            # (the instances published so far end, so a writer keeping them for late readers - DDS
+            # TRANSIENT_LOCAL - holds no strip of a flight that ends meanwhile)
+            self.withdraw(bus)
             return
         ops = self.ops
         for moa_id in ops.board.moa_ids():
             self._publish(bus, topics.MOA_BOARD, moa_id, moa_state(ops, moa_id))
+        current = set()
         for flight_id in ops.handoff.owners():
             if ops.flight_ended(flight_id):
                 continue
             strip = strip_for(ops, flight_id)
+            current.add(strip.callsign)
             self._publish(bus, topics.FLIGHT_STRIPS, strip.callsign, strip)
+        for topic, key in [k for k in self._last if k[0] == topics.FLIGHT_STRIPS and k[1] not in current]:
+            bus.dispose(topic, self._last.pop((topic, key)))
+            self.disposed += 1
+
+    def withdraw(self, bus) -> None:
+        """Dispose every published strip and MOA state (nobody reads, or the session ends)."""
+        if bus is not None:
+            for (topic, _), message in self._last.items():
+                bus.dispose(topic, message)
+                if topic == topics.FLIGHT_STRIPS:
+                    self.disposed += 1
+        self._last.clear()
 
     def _publish(self, bus, topic: str, key: str, message) -> None:
         if self._last.get((topic, key)) == message:

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import UUID
 
-from bus import default_bus, v1
+from bus import default_bus, topics, v1
 from commands.base_command import BaseCommand
 from controller.base_controller import BaseController
 from controller.controller_runner import ControllerRunner
@@ -258,6 +259,34 @@ class SimulationEngine:
         })
         self.core.bind_operations()
         self._bind_observation()
+        self._publish_session()
+
+    def _publish_session(self) -> None:
+        """
+        The session on the bus (SessionInfo, phase 0-4): trainee position,
+        clock at T+0, observation model and the session config, for a
+        console that reads only the bus. Published again on reset: a
+        reader takes it as the start of a session.
+        """
+
+        from recording.session_recorder import SCHEMA_VERSION
+
+        operations = self.world.operations
+        if operations is None or self.scenario is None:
+            return
+        seed = getattr(operations, "seed", None)
+        scenario = type(self.scenario).__name__[:32]
+        self.bus.publish(topics.SESSION, v1.SessionInfo(
+            session_id=f"{scenario}/{seed}"[:40],
+            mode=v1.SystemMode.MODE_TRAINING,
+            trainee_position=(operations.trainee_position or "")[:24],
+            scenario=scenario,
+            seed=seed if isinstance(seed, int) and 0 <= seed < 2**32 else 0,
+            start_clock_s=float(operations.clock_offset_s or 0.0),
+            observation_model=str(getattr(self.observation_model, "name", "IDEAL"))[:16],
+            schema_version=SCHEMA_VERSION,
+            config_json=json.dumps(operations.session_config or {}, sort_keys=True, default=str),
+        ))
 
     def _bind_observation(self) -> None:
         """
@@ -391,6 +420,12 @@ class SimulationEngine:
         operations = self.world.operations
         if operations is not None and getattr(operations, "encounters", None) is not None:
             operations.encounters.withdraw()     # its filed plans end with the session
+        flight_data = getattr(operations, "flight_data", None)
+        if flight_data is not None:
+            flight_data.withdraw(self.bus)       # the session's strips and MOA states end with it (phase 0-4)
+        # undelivered messages of the old session go (a console must not apply them after the new
+        # session's SessionInfo); the new session's readers start empty
+        self.bus.clear()
         self.world.clear()
         self.world.operations = None
 
@@ -403,6 +438,7 @@ class SimulationEngine:
             )
             self.core.bind_operations()
             self._bind_observation()
+            self._publish_session()
 
         for controller in self.controllers:
             reset = getattr(controller, "reset", None)

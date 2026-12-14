@@ -3,7 +3,9 @@ In-process message bus (phase 0-2, docs/architecture/21_phase0_engine_split.md).
 
 Same process, deterministic: a reader gets the messages of its topic in
 publish order. Like a VOLATILE DDS reader it only gets what is published
-after it was created.
+after it was created, except on the session-scoped topics of
+`topics.LATCHED` (session, radar sites), where a new reader first gets
+the last sample of each instance, as a TRANSIENT_LOCAL DDS reader does.
 
 Every published message is serialised and deserialised (CDR) for every
 reader, so a consumer can only use what the message contract carries
@@ -50,6 +52,7 @@ class InProcessBus:
     def __init__(self, roundtrip: bool = True):
         self.roundtrip = roundtrip
         self._readers: dict[str, list[Reader]] = {}
+        self._latched: dict[str, dict] = {topic: {} for topic in topics.LATCHED}
         self.published: Counter = Counter()
         self.disposed: Counter = Counter()
 
@@ -64,7 +67,12 @@ class InProcessBus:
         self._type_of(topic)
         reader = Reader(topic)
         self._readers.setdefault(topic, []).append(reader)
+        for message in self._latched.get(topic, {}).values():
+            reader._queue.append(self._copy(message))
         return reader
+
+    def _copy(self, message):
+        return type(message).deserialize(message.serialize()) if self.roundtrip else message
 
     def has_readers(self, topic: str) -> bool:
         """Whether anyone reads `topic` (lets a writer skip building messages nobody gets)."""
@@ -75,6 +83,9 @@ class InProcessBus:
         if not isinstance(message, expected):
             raise TypeError(f"{topic} carries {expected.__name__}, not {type(message).__name__}")
         self.published[topic] += 1
+        latched = self._latched.get(topic)
+        if latched is not None:
+            latched[topics.LATCHED[topic](message)] = self._copy(message)
         readers = self._readers.get(topic, ())
         if not readers:
             return
@@ -88,6 +99,9 @@ class InProcessBus:
         if not isinstance(message, expected):
             raise TypeError(f"{topic} carries {expected.__name__}, not {type(message).__name__}")
         self.disposed[topic] += 1
+        latched = self._latched.get(topic)
+        if latched is not None:
+            latched.pop(topics.LATCHED[topic](message), None)
         readers = self._readers.get(topic, ())
         if not readers:
             return

@@ -256,6 +256,13 @@ class StcaMonitor:
                 bus.dispose(topics.STCA, message)
         self._published = current
 
+    def withdraw(self, bus) -> None:
+        """Dispose every published alert (session reset: no alert outlives its session)."""
+        if bus is not None:
+            for message in self._published.values():
+                bus.dispose(topics.STCA, message)
+        self._published = {}
+
     def reset(self) -> None:
         self.alerts = {}
         self.announced = set()

@@ -3,7 +3,7 @@ Flight data as messages (phase 0-2 slice C3): FlightStrip / MoaState
 published by the core, and the data blocks built from them.
 """
 
-from bus import topics
+from bus import Disposed, topics
 from controller.rule_based_wao import RuleBasedWAO
 from operations.flight_data import strip_fields, strip_for
 from runtime.simulation_engine import SimulationEngine
@@ -38,12 +38,19 @@ def test_strips_and_board_on_the_bus_follow_the_core_state() -> None:
     engine.set_controllers([RuleBasedWAO(ops.airspace, "WAO1")])
     strips_reader = engine.bus.reader(topics.FLIGHT_STRIPS)
     board_reader = engine.bus.reader(topics.MOA_BOARD)
-    strips, board = {}, {}
-    checked = 0
+    strips, board, kinds = {}, {}, set()
+    checked = disposed = 0
     while not engine.is_finished():
         engine.tick()
-        # every message went through CDR (InProcessBus round trip): the contract holds the values
-        strips.update((m.callsign, m) for m in strips_reader.take())
+        # every message went through CDR (InProcessBus round trip): the contract holds the values;
+        # the strip of a flight the core no longer manages is disposed (phase 0-4)
+        for m in strips_reader.take():
+            if isinstance(m, Disposed):
+                strips.pop(m.message.callsign)
+                disposed += 1
+            else:
+                strips[m.callsign] = m
+                kinds.add(m.kind.name)
         board.update((m.moa_id, m) for m in board_reader.take())
         if engine.clock.tick % 60:
             continue
@@ -52,12 +59,17 @@ def test_strips_and_board_on_the_bus_follow_the_core_state() -> None:
             state = board[moa_id]
             assert (state.active, state.occupant, state.expected_release_s, list(state.reserved_by)) == (
                 status.active, status.occupant, status.expected_release_time, status.reserved_by)
+        managed = {flight for flight in ops.handoff.owners() if not ops.flight_ended(flight)}
+        assert set(strips) == {ops.callsign_for(flight) for flight in managed}
         for aircraft in engine.world.aircraft():
+            if aircraft.id not in managed:
+                continue
             received = strips[ops.callsign_for(aircraft.id)]
             assert strip_fields(received) == _direct_fields(ops, aircraft)
             checked += 1
     assert checked > 100
-    assert {s.kind.name for s in strips.values()} >= {"KIND_MOA", "KIND_CIVIL"}
+    assert kinds >= {"KIND_MOA", "KIND_CIVIL"}
+    assert disposed > 0
 
 
 def test_track_info_takes_the_core_fields_from_the_strip() -> None:

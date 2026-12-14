@@ -80,7 +80,8 @@ def samples() -> dict:
             stamp=S, track_number=[1, 2], callsign=["FALCON A", ""], mode3a=[0o4021, 0o1200], mode_s=[0, 0x71BE01],
             lat_deg=[36.0, 37.4], lon_deg=[128.0, 126.4], altitude_ft=[25000.0, 35000.0], heading_deg=[270.0, 45.0],
             ground_speed_kt=[480.0, 450.0], vertical_speed_fpm=[0.0, -500.0], source=[0, 1],
-            plot_age_s=[1.0, 0.5], sigma_nm=[0.06, 0.0], last_sac=[25, 0], last_sic=[11, 0], coast_s=[36.0, 36.0]),
+            plot_age_s=[1.0, 0.5], sigma_nm=[0.06, 0.0], last_sac=[25, 0], last_sic=[11, 0], coast_s=[36.0, 36.0],
+            velocity_known=[True, False]),
         "FlightStrip": strip,
         "PlannedFlight": PlannedFlight(
             callsign="ENC01", category=Category.CAT_CIVIL, kind=FlightKind.KIND_CIVIL, aircraft_type="A320",

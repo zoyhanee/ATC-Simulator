@@ -442,6 +442,7 @@ class CoreEngine:
         self.control.reset()
         self.last_command_results.clear()
         self.last_predictions = []
+        self.stca.withdraw(self.bus)
         self.stca.reset()
         self.pending_decisions.clear()
         self._decision_events = {}

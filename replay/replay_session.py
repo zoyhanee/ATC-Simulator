@@ -170,7 +170,8 @@ class ReplaySession:
 
             return DrillScenario(drill=name.removeprefix("DRILL-"), position=self.header.get("position") or "WAO1",
                                  seed=7 if seed is None else seed, live_traffic=live,
-                                 encounter_params=session.get("encounter_params") or {})
+                                 encounter_params=session.get("encounter_params") or {},
+                                 observation=session.get("observation", "IDEAL"), radar_sites=session.get("radar_sites"))
         raise ValueError(f"scenario {name!r} cannot be replayed (the ARRIVAL / CONFLICT demos were retired, phase 0-3e)")
 
     def build_engine(self) -> SimulationEngine:
