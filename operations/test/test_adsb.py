@@ -169,3 +169,25 @@ def test_commands_to_an_adsb_flight_are_checked_against_the_feed_type(ops) -> No
     report(ops, world, hex_id="71c019", callsign="KAL019")
     view = ops.flight_view(flight_id("71c019"))
     assert view.performance is get_performance("B77W") and not view.has_route
+
+
+def test_the_system_track_of_an_adsb_flight_carries_its_callsign() -> None:
+    # phase 0-4b: a console finds the flight's strip by the track's callsign
+    from bus import InProcessBus
+
+    address = address_of_hex("71c011")
+    flight = flight_id("71c011")
+    bus = InProcessBus()
+    model = RadarNetworkObservationModel(sites=(SITE_A,), seed=1)
+    model.attach_bus(bus)
+    reader = bus.reader(topics.SYSTEM_TRACKS)
+    model.set_flight_data({}, lambda callsign: None, None, None, {address: flight}.get,
+                          {flight: "KAL1201"}.get)
+    model.set_transponders(lambda aircraft_id: None, lambda aircraft_id: address)
+    aircraft = uuid4()
+    for t in range(13):
+        model.observe({aircraft: state()}, float(t))
+    batch = reader.take()[-1]
+    assert list(batch.callsign) == ["KAL1201"] and list(batch.mode_s) == [address]
+    track = next(iter(model.tracker.tracks.values()))
+    assert track.callsign == ""                       # still uncorrelated (no plan): only the message names it

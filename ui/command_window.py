@@ -315,7 +315,7 @@ class CommandWindow:
         height = 26 + ROW * len(lines) + 18 + ROW * 3 + 8 + ROW * len(rt_lines) + 28 + 28 + 28
         view = app.view.rect
         if self.pos is None:
-            layout = app.tracks.layouts.get(aircraft.id)
+            layout = app.tracks.layout_of(aircraft.callsign)
             sx, sy = layout.pos if layout is not None else (view.centerx, view.centery)
             x = sx + 40 if sx + 40 + W < view.right else sx - 40 - W
             self.pos = (int(x), int(sy - height // 2))
@@ -332,7 +332,7 @@ class CommandWindow:
         name = aircraft.callsign + (f" x{aircraft.formation_size}" if aircraft.formation_size > 1 else "")
         code = info.identity if info is not None else "-"
         title = f"{name}  {aircraft.aircraft_type or '----'}  [{code}]  {aircraft.category.value}"
-        app._text(title, (x + 8, y + 5), app._track_color(aircraft, info), font)
+        app._text(title, (x + 8, y + 5), app._track_color(app.picture.strip_of(aircraft.callsign)), font)
         mode = "COMMAND" if own else ("VIEW (owner " + (info.owner if info and info.owner else "-") + ")")
         app._text(mode, (box.right - 30, y + 6), theme.PENDING if own else theme.TEXT_DIM, small, "topright")
         app._button((box.right - 22, y + 4, 18, 16), "x", self.close)

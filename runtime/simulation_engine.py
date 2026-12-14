@@ -105,6 +105,9 @@ class SimulationEngine:
         init=False,
     )
 
+    # track numbers of the observed flights (pictures without the core's tracker, phase 0-4)
+    _observed_track_numbers: dict = field(default_factory=dict, init=False, repr=False)
+
     # earlier engine attributes, now owned by one side
     scheduler = _delegate("core", "scheduler")
     event_processor = _delegate("core", "event_processor")
@@ -301,7 +304,7 @@ class SimulationEngine:
         operations = self.world.operations
         if operations is not None:
             model.set_flight_data(operations.ssr.by_code, operations.aircraft_id_for, operations.flight_store.get,
-                                 operations.flight_ended, operations.adsb.flight_of)
+                                 operations.flight_ended, operations.adsb.flight_of, operations.callsign_for)
         else:
             model.set_flight_data(None, None)
         world = self.world
@@ -416,6 +419,7 @@ class SimulationEngine:
         self.simulator.reset()
         self.observation_model.reset()
         self.last_observation = None
+        self._observed_track_numbers.clear()
 
         operations = self.world.operations
         if operations is not None and getattr(operations, "encounters", None) is not None:
@@ -455,6 +459,49 @@ class SimulationEngine:
             for aircraft in self.world.aircraft()
         }
 
+    def _publish_observed_tracks(self, perceived: dict, quality: dict, model: str) -> None:
+        """
+        System tracks of a picture without the core's tracker (IDEAL,
+        single RADAR; phase 0-4): one track per observed flight, numbered
+        in the order the flights appear, so a console that reads only the
+        bus draws these sessions too. The flight's callsign when the core
+        knows it, else "" (uncorrelated).
+        """
+
+        if not self.bus.has_readers(topics.SYSTEM_TRACKS):
+            return
+        operations = self.world.operations
+        numbers = self._observed_track_numbers
+        rows = []
+        for flight_id, state in perceived.items():
+            number = numbers.get(flight_id)
+            if number is None:
+                number = numbers[flight_id] = len(numbers) + 1
+            known = operations is not None and operations.knows_callsign(flight_id)
+            rows.append((number, operations.callsign_for(flight_id) if known else "", state, quality.get(flight_id)))
+        source = (v1.TrackSource.TRACK_IDEAL if model == "IDEAL" else v1.TrackSource.TRACK_RADAR).value
+        time = self.clock.time
+        self.bus.publish(topics.SYSTEM_TRACKS, v1.SystemTrackBatch(
+            stamp=v1.Stamp(tick=self.clock.tick, time_s=time),
+            track_number=[r[0] for r in rows],
+            callsign=[r[1] for r in rows],
+            mode3a=[0 for _ in rows],
+            mode_s=[0 for _ in rows],
+            lat_deg=[r[2].location.latitude for r in rows],
+            lon_deg=[r[2].location.longitude for r in rows],
+            altitude_ft=[r[2].location.altitude for r in rows],
+            heading_deg=[r[2].heading for r in rows],
+            ground_speed_kt=[r[2].ground_speed for r in rows],
+            vertical_speed_fpm=[r[2].vertical_speed for r in rows],
+            source=[source for _ in rows],
+            plot_age_s=[r[3].age_s if r[3] is not None else 0.0 for r in rows],
+            sigma_nm=[r[3].sigma_nm if r[3] is not None else 0.0 for r in rows],
+            last_sac=[0 for _ in rows],
+            last_sic=[0 for _ in rows],
+            coast_s=[r[3].age_s if r[3] is not None else 0.0 for r in rows],
+            velocity_known=[True for _ in rows],
+        ))
+
     def _create_observation(
         self,
         aircraft_states: dict[UUID, AircraftState],
@@ -467,6 +514,8 @@ class SimulationEngine:
         operations = self.world.operations
         perceived, quality = self.observation_model.observe(aircraft_states, self.clock.time)
         model = getattr(self.observation_model, "name", "IDEAL")
+        if not getattr(self.observation_model, "publishes_system_tracks", False):
+            self._publish_observed_tracks(perceived, quality, model)
 
         if operations is None:
             return Observation(

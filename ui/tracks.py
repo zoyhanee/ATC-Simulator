@@ -14,21 +14,25 @@ Track symbols, speed vectors and data blocks.
   (military: assigned MOA). Colour = control state. Blocks are placed
   automatically without overlapping anything else; a block moved with
   a right-drag keeps its manual offset (right-click it to reset).
+
+Everything comes from the core's bus messages (console.picture, phase
+0-4b): a symbol is a system track (key: its track number), the block
+and the identity come from its flight's strip (by the track's callsign).
+A track whose speed is not estimated yet shows no vector and "--" for
+its speed. The ground truth (loss of separation) is drawn only by the
+instructor overlay (draw_truth_lines).
 """
 
 from __future__ import annotations
 
 import math
-import time as wallclock
 from dataclasses import dataclass
 from typing import Any
-from uuid import UUID
 
 import pygame
 
-from knowledge.aircraft_category import AircraftCategory
+from bus import v1
 from knowledge.identity import identity
-from knowledge.nav_mode import NavMode
 from ui import theme
 from ui.labels import LabelPlacer
 
@@ -41,12 +45,21 @@ DOT_HIT_RADIUS = 6
 
 
 @dataclass(frozen=True, slots=True)
+class PlotRef:
+    """Where a history dot came from: the radar site of the track's plot, seen from that site."""
+    site: str | None
+    range_nm: float | None
+    bearing_deg: float | None
+    altitude_ft: float
+
+
+@dataclass(frozen=True, slots=True)
 class HistoryDot:
-    """A past radar plot of a track (scope coordinates in NM)."""
+    """A past position of a track at one of its plots (scope coordinates in NM)."""
     time: float
     x: float
     y: float
-    plot: Any = None     # runtime.observation_model.RadarPlot (site, range, bearing, altitude)
+    plot: Any = None     # PlotRef (site, range, bearing, altitude)
 
     @property
     def site(self) -> str | None:
@@ -78,9 +91,17 @@ def fmt_fl(altitude_ft) -> str:
     return f"{int(round(altitude_ft / 100.0)):03d}"
 
 
+def flight_name(track, strip) -> str:
+    """Name of a track on the scope: its flight's callsign (formation size), else its track number."""
+    if strip is not None:
+        return strip.callsign + (f" x{strip.formation_size}" if strip.formation_size > 1 else "")
+    return track.callsign or f"#{track.track_number}"
+
+
 @dataclass
 class TrackLayout:
-    aircraft_id: UUID
+    track_number: int
+    callsign: str        # correlated flight ("" uncorrelated)
     pos: tuple[float, float]
     vector_end: tuple[float, float]
     symbol: str
@@ -91,6 +112,7 @@ class TrackLayout:
     ring: tuple | None
     selected: bool
     history_end: tuple[float, float] | None = None   # oldest history dot shown (screen)
+    owner: str = ""                                    # hand-off owner of the flight (its strip)
 
     def own_lines(self) -> list:
         """Screen segments of the track's own vector and history."""
@@ -109,9 +131,10 @@ class TrackRenderer:
         self.font_small = font_small
         self.font_symbol = font_symbol
         self.symbol_px = symbol_px
-        self.manual_offsets: dict[UUID, tuple[int, int]] = {}
-        self._auto_choice: dict[UUID, int] = {}
-        self.layouts: dict[UUID, TrackLayout] = {}
+        # keys: system track numbers
+        self.manual_offsets: dict[int, tuple[int, int]] = {}
+        self._auto_choice: dict[int, int] = {}
+        self.layouts: dict[int, TrackLayout] = {}
         self.hidden_blocks = 0
         self.drawn_dots: list = []
 
@@ -125,63 +148,67 @@ class TrackRenderer:
     # Hit testing (screen coordinates of the last frame)
     # ------------------------------------------------------------------
 
-    def symbol_at(self, px: float, py: float) -> UUID | None:
+    def symbol_at(self, px: float, py: float) -> int | None:
         best, best_d = None, max(SYMBOL_HIT_RADIUS, self.symbol_px * 0.75) + 1
         for layout in self.layouts.values():
             d = math.hypot(layout.pos[0] - px, layout.pos[1] - py)
             if d < best_d:
-                best, best_d = layout.aircraft_id, d
+                best, best_d = layout.track_number, d
         return best
 
-    def block_at(self, px: float, py: float) -> UUID | None:
+    def block_at(self, px: float, py: float) -> int | None:
         for layout in self.layouts.values():
             if layout.block_rect is not None and layout.block_rect.collidepoint(px, py):
-                return layout.aircraft_id
+                return layout.track_number
         return None
 
-    def set_manual_offset(self, aircraft_id: UUID, rect_topleft, symbol_pos) -> None:
-        self.manual_offsets[aircraft_id] = (
+    def layout_of(self, callsign: str | None) -> TrackLayout | None:
+        """The drawn track of a flight."""
+        if not callsign:
+            return None
+        return next((layout for layout in self.layouts.values() if layout.callsign == callsign), None)
+
+    def set_manual_offset(self, track_number: int, rect_topleft, symbol_pos) -> None:
+        self.manual_offsets[track_number] = (
             int(rect_topleft[0] - symbol_pos[0]),
             int(rect_topleft[1] - symbol_pos[1]),
         )
 
-    def clear_manual_offset(self, aircraft_id: UUID) -> None:
-        self.manual_offsets.pop(aircraft_id, None)
+    def clear_manual_offset(self, track_number: int) -> None:
+        self.manual_offsets.pop(track_number, None)
 
     # ------------------------------------------------------------------
 
-    def _block_lines(self, app, aircraft, info) -> list[str]:
-        state = app.seen(aircraft) or aircraft.state
-        location = state.location
-        name = aircraft.callsign + (f" x{aircraft.formation_size}" if aircraft.formation_size > 1 else "")
-        trend = "^" if state.vertical_speed > 100 else "v" if state.vertical_speed < -100 else " "
-        cfl = state.target_altitude
-        cfl_txt = fmt_fl(cfl) if cfl is not None and abs(cfl - location.altitude) >= 100 else ""
-        line2 = f"{fmt_fl(location.altitude)}{trend}{cfl_txt} {int(round(state.ground_speed / 10.0)):02d}"
+    def _block_lines(self, app, track, strip) -> list[str]:
+        trend = "^" if track.vertical_speed_fpm > 100 else "v" if track.vertical_speed_fpm < -100 else " "
+        cfl = strip.cleared.altitude_ft if strip is not None else None
+        cfl_txt = fmt_fl(cfl) if cfl is not None and abs(cfl - track.altitude_ft) >= 100 else ""
+        speed = f"{int(round(track.ground_speed_kt / 10.0)):02d}" if track.velocity_known else "--"
+        line2 = f"{fmt_fl(track.altitude_ft)}{trend}{cfl_txt} {speed}"
         line3 = ""
-        if info is not None and info.sortie_kind == "TRANSIT":
-            dest = app.operations.airspace.bases.get(info.destination_base or "")
-            line3 = f"RTB {dest.icao if dest else '?'}"
-            if info.offered_to and info.owner == app.position:
-                nxt = info.offered_to
+        offered_out = strip is not None and strip.offered_to and strip.owner == app.position
+        if strip is None:
+            pass
+        elif strip.kind == v1.FlightKind.KIND_TRANSIT:
+            line3 = f"RTB {strip.destination or '?'}"
+            if offered_out:
+                nxt = strip.offered_to
                 line3 += " >" + ("APP" if nxt.startswith("APP-") else nxt.replace("WAO", "W"))
-        elif info is not None and info.assigned_moa:
-            line3 = info.assigned_moa.replace("MOA ", "M")
-            if info.assigned_moa != info.planned_moa:
+        elif strip.kind != v1.FlightKind.KIND_CIVIL and strip.assigned_moa:
+            line3 = strip.assigned_moa.replace("MOA ", "M")
+            if strip.assigned_moa != strip.planned_moa:
                 line3 += "*"
-            if aircraft.nav_mode is NavMode.HOLD:
+            if strip.nav_mode == v1.NavMode.NAV_HOLD:
                 line3 += " HLD"
-            if info.offered_to and info.owner == app.position:
-                line3 += " >AREA" if info.sortie_kind == "TEST" else " >WC"
-        else:
-            destination = aircraft.metadata.get("destination")
-            if destination:
-                line3 = destination + ("" if aircraft.metadata.get("route_plausible", True) else "?")
-            elif aircraft.aircraft_type:
-                line3 = aircraft.aircraft_type
-        if info is not None and info.commit_target:
-            line3 = (line3 + " " if line3 else "") + f"CMT>{info.commit_target}"
-        return [name, line2] + ([line3] if line3 else [])
+            if offered_out:
+                line3 += " >AREA" if strip.kind == v1.FlightKind.KIND_TEST else " >WC"
+        elif strip.destination:
+            line3 = strip.destination
+        elif strip.aircraft_type:
+            line3 = strip.aircraft_type
+        if strip is not None and strip.commit_target:
+            line3 = (line3 + " " if line3 else "") + f"CMT>{strip.commit_target}"
+        return [flight_name(track, strip), line2] + ([line3] if line3 else [])
 
     def _candidates(self, pos, size, distance: int) -> list[pygame.Rect]:
         x, y = pos
@@ -206,53 +233,46 @@ class TrackRenderer:
         clear of the track's own speed vector and history come first.
         """
         view = app.view
-        operations = app.operations
-        world = app.engine.world
-        conflicts = app.engine.last_conflicts
-        predictions = app.engine.last_predictions
-        alert_ids = {p.first_aircraft_id for p in predictions} | {p.second_aircraft_id for p in predictions}
-        los_ids = {c.first_aircraft_id for c in conflicts} | {c.second_aircraft_id for c in conflicts}
+        picture = app.picture
+        alerted = {name for alert in picture.alerts.values() for name in (alert.first, alert.second)}
         show_blocks = view.range_nm <= 600
 
         entries = []
-        for aircraft in world.aircraft():
-            state = app.seen(aircraft)        # radar picture, not the truth
-            if state is None:
-                continue
-            location = state.location
-            sx, sy = view.to_screen(location.latitude, location.longitude)
+        for track in picture.tracks.values():
+            sx, sy = view.to_screen(track.latitude, track.longitude)
             if not view.contains_screen(sx, sy):
                 continue
-            if operations is None:
-                code = "F" if aircraft.category is AircraftCategory.MILITARY else "T"
+            strip = picture.strip_of(track.callsign) if track.callsign else None
+            ident = identity(strip.identity if strip is not None else "U")   # no flight data: unknown
+            x, y = view.project(track.latitude, track.longitude)
+            if track.velocity_known:
+                length_nm = track.ground_speed_kt * minutes / 60.0
+                heading = math.radians(track.heading_deg)
+                vector_end = view.nm_to_screen(
+                    x + length_nm * math.sin(heading), y + length_nm * math.cos(heading)
+                )
             else:
-                info = operations.track_info(aircraft)
-                code = info.identity if info is not None else "U"   # a flight the core does not know
-            ident = identity(code)
-            length_nm = state.ground_speed * minutes / 60.0
-            heading = math.radians(state.heading)
-            x, y = view.project(location.latitude, location.longitude)
-            vector_end = view.nm_to_screen(
-                x + length_nm * math.sin(heading), y + length_nm * math.cos(heading)
-            )
-            ring = theme.LOS if aircraft.id in los_ids else theme.ALERT if aircraft.id in alert_ids else None
+                vector_end = (sx, sy)       # speed not estimated yet: no vector
+            ring = theme.ALERT if track.callsign and track.callsign in alerted else None
             history_end = None
             if trails is not None and history_s > 0:
-                shown = history_window(trails.get(aircraft.id, ()), app.engine.time, history_s)
+                shown = history_window(trails.get(track.track_number, ()), picture.time_s, history_s)
                 if shown:
                     history_end = view.nm_to_screen(shown[-1].x, shown[-1].y)
             entries.append(TrackLayout(
-                aircraft_id=aircraft.id,
+                track_number=track.track_number,
+                callsign=track.callsign,
                 pos=(sx, sy),
                 vector_end=vector_end,
                 symbol=ident.code,
                 symbol_color=ident.color,
-                block_color=app._track_color(aircraft, info),
-                lines=self._block_lines(app, aircraft, info),
+                block_color=app._track_color(strip),
+                lines=self._block_lines(app, track, strip),
                 block_rect=None,
                 ring=ring,
-                selected=aircraft.id == app.selected_id,
+                selected=bool(track.callsign) and track.callsign == app.selected,
                 history_end=history_end,
+                owner=strip.owner if strip is not None else "",
             ))
 
         # Symbols reserve their space first.
@@ -261,12 +281,11 @@ class TrackRenderer:
             placer.reserve(pygame.Rect(int(entry.pos[0]) - half, int(entry.pos[1]) - half, 2 * half, 2 * half))
 
         def priority(entry):
-            info_owner = operations.handoff.owner(entry.aircraft_id) if operations else None
             return (
                 0 if entry.selected else 1,
                 0 if entry.ring is not None else 1,
-                0 if entry.aircraft_id in self.manual_offsets else 1,
-                0 if info_owner == app.position else 1,
+                0 if entry.track_number in self.manual_offsets else 1,
+                0 if entry.owner and entry.owner == app.position else 1,
             )
 
         self.hidden_blocks = 0
@@ -277,7 +296,7 @@ class TrackRenderer:
                 continue
             width = max(self.font_small.size(line)[0] for line in entry.lines) + 4
             height = line_h * len(entry.lines) + 2
-            manual = self.manual_offsets.get(entry.aircraft_id)
+            manual = self.manual_offsets.get(entry.track_number)
             if manual is not None:
                 rect = pygame.Rect(int(entry.pos[0] + manual[0]), int(entry.pos[1] + manual[1]), width, height)
                 placer.reserve(rect)
@@ -286,7 +305,7 @@ class TrackRenderer:
             candidates = self._candidates(entry.pos, (width, height), gap) + self._candidates(
                 entry.pos, (width, height), gap * 4
             )
-            previous = self._auto_choice.get(entry.aircraft_id)
+            previous = self._auto_choice.get(entry.track_number)
             # keep the last place (no jumping), but not over the track's own vector / history
             order = sorted(
                 range(len(candidates)),
@@ -305,11 +324,11 @@ class TrackRenderer:
                 entry.block_rect = small[index]
                 placer.reserve(small[index])
                 continue
-            self._auto_choice[entry.aircraft_id] = chosen
+            self._auto_choice[entry.track_number] = chosen
             entry.block_rect = candidates[chosen]
             placer.reserve(candidates[chosen])
 
-        self.layouts = {entry.aircraft_id: entry for entry in entries}
+        self.layouts = {entry.track_number: entry for entry in entries}
 
     # ------------------------------------------------------------------
 
@@ -362,14 +381,14 @@ class TrackRenderer:
         self.drawn_dots = []
         if seconds <= 0:
             return
-        world = app.engine.world
+        tracks = app.picture.tracks
         background = theme.RADAR_BG
-        now = app.engine.time
+        now = app.picture.time_s
         rect = app.view.rect
-        for aircraft_id, trail in trails.items():
-            if world.get_entity(aircraft_id) is None:
+        for track_number, trail in trails.items():
+            if track_number not in tracks:
                 continue
-            layout = self.layouts.get(aircraft_id)
+            layout = self.layouts.get(track_number)
             base = layout.symbol_color if layout is not None else theme.TEXT_DIM
             for dot in history_window(trail, now, seconds):
                 age = max(0.0, now - dot.time)
@@ -382,42 +401,59 @@ class TrackRenderer:
                     app.screen.fill(color, pygame.Rect(int(px) - 1, int(py) - 1, 2, 2))
                 else:
                     pygame.draw.circle(app.screen, color, (int(px), int(py)), radius)
-                self.drawn_dots.append((px, py, aircraft_id, dot))
+                self.drawn_dots.append((px, py, track_number, dot))
 
     def dot_at(self, px: float, py: float):
-        """(aircraft id, HistoryDot) of the drawn history dot nearest to a point."""
+        """(track number, HistoryDot) of the drawn history dot nearest to a point."""
         best, best_d = None, DOT_HIT_RADIUS + 0.5
-        for x, y, aircraft_id, dot in getattr(self, "drawn_dots", ()):
+        for x, y, track_number, dot in getattr(self, "drawn_dots", ()):
             d = math.hypot(x - px, y - py)
             if d < best_d:
-                best, best_d = (aircraft_id, dot), d
+                best, best_d = (track_number, dot), d
         return best
 
     def draw_commit_lines(self, app) -> None:
-        """Dashed line from each committed asset to its target."""
-        operations = app.operations
-        if operations is None:
-            return
-        for asset, target in operations.commits.items():
-            a = self.layouts.get(asset)
-            b = self.layouts.get(target)
+        """Dashed line from each committed asset to its target (the asset's strip)."""
+        for strip in app.picture.strips.values():
+            if not strip.commit_target:
+                continue
+            a = self.layout_of(strip.callsign)
+            b = self.layout_of(strip.commit_target)
             if a is None or b is None:
                 continue
-            (x0, y0), (x1, y1) = a.pos, b.pos
-            length = max(1.0, math.hypot(x1 - x0, y1 - y0))
-            steps = int(length // 8)
-            for i in range(0, steps, 2):
-                t0, t1 = i / steps, min(1.0, (i + 1) / steps)
-                pygame.draw.line(app.screen, theme.COMMIT,
-                                 (x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0),
-                                 (x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1), 1)
+            _dashed(app.screen, theme.COMMIT, a.pos, b.pos)
 
     def draw_alert_lines(self, app) -> None:
-        world = app.engine.world
-        for items, color in ((app.engine.last_predictions, theme.ALERT), (app.engine.last_conflicts, theme.LOS)):
-            for item in items:
-                a = self.layouts.get(item.first_aircraft_id)
-                b = self.layouts.get(item.second_aircraft_id)
-                if a is None or b is None:
-                    continue
-                pygame.draw.line(app.screen, color, a.pos, b.pos, 1)
+        """A line between the two tracks of each STCA alert of the core."""
+        for alert in app.picture.alerts.values():
+            a = self.layout_of(alert.first)
+            b = self.layout_of(alert.second)
+            if a is None or b is None:
+                continue
+            pygame.draw.line(app.screen, theme.ALERT, a.pos, b.pos, 1)
+
+    def draw_truth_lines(self, app, pairs) -> None:
+        """
+        Instructor overlay: loss of separation in the ground truth,
+        `pairs` of callsigns, as a line and a ring on both tracks.
+        """
+        ring_r = max(9, int(self.symbol_px * 0.75)) + 3
+        for first, second in pairs:
+            a = self.layout_of(first)
+            b = self.layout_of(second)
+            for layout in (a, b):
+                if layout is not None:
+                    pygame.draw.circle(app.screen, theme.LOS, (int(layout.pos[0]), int(layout.pos[1])), ring_r, 1)
+            if a is not None and b is not None:
+                pygame.draw.line(app.screen, theme.LOS, a.pos, b.pos, 1)
+
+
+def _dashed(screen, color, start, end, dash_px: int = 8) -> None:
+    (x0, y0), (x1, y1) = start, end
+    length = max(1.0, math.hypot(x1 - x0, y1 - y0))
+    steps = int(length // dash_px)
+    for i in range(0, steps, 2):
+        t0, t1 = i / steps, min(1.0, (i + 1) / steps)
+        pygame.draw.line(screen, color,
+                         (x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0),
+                         (x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1), 1)

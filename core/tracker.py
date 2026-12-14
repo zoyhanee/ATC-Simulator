@@ -202,13 +202,18 @@ class RadarTracker:
         vx, vy = stx / stt, sty / stt                      # NM/s east, north
         return math.degrees(math.atan2(vx, vy)) % 360.0, math.hypot(vx, vy) * 3600.0
 
-    def batch(self, tick: int, time: float) -> v1.SystemTrackBatch:
-        """The system tracks as a SystemTrackBatch message (interfaces/atc.idl)."""
+    def batch(self, tick: int, time: float, names: dict[int, str] | None = None) -> v1.SystemTrackBatch:
+        """
+        The system tracks as a SystemTrackBatch message (interfaces/atc.idl).
+        `names`: the flight callsign of uncorrelated tracks identified
+        otherwise, by Mode S address (a live ADS-B flight, phase 0-4).
+        """
         tracks = list(self.tracks.values())
+        names = names or {}
         return v1.SystemTrackBatch(
             stamp=v1.Stamp(tick=tick, time_s=time),
             track_number=[t.track_number for t in tracks],
-            callsign=[t.callsign for t in tracks],
+            callsign=[t.callsign or names.get(t.address, "") for t in tracks],
             mode3a=[t.mode3a for t in tracks],
             mode_s=[t.address for t in tracks],
             lat_deg=[t.latitude for t in tracks],

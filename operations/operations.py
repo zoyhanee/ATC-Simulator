@@ -443,6 +443,10 @@ class Operations:
             self.attach_bus(InProcessBus())
         return self.coordination.bus
 
+    def flight_id_of(self, callsign: str) -> UUID:
+        """The flight id of a callsign (a sortie, a plan's flight or a flight the core named, e.g. ADS-B)."""
+        return self._aircraft_of(callsign)
+
     def _aircraft_of(self, callsign: str) -> UUID:
         sortie = self.sorties.get(callsign)
         if sortie is not None and sortie.aircraft_id is not None:

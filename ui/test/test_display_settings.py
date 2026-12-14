@@ -126,9 +126,9 @@ def test_vector_length_follows_the_setting(app) -> None:
     for seconds in (30, 0, 120):
         app.display.vector_s = seconds
         app._draw()
-        layout = app.tracks.layouts[aircraft.id]
+        layout = app.tracks.layout_of(aircraft.callsign)
         length_px = math.hypot(layout.vector_end[0] - layout.pos[0], layout.vector_end[1] - layout.pos[1])
-        speed = app.seen(aircraft).ground_speed
+        speed = app.picture.track_of(aircraft.callsign).ground_speed_kt
         assert length_px == pytest.approx(speed * seconds / 3600.0 * app.view.scale, abs=1.0)
     app.display.vector_s = 30
     app.engine.world.remove_entity(aircraft.id)
@@ -143,10 +143,15 @@ def test_v_key_cycles_the_vector_and_saves(app) -> None:
 
 
 def focus(app, aircraft, range_nm=30):
-    seen = app.seen(aircraft)
+    track = app.picture.track_of(aircraft.callsign)
     app.view.set_range(range_nm)
-    app.view.center_on(seen.location.latitude, seen.location.longitude)
+    app.view.center_on(track.latitude, track.longitude)
     app._draw()
+
+
+def track_number(app, aircraft) -> int:
+    """The system track of a test aircraft (the console's key)."""
+    return app.picture.track_of(aircraft.callsign).track_number
 
 
 def test_history_shows_the_last_40_s_in_the_track_colour(app) -> None:
@@ -155,10 +160,11 @@ def test_history_shows_the_last_40_s_in_the_track_colour(app) -> None:
         app.step()
     focus(app, aircraft)
     now = app.engine.time
-    dots = [d for x, y, a, d in app.tracks.drawn_dots if a == aircraft.id]
+    number = track_number(app, aircraft)
+    dots = [d for x, y, n, d in app.tracks.drawn_dots if n == number]
     assert len(dots) >= 5
     assert all(now - 40.0 - 1e-6 <= d.time < now for d in dots)
-    layout = app.tracks.layouts[aircraft.id]
+    layout = app.tracks.layouts[number]
     near = max(dots, key=lambda d: d.time)
     far = min(dots, key=lambda d: d.time)
     near_px = app.screen.get_at(tuple(int(v) for v in app.view.nm_to_screen(near.x, near.y)))[:3]
@@ -170,7 +176,7 @@ def test_history_shows_the_last_40_s_in_the_track_colour(app) -> None:
     # 12 s instead of 40 s: fewer dots, none older
     app.display.history_s = 12
     app._draw()
-    short = [d for x, y, a, d in app.tracks.drawn_dots if a == aircraft.id]
+    short = [d for x, y, n, d in app.tracks.drawn_dots if n == number]
     assert 0 < len(short) < len(dots) and all(now - d.time <= 12.0 + 1e-6 for d in short)
     app.display.history_s = 40
     app.engine.world.remove_entity(aircraft.id)
@@ -178,13 +184,17 @@ def test_history_shows_the_last_40_s_in_the_track_colour(app) -> None:
 
 def test_shift_click_on_a_history_dot_names_the_radar_site(app) -> None:
     # radar network picture: every plot comes from a long-range site
-    app.engine.observation_model = make_observation_model("RADAR_NET", seed=5)
-    app.engine.observation_model.reset()
+    model = make_observation_model("RADAR_NET", seed=5)
+    model.reset()
+    model.attach_bus(app.engine.bus)          # its system tracks reach the console's picture
+    app.engine.observation_model = model
+    app.engine._bind_observation()
     aircraft = add_track(app, "DSPSITE", heading=45.0, speed=450.0, lat=36.4, lon=127.4)
     for _ in range(45):
         app.step()
     focus(app, aircraft, 20)
-    dots = [(x, y, d) for x, y, a, d in app.tracks.drawn_dots if a == aircraft.id]
+    number = track_number(app, aircraft)
+    dots = [(x, y, d) for x, y, n, d in app.tracks.drawn_dots if n == number]
     assert dots and all(d.site for _x, _y, d in dots)
     sites = {s.code for s in app.radar_sites}
     assert {d.site for _x, _y, d in dots} <= sites
@@ -192,7 +202,7 @@ def test_shift_click_on_a_history_dot_names_the_radar_site(app) -> None:
 
     x, y, dot = dots[len(dots) // 2]
     assert app.show_plot_info_at((x + 2, y + 1))
-    assert app.plot_info[0] == aircraft.id and app.plot_info[1].site is not None
+    assert app.plot_info[0] == number and app.plot_info[1].site is not None
     app._draw()                                           # popup + line of sight
     site = app.radar_site(app.plot_info[1].site)
     assert site is not None and app.plot_info[1].plot.range_nm > 0
@@ -216,7 +226,7 @@ def test_radar_sites_layer_and_site_coverage(app) -> None:
     sx, sy = app.view.to_screen(site.latitude, site.longitude)
     assert app.screen.get_at((int(sx), int(sy)))[:3] == theme.RADAR_SITE
     assert app.radar_site_at(sx + 2, sy) is site
-    app.selected_id = None
+    app.selected = None
     app._select_at(sx + 2, sy)
     assert app.radar_site_selected == "YMS"
     app._draw()                                           # coverage rings
@@ -247,10 +257,10 @@ def test_display_panel_changes_settings_with_buttons(app) -> None:
     assert DisplaySettings.load().symbol_size == "L"
 
     # clicks on the panel do not reach the scope underneath
-    app.selected_id = None
+    app.selected = None
     inside = (panel.x + 20, panel.bottom - 4)
     app._mouse_down(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=inside))
-    assert app.selected_id is None
+    assert app.selected is None
 
     default = next(b for b in app.buttons if b.label == "DEFAULT")
     default.action()
@@ -269,7 +279,7 @@ def test_data_block_keeps_clear_of_its_own_history_and_vector(app) -> None:
         for _ in range(45):
             app.step()
         focus(app, aircraft)
-        layout = app.tracks.layouts[aircraft.id]
+        layout = app.tracks.layout_of(aircraft.callsign)
         assert layout.history_end is not None
         assert layout.block_rect is not None
         assert not layout.covers_own_lines(layout.block_rect)

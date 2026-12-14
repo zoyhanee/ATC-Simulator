@@ -64,7 +64,7 @@ import math
 import random
 from collections import deque
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable
+from typing import Any, Callable, ClassVar
 from uuid import UUID
 
 from knowledge.aircraft_state import AircraftState
@@ -228,6 +228,8 @@ class RadarNetworkObservationModel:
     seed: int = 0
     name: str = "RADAR_NET"
     bus: Any = None                       # message bus (default: an InProcessBus of its own)
+    # the core's tracker publishes the system tracks itself (the engine does it for the other models)
+    publishes_system_tracks: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         from bus import InProcessBus, topics
@@ -252,6 +254,7 @@ class RadarNetworkObservationModel:
         self.cleared_of = None
         self.ended = None
         self.adsb_flight = None
+        self.callsign_of = None
         # tracks per observe(): correlated with a plan / uncorrelated (ADS-B flight, or T1 without
         # flight data) / dropped without a flight the core knows
         self.correlated = 0
@@ -299,7 +302,8 @@ class RadarNetworkObservationModel:
     def set_flight_data(self, flight_plans: dict | None, flight_id: Callable[[str], Any] | None,
                         cleared_of: Callable[[Any], Any] | None = None,
                         ended: Callable[[Any], bool] | None = None,
-                        adsb_flight: Callable[[int], Any] | None = None) -> None:
+                        adsb_flight: Callable[[int], Any] | None = None,
+                        callsign_of: Callable[[Any], str] | None = None) -> None:
         """
         Core flight data (phase 0-3): the flight plans' SSR codes
         {code: callsign} and the core's flight id of a callsign for the
@@ -308,7 +312,9 @@ class RadarNetworkObservationModel:
         cleared_of(flight id) -> FlightClearance or None), whether the
         core has ended a flight (ended(flight id): its track goes at once),
         and the core's ADS-B flight of a Mode S address (adsb_flight(address)
-        -> flight id or None, operations.adsb, phase 0-3e).
+        -> flight id or None, operations.adsb, phase 0-3e) and the
+        callsign of a flight id, which the system track of an ADS-B
+        flight carries (phase 0-4: a console finds its strip by it).
         """
 
         self.tracker.set_flight_plans(flight_plans if flight_plans is not None else {})
@@ -316,6 +322,7 @@ class RadarNetworkObservationModel:
         self.cleared_of = cleared_of
         self.ended = ended
         self.adsb_flight = adsb_flight
+        self.callsign_of = callsign_of
 
     def set_transponders(self, transponder: Callable[[Any], int | None] | None,
                          mode_s: Callable[[Any], int | None] | None = None) -> None:
@@ -340,6 +347,7 @@ class RadarNetworkObservationModel:
         ended = self.ended
         adsb_flight = self.adsb_flight
         dropped = []
+        names = {}                        # uncorrelated tracks identified as an ADS-B flight
         for address, track in self.tracker.tracks.items():
             if track.callsign and flight_id is not None:
                 aircraft_id = flight_id(track.callsign)
@@ -355,6 +363,8 @@ class RadarNetworkObservationModel:
                     dropped.append(address)
                     self.unidentified += 1
                     continue
+                if self.callsign_of is not None:
+                    names[address] = self.callsign_of(aircraft_id)
                 self.uncorrelated += 1
             else:
                 # T1, scenarios without flight plans (T9): the track is observed as its aircraft
@@ -387,7 +397,7 @@ class RadarNetworkObservationModel:
         self.tracker.drop(dropped)
         # the system tracks the core keeps, after the drop (a console sees what the observation sees)
         if self.bus.has_readers(self._tracks_topic):
-            self.bus.publish(self._tracks_topic, self.tracker.batch(round(time), time))
+            self.bus.publish(self._tracks_topic, self.tracker.batch(round(time), time, names))
         return observed, quality
 
 

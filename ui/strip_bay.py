@@ -92,7 +92,7 @@ class StripBay:
         for rect, aircraft_id, callsign in self._hits:
             if rect.collidepoint(pos):
                 app = self.app
-                app.selected_id = aircraft_id
+                app.selected = callsign if aircraft_id is not None else None
                 app.selected_base = None
                 app.input_mode = None
                 app.show_reassign = False
@@ -134,7 +134,7 @@ class StripBay:
         for strip in strips[self.scroll:self.scroll + rows]:
             color = PHASE_COLORS.get(strip.phase, theme.TEXT)
             box = pygame.Rect(rect.x + 4, y, rect.width - 8, ROW_H - 2)
-            selected = strip.aircraft_id is not None and strip.aircraft_id == app.selected_id
+            selected = strip.aircraft_id is not None and strip.callsign == app.selected
             pygame.draw.rect(screen, (24, 32, 42), box)
             pygame.draw.rect(screen, color, (box.x, box.y, 4, box.height))
             if selected:
@@ -225,7 +225,7 @@ class StripBay:
                     text_color = theme.OWN
                 if bar.conflict:
                     pygame.draw.rect(screen, theme.LOS, (box.x, box.y, 3, box.height))
-                if bar.aircraft_id is not None and bar.aircraft_id == app.selected_id:
+                if bar.aircraft_id is not None and bar.callsign == app.selected:
                     pygame.draw.rect(screen, theme.SELECT, box.inflate(2, 2), 1)
                 label = bar.callsign
                 if tiny.size(label)[0] + 6 <= box.width:

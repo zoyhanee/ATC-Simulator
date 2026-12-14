@@ -95,33 +95,30 @@ def test_right_drag_moves_block_and_right_click_resets(app) -> None:
     app._mouse_motion(pygame.event.Event(pygame.MOUSEMOTION, pos=target, rel=(60, 40), buttons=(0, 0, 1)))
     app._mouse_up(pygame.event.Event(pygame.MOUSEBUTTONUP, button=3, pos=target))
     app._draw()
-    moved = app.tracks.layouts[layout.aircraft_id].block_rect
-    assert layout.aircraft_id in app.tracks.manual_offsets
+    moved = app.tracks.layouts[layout.track_number].block_rect
+    assert layout.track_number in app.tracks.manual_offsets
     assert abs(moved.centerx - target[0]) <= 2 and abs(moved.centery - target[1]) <= 2
 
     app._mouse_down(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=3, pos=moved.center))
     app._mouse_up(pygame.event.Event(pygame.MOUSEBUTTONUP, button=3, pos=moved.center))
-    assert layout.aircraft_id not in app.tracks.manual_offsets
+    assert layout.track_number not in app.tracks.manual_offsets
 
 
 def test_right_click_symbol_opens_details_and_sets_identity(app) -> None:
     app._draw()
-    layout = next(
-        l for l in app.tracks.layouts.values()
-        if app.engine.world.get_entity(l.aircraft_id).callsign.startswith("TST")
-    )
+    layout = next(l for l in app.tracks.layouts.values() if l.callsign.startswith("TST"))
     pos = (int(layout.pos[0]), int(layout.pos[1]))
     app._mouse_down(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=3, pos=pos))
     app._mouse_up(pygame.event.Event(pygame.MOUSEBUTTONUP, button=3, pos=pos))
-    assert app.popup_id == layout.aircraft_id
+    assert app.popup == layout.callsign
 
     app._draw()
     button = next(b for b in app.buttons if b.label == "H")
     app._mouse_down(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=button.rect.center))
     app.step()
-    assert app.operations.identity_of(layout.aircraft_id) == "H"
+    assert app.operations.identity_of(app.operations.flight_id_of(layout.callsign)) == "H"
     app._draw()
-    assert app.tracks.layouts[layout.aircraft_id].symbol == "H"
+    assert app.tracks.layouts[layout.track_number].symbol == "H"
 
 
 def test_airspace_labels_hidden_by_default() -> None:
@@ -188,11 +185,11 @@ def test_strip_bay_docks_under_the_scope_and_selects(app) -> None:
     app._draw()
     height = app.screen.get_height()
     assert app.view.rect.bottom <= height - 200
-    airborne = [(r, aid) for r, aid, _ in app.bay._hits if aid is not None]
+    airborne = [(r, callsign) for r, aid, callsign in app.bay._hits if aid is not None]
     assert airborne
-    rect, aircraft_id = airborne[0]
+    rect, callsign = airborne[0]
     app._mouse_down(type("E", (), {"button": 1, "pos": rect.center})())
-    assert app.selected_id == aircraft_id
+    assert app.selected == callsign
     app.bay.toggle()
     app._draw()
     assert app.view.rect.bottom == height
@@ -214,16 +211,22 @@ def test_command_window_sends_heading_altitude_speed_in_one_go(app) -> None:
     target = None
     for _ in range(1500):
         app.step()
-        target = next((a for a in app.engine.world.aircraft() if ops.handoff.offered_to(a.id) == "WAO1"), None)
+        target = next((
+            a for a in app.engine.world.aircraft()
+            if ops.handoff.offered_to(a.id) == "WAO1" and app.picture.track_of(a.callsign) is not None
+        ), None)
         if target:
             break
-    app.selected_id = target.id
+    app.selected = target.callsign
     window = app.command_window
     # C opens the window; before the hand-off it is read-only
     _key(app, pg.K_c, "c")
     app._draw()
     assert window.visible and window.rect is not None and not window.can_command(target)
     assert app.view.rect.contains(window.rect)
+    layout = app.tracks.layout_of(target.callsign)
+    assert layout is not None                             # opens beside the selected track
+    assert min(abs(window.rect.left - layout.pos[0]), abs(window.rect.right - layout.pos[0])) <= 44
     _key(app, 0, "2")
     assert not window.values["HDG"]                       # no entry without control
     labels = {b.label: b for b in app.buttons}
@@ -278,13 +281,14 @@ def test_console_draws_the_radar_picture_not_the_truth(app) -> None:
     app._draw()
     observation = app.engine.last_observation
     assert observation.model == "RADAR_NET"
+    tracks = app.engine.observation_model.tracker.tracks
+    by_number = {t.track_number: t for t in tracks.values()}
     shown = 0
-    for aircraft_id, layout in app.tracks.layouts.items():
-        seen = observation.aircraft_states[aircraft_id]
-        assert layout.pos == app.view.to_screen(seen.location.latitude, seen.location.longitude)
+    for number, layout in app.tracks.layouts.items():
+        track = by_number[number]          # a system track of the core, at its position
+        assert layout.pos == app.view.to_screen(track.latitude, track.longitude)
         shown += 1
     assert shown > 0
-    assert set(app.tracks.layouts) <= set(observation.aircraft_states)
 
 
 def test_console_commands_are_recorded_as_human_decisions(app) -> None:
@@ -295,10 +299,13 @@ def test_console_commands_are_recorded_as_human_decisions(app) -> None:
     target = None
     for _ in range(1500):
         app.step()
-        target = next((a for a in app.engine.world.aircraft() if ops.handoff.offered_to(a.id) == "WAO1"), None)
+        target = next((
+            a for a in app.engine.world.aircraft()
+            if ops.handoff.offered_to(a.id) == "WAO1" and app.picture.track_of(a.callsign) is not None
+        ), None)
         if target:
             break
-    app.selected_id = target.id
+    app.selected = target.callsign
     app.cmd_accept()
     result_events = []
     app.engine.recorder = None
@@ -338,7 +345,7 @@ def test_cdcm_buttons_and_commit_pick(app) -> None:
                        and app.seen(app.engine.world.get_entity(s.aircraft_id)) is not None), None)
         if sortie:
             break
-    app.selected_id = sortie.aircraft_id
+    app.selected = sortie.callsign
     app._draw()
     buttons = {b.label: b for b in app.buttons}
     assert buttons["CDCM I"].enabled and buttons["CDCM A"].enabled
@@ -353,7 +360,7 @@ def test_cdcm_buttons_and_commit_pick(app) -> None:
     assert app.commit_pick
     target = next(a for a in app.engine.world.aircraft()
                   if a.id != sortie.aircraft_id and app.seen(a) is not None)
-    app.cmd_commit(target.id)
+    app.cmd_commit(target.callsign)
     app.step()
     assert ops.commits.get(sortie.aircraft_id) == target.id and not app.commit_pick
     app._draw()

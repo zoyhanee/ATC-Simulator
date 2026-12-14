@@ -39,6 +39,8 @@ LAYERS = [
     ("GRID", "GRID", True, None),
     # names / altitude limits of airspace, routes and fixes (key T)
     ("LABELS", "T LABELS", False, None),
+    # instructor overlay: the simulator's ground truth (loss of separation, own routes, score)
+    ("INSTR", "INSTRUCTOR", False, None),
 ]
 
 

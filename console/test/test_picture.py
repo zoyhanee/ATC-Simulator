@@ -142,3 +142,25 @@ def test_the_strip_of_an_ended_flight_leaves_the_picture() -> None:
 
     assert "FALCON01" not in picture.strips
     assert ops.flight_data.disposed == 1
+
+
+def test_an_ideal_picture_publishes_system_tracks_too() -> None:
+    # phase 0-4b: sessions without the core's tracker (WAO1-SCRIPT, older IDEAL logs) still reach the console
+    from bus import v1
+    from scenario.wao_scenario import WAOScenario
+
+    engine = SimulationEngine(world=World(), scenario=WAOScenario())
+    picture = ConsolePicture(engine.bus)
+    for _ in range(120):
+        engine.tick()
+    picture.update()
+    observed = engine.last_observation.aircraft_states
+    assert engine.observation_model.name == "IDEAL" and observed
+    assert len(picture.tracks) == len(observed)
+    ops = engine.world.operations
+    assert {t.callsign for t in picture.tracks.values()} == {ops.callsign_for(f) for f in observed}
+    assert all(t.source == v1.TrackSource.TRACK_IDEAL.value and t.velocity_known for t in picture.tracks.values())
+    numbers = {t.callsign: t.track_number for t in picture.tracks.values()}
+    engine.tick()
+    picture.update()
+    assert all(numbers[t.callsign] == t.track_number for t in picture.tracks.values() if t.callsign in numbers)
