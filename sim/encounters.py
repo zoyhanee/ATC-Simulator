@@ -20,8 +20,11 @@ files each encounter with the core as a civil flight plan - a
 PlannedFlight on topics.DAY_PLAN with its route, level, speed and the
 sortie it is for (phase 0-3e; operations.flight_plans files it) - and
 the simulator's civil traffic then flies it like any other plan. It
-still reads the core's hand-off owner, sortie and MOA of a flight to
-pick the moment, as the simulated positions do (T11).
+aims the encounter with the simulated aircraft's true state (position,
+level, speed, navigation): an exercise traffic generator works on the
+ground truth by design, not through a truth bridge. It still reads the
+core's hand-off owner, sortie and MOA of a flight to pick the moment,
+as the simulated positions do (T11).
 """
 
 from __future__ import annotations
