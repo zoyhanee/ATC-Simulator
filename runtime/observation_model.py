@@ -37,7 +37,8 @@ sim.radar_plots -> PlotBatch -> core.tracker, docs/architecture/21):
 * the system track takes the newest plot of any site (position with
   range / azimuth noise of that site, Mode C altitude, vertical speed
   from the latest plot at least 8 s older; heading and ground speed
-  estimated from the plot positions, phase 0-3d); a track without a
+  estimated from the plot positions, phase 0-3d, 0 until then:
+  TrackQuality.velocity_known); a track without a
   plot for max_coast_s is dropped. A new target is first plotted when a
   site's beam passes it.
 * the track of a flight the core has ended (flight terminated, mission
@@ -86,6 +87,7 @@ class TrackQuality:
     track_number: int = 0        # system track number (0: none)
     mode3a: int = 0              # Mode 3/A code of the track (0: none)
     callsign: str = ""           # correlated flight plan ("": uncorrelated)
+    velocity_known: bool = True  # False: heading / ground speed not yet estimated (new radar track, 0-3d)
 
     @property
     def confidence(self) -> float:
@@ -353,7 +355,7 @@ class RadarNetworkObservationModel:
             quality[aircraft_id] = TrackQuality(
                 "RADAR", time - track.plot_time, track.sigma_nm,
                 self.tracker.in_coverage(track, time), track.site, self.max_coast_s,
-                track.track_number, track.mode3a, track.callsign,
+                track.track_number, track.mode3a, track.callsign, track.velocity_known,
             )
         self.tracker.drop(dropped)
         return observed, quality

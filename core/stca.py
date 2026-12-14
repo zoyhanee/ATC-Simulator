@@ -89,9 +89,13 @@ class ConflictPredictor:
         rx, ry = bx - ax, by - ay
         vx, vy = bvx - avx, bvy - avy
         current = math.hypot(rx, ry)
+        # A track without a heading / speed estimate yet (new radar track) is
+        # checked against the current separation only: no look-ahead.
+        known = getattr(first, "velocity_known", True) and getattr(second, "velocity_known", True)
+        lookahead = self.lookahead_s if known else 0.0
 
         # Quick reject: cannot close within the look-ahead window.
-        closing_limit = math.hypot(vx, vy) * self.lookahead_s
+        closing_limit = math.hypot(vx, vy) * lookahead
         standard = get_separation_standard(
             first.flight_rules,
             second.flight_rules,
@@ -102,7 +106,7 @@ class ConflictPredictor:
             return None
 
         t = 0.0
-        while t <= self.lookahead_s:
+        while t <= lookahead:
             dx = rx + vx * t
             dy = ry + vy * t
             horizontal = math.hypot(dx, dy)
@@ -111,7 +115,7 @@ class ConflictPredictor:
                 # Refine closest point of approach within window.
                 v2 = vx * vx + vy * vy
                 t_cpa = 0.0 if v2 == 0 else max(
-                    0.0, min(self.lookahead_s, -(rx * vx + ry * vy) / v2)
+                    0.0, min(lookahead, -(rx * vx + ry * vy) / v2)
                 )
                 cpa = math.hypot(rx + vx * t_cpa, ry + vy * t_cpa)
                 return PredictedConflict(
@@ -150,6 +154,7 @@ class StcaTrack:
     id: UUID
     state: object
     flight_rules: FlightRules = FlightRules.IFR
+    velocity_known: bool = True     # False: current separation only, no look-ahead
 
 
 def dead_reckon(state, age_s: float):

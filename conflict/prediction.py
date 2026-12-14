@@ -27,16 +27,21 @@ def observed_tracks(observation, now: float, flight_rules_of) -> list[StcaTrack]
     """
     STCA tracks of every flight in the observation, dead-reckoned over the
     plot age plus the time since the observation; flight rules from the
-    core's flight data (`flight_rules_of(flight id)`).
+    core's flight data (`flight_rules_of(flight id)`). A track whose
+    heading and speed are not yet estimated is checked against the
+    current separation only (`StcaTrack.velocity_known`).
     """
 
     tracks = []
     quality = observation.quality or {}
     for flight_id, state in observation.aircraft_states.items():
-        age = getattr(quality.get(flight_id), "age_s", 0.0) + max(0.0, now - observation.time)
+        track_quality = quality.get(flight_id)
+        age = getattr(track_quality, "age_s", 0.0) + max(0.0, now - observation.time)
         if age > 0.0:
             state = dead_reckon(state, age)
-        tracks.append(StcaTrack(flight_id, state, flight_rules_of(flight_id)))
+        tracks.append(StcaTrack(
+            flight_id, state, flight_rules_of(flight_id), getattr(track_quality, "velocity_known", True),
+        ))
     return tracks
 
 

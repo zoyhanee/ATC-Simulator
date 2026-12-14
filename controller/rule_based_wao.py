@@ -52,6 +52,8 @@ class RuleBasedWAO(BaseController):
        * 0 < wait <= 10 min -> hold at the MOA holding fix.
        * MOA free -> offer the hand-off to the MOA's weapons
          controller when within the hand-off radius.
+       The wait and the re-assignment wait until the radar track has a
+       speed estimate (a new track reports 0 kt until then).
     4. Predicted conflict (STCA) with a track not separated
        vertically -> climb/descend 2 000 ft away from it.
     5. Test flights (52nd test group): as 2./3. to the test area, never
@@ -244,6 +246,10 @@ class RuleBasedWAO(BaseController):
             self._note(track.callsign, "TRANSIT", f"off course ({distance:.0f} NM from the entry), re-clear direct {moa.entry.identifier}",
                        distance_nm=round(distance, 1))
             return [DirectToCommand(aircraft_id=aircraft_id, fix=moa.entry, issuer=issuer)]
+        # The expected wait and the re-assignment need the ground speed (arrival
+        # times): a new radar track reports 0 kt until its speed is estimated,
+        # so they wait for it; the hand-off of a free MOA does not.
+        speed_known = getattr((observation.quality or {}).get(aircraft_id), "velocity_known", True)
         speed = max(state.ground_speed, 1.0)
         eta_s = distance / speed * 3600.0
         status = observation.moa_status[moa.identifier]
@@ -253,7 +259,7 @@ class RuleBasedWAO(BaseController):
         remaining = max(0.0, free_at - now) if holding else max(0.0, free_at - (now + eta_s))
         expected_wait = held + remaining
 
-        if expected_wait > self.wait_threshold_s and moa.kind == "MOA":
+        if speed_known and expected_wait > self.wait_threshold_s and moa.kind == "MOA":
             alternative = self._nearest_available(
                 track.callsign, state, observation, now, exclude=moa.identifier
             )
@@ -320,6 +326,8 @@ class RuleBasedWAO(BaseController):
                     DirectToCommand(aircraft_id=aircraft_id, fix=moa.entry, issuer=issuer),
                     ResumeCruiseCommand(aircraft_id=aircraft_id, issuer=issuer),
                 ]
+            return []
+        if not speed_known:
             return []
 
         reassign_option = (

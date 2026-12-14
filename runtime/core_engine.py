@@ -357,7 +357,8 @@ class CoreEngine:
             # the core's tracks and flight data (phase 0-3c). An alert lasts while both are
             # system tracks or flights the core manages (hand-off records: held over a track loss).
             # A pair already in loss of separation is alerted like any other (phase 0-3d: the
-            # core does not know the ground truth's losses)
+            # core does not know the ground truth's losses); a track without a speed estimate
+            # yet is checked against the current separation only
             present = set(observation.aircraft_states) | set(operations.handoff.owners())
             tracks = observed_tracks(
                 observation, self.clock.time + self.clock.delta_time, operations.flight_rules_of,
