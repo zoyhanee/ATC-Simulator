@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import UUID
 
-from bus import InProcessBus, v1
+from bus import default_bus, v1
 from commands.base_command import BaseCommand
 from controller.base_controller import BaseController
 from controller.controller_runner import ControllerRunner
@@ -76,7 +76,7 @@ class SimulationEngine:
     recorder: Callable[[SimulationStepResult], None] | None = None
 
     # message bus between the core and the simulator (phase 0-2);
-    # None: an InProcessBus of the engine's own
+    # None: bus.default_bus() (InProcessBus, or DdsBus with ATC_BUS=dds)
     bus: Any = None
 
     # what the agents perceive (runtime.observation_model); a scenario
@@ -129,7 +129,7 @@ class SimulationEngine:
 
     def __post_init__(self) -> None:
         if self.bus is None:
-            self.bus = InProcessBus()
+            self.bus = default_bus()
         self.core = CoreEngine(self.world, self.clock, self.bus)
         self.simulator = SimulatorEngine(self.world, self.scenario)
         # executed flight commands: the simulator follows the manoeuvre
@@ -242,6 +242,10 @@ class SimulationEngine:
         if model is not None:
             self.observation_model = model
         self.observation_model.reset()
+        # radar plots travel on the engine's bus (slice F1)
+        attach = getattr(self.observation_model, "attach_bus", None)
+        if callable(attach):
+            attach(self.bus)
         operations = self.world.operations
         self.world.state.metadata.update({
             "scenario": type(self.scenario).__name__,

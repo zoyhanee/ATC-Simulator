@@ -16,4 +16,24 @@ from bus._contract import v1
 from bus import topics
 from bus.inproc import Disposed, InProcessBus, Reader
 
-__all__ = ["Disposed", "InProcessBus", "Reader", "topics", "v1"]
+
+def default_bus():
+    """
+    The bus an engine uses when it is given none: ATC_BUS=dds selects
+    bus.dds.DdsBus (ATC_BUS_PARTITION joins the processes of one
+    session), otherwise (ATC_BUS unset or "inproc") InProcessBus.
+    """
+
+    import os
+
+    kind = os.environ.get("ATC_BUS", "inproc").strip().lower()
+    if kind == "dds":
+        from bus.dds import DdsBus
+
+        return DdsBus(partition=os.environ.get("ATC_BUS_PARTITION") or None)
+    if kind in ("", "inproc"):
+        return InProcessBus()
+    raise ValueError(f"ATC_BUS={kind!r}: use inproc or dds")
+
+
+__all__ = ["Disposed", "InProcessBus", "Reader", "default_bus", "topics", "v1"]

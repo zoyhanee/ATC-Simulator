@@ -231,6 +231,13 @@ class RadarNetworkObservationModel:
         self._plots_topic = topics.PLOTS
         self._plots = self.bus.reader(topics.PLOTS)
 
+    def attach_bus(self, bus) -> None:
+        """Plots travel on the engine's bus (InProcessBus or DdsBus) instead of an own one."""
+        from bus import topics
+
+        self.bus = bus
+        self._plots = bus.reader(topics.PLOTS)
+
     @property
     def last_plots(self) -> list:
         """Plots of the last observe(): (aircraft id, RadarPlot), the console's track history."""

@@ -58,6 +58,11 @@
 
 DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 그래서 코어는 `PHASE_INPUT_COMPLETE`를 받은 뒤, 그 틱의 다른 토픽 입력이 모두 도착했는지 각 메시지의 `stamp.tick`으로 확인하고 처리한다(입력 메시지 수는 `TimeSync`에 추가 예정, 0-2에서 확정).
 
+### 구현 (0-2 조각 F1)
+
+* `bus/lockstep.py`: `LockstepSimulator`·`LockstepCore`. 두 프로세스 시험은 `bus/test/test_lockstep.py`(틱당 왕복 약 0.5 ms, Python 양쪽).
+* `bus/dds.py` `DdsBus`가 위 표의 QoS를 쓴다. 엔진은 `ATC_BUS=dds`로 DDS 버스를 쓰고, 여러 프로세스가 한 세션을 이루려면 `ATC_BUS_PARTITION`에 같은 이름을 준다.
+
 ## 현재 Python 구조와의 대응
 
 | 현재 | 메시지 |

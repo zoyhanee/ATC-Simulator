@@ -6,7 +6,7 @@ The simulation is deterministic: the same scenario, seed and inputs give
 the same session log, record for record. `record` re-runs a fixed set of
 sessions with the current code and writes their logs; `compare` checks
 that two such sets are identical (only the header's wall-clock
-created_utc is ignored, and random aircraft ids of the legacy demo
+created_utc and the date stamp of a generated day plan are ignored, and random aircraft ids of the legacy demo
 scenarios are compared by order of first appearance). Stricter than
 `replay --verify`, which allows position tolerances and does not compare
 events one by one.
@@ -170,6 +170,10 @@ def _records(path: Path):
             rec = json.loads(_canonical_ids(line, ids))
             if rec.get("type") == "header":
                 rec = {k: v for k, v in rec.items() if k not in IGNORED_HEADER_KEYS}
+                # a generated day plan is stamped with the day it was made
+                plan = ((rec.get("metadata") or {}).get("session") or {}).get("day_plan")
+                if isinstance(plan, dict):
+                    plan.pop("date", None)
             yield n, rec
 
 
@@ -230,11 +234,14 @@ def main() -> None:
     rec.add_argument("out_dir")
     rec.add_argument("--logs", default="logs")
     rec.add_argument("--workers", type=int, default=os.cpu_count() or 2)
+    rec.add_argument("--bus", choices=("inproc", "dds"), default="inproc",
+                     help="message bus of the engines (dds: Cyclone DDS, one partition per case)")
     cmp_ = sub.add_parser("compare")
     cmp_.add_argument("dir_a")
     cmp_.add_argument("dir_b")
     args = parser.parse_args()
     if args.cmd == "record":
+        os.environ["ATC_BUS"] = args.bus
         record(args.out_dir, args.logs, args.workers)
     else:
         sys.exit(compare(args.dir_a, args.dir_b))
