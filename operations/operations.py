@@ -4,20 +4,27 @@ from dataclasses import dataclass, field
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from bus import InProcessBus, v1
+from core.flight_data import FlightDataStore
 from knowledge.aircraft import Aircraft
 from knowledge.aircraft_category import AircraftCategory
-from knowledge.geodesy import initial_bearing_deg
-from operations.adiz import build_adiz_zones, civil_identity_at, adiz_name_at
 from knowledge.aircraft_performance import get_performance
 from knowledge.flight_rules import FlightRules
-from operations.ssr import SsrCodes
-from core.flight_data import FlightDataStore
-from operations.cdcm import assess_reported, CDCM_CODES, CDCM_DUE_S, assess_sortie
+from knowledge.geodesy import initial_bearing_deg
 from knowledge.location import Location
 from knowledge.waypoint import Waypoint
+from operations.adiz import adiz_name_at, build_adiz_zones, civil_identity_at
+from operations.adsb import AdsbFlights
 from operations.airspace import MOA, Airspace
+from operations.cdcm import CDCM_CODES, CDCM_DUE_S, assess_reported, assess_sortie
+from operations.coordination import CoordinationLink
+from operations.flight_data import NAV_CODE, FlightDataPublisher, civil_plan_of, strip_fields, strip_for
+from operations.flight_plans import FlightPlanInbox
 from operations.handoff import HandoffManager
 from operations.moa_board import MOABoard
+from operations.position_names import (  # noqa: F401 (re-exported)
+    ACC_POSITION,
+    departure_position,
+)
 from operations.runway import (
     RunwayDirection,
     SurfaceWind,
@@ -25,15 +32,12 @@ from operations.runway import (
     find_direction,
     select_active,
 )
-from operations.position_names import ACC_POSITION, departure_position  # noqa: F401 (re-exported)
 from operations.sortie import Sortie, SortieStatus
-from operations.adsb import AdsbFlights
-from operations.coordination import CoordinationLink
-from operations.flight_data import FlightDataPublisher, strip_fields, strip_for
-from sim.positions import SimulatedPositions
-from sim.traffic import SimulatedTraffic
+from operations.ssr import SsrCodes
 from runtime.sim_event import EventKind, SimEvent
 from runtime.world import World
+from sim.positions import SimulatedPositions
+from sim.traffic import SimulatedTraffic
 
 
 @dataclass(slots=True)
@@ -168,7 +172,7 @@ class Operations:
         self.sorties: dict[str, Sortie] = {s.callsign: s for s in sorties}
         self.trainee_position = trainee_position
         self.civil_flights = list(civil_flights or [])
-        # operations.encounters.EncounterInjector (separation training), optional
+        # sim.encounters.EncounterInjector (separation training), optional
         self.encounters = None
         self.delays = list(delays or [])
         self.seed = seed
@@ -196,6 +200,9 @@ class Operations:
         # core's ADS-B flights it reports to (AdsbBatch, phase 0-3e)
         self.live_traffic = live_traffic
         self.adsb = AdsbFlights(self)
+        # the live feed's route database also serves the core (origin / destination of its ADS-B flights)
+        self.adsb.routes = getattr(live_traffic, "routes", None)
+        self.flight_plans = FlightPlanInbox(self)
         # local time of day at T+0 (None: scenario without a clock)
         self.clock_offset_s: float | None = None
         # setup-screen settings of a generated session (for the log)
@@ -428,9 +435,10 @@ class Operations:
     # ------------------------------------------------------------------
 
     def attach_bus(self, bus) -> None:
-        """Coordination and ADS-B messages travel on the engine's bus (default: an own InProcessBus)."""
+        """Coordination, ADS-B and flight-plan messages travel on the engine's bus (default: an own InProcessBus)."""
         self.coordination.attach(bus)
         self.adsb.attach(bus)
+        self.flight_plans.attach(bus)
 
     def engine_bus(self):
         """The engine's bus (an own InProcessBus when no engine attached one)."""
@@ -790,9 +798,10 @@ class Operations:
         chart = self.airspace.chart
         tca = chart.tca(base.tca_id) if chart is not None and base.tca_id else None
         if state is not None and state.active is not None:
-            from operations.data.korea_mcrc import first_turn
-            from knowledge.atmosphere import turn_rate_dps
             import math as _math
+
+            from knowledge.atmosphere import turn_rate_dps
+            from operations.data.korea_mcrc import first_turn
 
             # pattern exit at departure speed, 60 deg of bank
             speed = self.config.departure_speed_kt
@@ -860,6 +869,7 @@ class Operations:
         self._transit_traffic(world)
         if self.encounters is not None:
             self.encounters.update(world, self)
+        self.flight_plans.update()
         self._spawn_civil(world)
         if self.live_traffic is not None:
             self.live_traffic.update(world, self)
@@ -1094,28 +1104,42 @@ class Operations:
     # Observation
     # ------------------------------------------------------------------
 
-    def track_info(self, aircraft: Aircraft) -> TrackInfo:
+    def knows_flight(self, flight_id: UUID) -> bool:
+        """A flight the core manages or has a plan for: a sortie, an activated civil plan or an ADS-B flight."""
+        return (self.handoff.owner(flight_id) is not None or self.sortie_for(flight_id) is not None
+                or civil_plan_of(self, flight_id) is not None or self.adsb.get(flight_id) is not None)
+
+    def track_info(self, flight) -> TrackInfo | None:
         """
-        Data block / observation of a track: the core's flight-data
-        fields come from its FlightStrip (operations.flight_data), the
-        surveillance fields from the track itself.
+        Data block / observation of a flight (its id, or an object with
+        that id), from the core's own data only (phase 0-3e): every
+        field comes from its FlightStrip (operations.flight_data) and
+        flight data, and for live ADS-B traffic from the core's ADS-B
+        flight. None for a flight the core does not know.
+        (recording.track_info has the record's version with the
+        simulated aircraft's values.)
         """
 
-        core = strip_fields(strip_for(self, aircraft))
+        flight_id = getattr(flight, "id", flight)
+        if not self.knows_flight(flight_id):
+            return None
+        strip = strip_for(self, flight_id)
+        record = self.flight_store.get(flight_id)
+        adsb = self.adsb.get(flight_id)
         return TrackInfo(
-            callsign=aircraft.callsign,
-            category=aircraft.category.value,
-            aircraft_type=aircraft.aircraft_type,
-            formation_size=aircraft.formation_size,
-            nav_mode=aircraft.nav_mode.value,
-            holding_fix=aircraft.holding.fix_id if aircraft.holding else None,
-            fuel_minutes=aircraft.state.fuel_minutes,
-            origin=aircraft.metadata.get("origin"),
-            destination=aircraft.metadata.get("destination"),
-            track_source="ADSB" if "adsb_hex" in aircraft.metadata else "SIM",
-            adsb_hex=aircraft.metadata.get("adsb_hex"),
-            report_time=aircraft.metadata.get("adsb_report_time"),
-            **core,
+            callsign=strip.callsign,
+            category="MILITARY" if strip.category == v1.Category.CAT_MILITARY else "CIVIL",
+            aircraft_type=strip.aircraft_type,
+            formation_size=strip.formation_size,
+            nav_mode=NAV_CODE[strip.nav_mode],
+            holding_fix=strip.cleared.holding_fix or None,
+            fuel_minutes=record.fuel_min if record is not None else None,
+            origin=strip.origin or None,
+            destination=strip.destination or None,
+            track_source="ADSB" if adsb is not None else "SIM",
+            adsb_hex=adsb.hex if adsb is not None else None,
+            report_time=round(adsb.report_time, 3) if adsb is not None else None,
+            **strip_fields(strip),
         )
 
     def publish_flight_data(self, world: World) -> None:

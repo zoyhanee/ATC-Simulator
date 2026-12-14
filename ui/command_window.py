@@ -113,8 +113,10 @@ class CommandWindow:
     def can_command(self, aircraft) -> bool:
         if self.app.replay is not None:
             return False
+        if self.app.operations is None:
+            return True
         info = self._info(aircraft)
-        return info is None or info.owner == self.app.position
+        return info is not None and info.owner == self.app.position   # not a flight the core does not know
 
     # -- composing --------------------------------------------------------
 

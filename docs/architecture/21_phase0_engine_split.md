@@ -72,8 +72,8 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | T11 | `SimulatedPositions` (조각 C1) | 모의 상대 포지션이 코어의 이양 상태·MOA 현황판·출격 단계와 실제 항공기 위치를 직접 읽어 행동 시점을 정함 | 상대 포지션이 코어가 내보내는 `FlightStrip`·`MoaState`와 자기 감시 정보로 판단 (C3부터) |
 | T12 | `Sortie` 객체 (조각 C) | 출격 계획(이륙 시각·임무 시간·지연·초과)과 운용 상태(단계·배정 MOA·해제 시각)가 한 객체에 있어 시뮬레이터와 코어가 같은 객체를 봄. 시뮬레이터는 보고 표시(`reported`, `overrun_reported`)만 씀 | `PlannedFlight`(계획)와 코어 스트립(상태)으로 나눔 |
 | T13 | `Operations._flight_activated`·`_auto_identify_civil` (조각 C2) | 코어가 CDCM 판정(연료·성능)과 민항 ADIZ 식별(위치)에 실제 항공기를 읽음 | **0-3c 일부 제거**: 비행 시작 때의 CDCM 판정은 보고된 위치(`CO_FLIGHT_ACTIVATED` value/value2)와 조종사 연료 보고로(민항 진입 때의 ADIZ 식별은 0-3c에서 아직 실제 위치였음). 4초마다 다시 하는 민항 ADIZ 식별(`_auto_identify_civil`)은 아직 실제 위치 — 시스템 항적 위치로 바꾸면 경계 근처 시각이 달라져 0-3d(동작이 바뀌는 조각)로. **0-3d 제거**: 4초 식별은 코어 공중상황의 시스템 항적 위치로, 대상은 코어가 아는 민항 비행(계획이 있는 활성 비행 + 실측 ADS-B, T14). 민항 진입 때 식별도 보고된 진입 위치로. 남은 것: 수동 식별 해제(`clear_manual_identity`)의 재식별과, 위치 보고가 없는 진입의 대체 경로가 실제 위치를 읽음 |
-| T14 | `operations/live_traffic.py`, `operations/encounters.py` | 실측 ADS-B 입력이 코어 상태(이양 ACC·호출부호·식별·이벤트)를 직접 씀. 분리 훈련 조우 투입이 코어 민항 계획 목록에 직접 추가하고 이양 상태를 읽음 | ADS-B는 `AdsbBatch` → 코어 항적 개시·상관(0-3). 조우는 `PlannedFlight`. **0-3e ADS-B 제거**: 시뮬레이터(`sim/live_traffic.py`)는 보고를 `AdsbBatch`로 내고, 코어(`operations/adsb.py`)가 받아 이양 ACC·호출부호·ADIZ 식별을 정함(입력 부분). ADS-B 비행에 대해 아직 시뮬레이터 항공기를 읽는 곳: 스트립 허가값(`operations/flight_data.py`), 수동 식별 해제(T13), 명령 검증 대체 경로(T8). 조우 투입은 남음 |
-| T15 | `operations/flight_data.py` (조각 C3) | `FlightStrip`의 항법 모드·허가값(`cleared`)·연료를 실제 항공기 목표값에서 복사. 그래서 공중 비행은 연료가 줄 때마다(거의 매 틱) 스트립을 다시 냄 | **0-3b 제거**: 코어 비행자료에서. 연료는 분 단위로 반올림해 1분에 한 번만 바뀜. 비행자료가 없는 실측 ADS-B 항적만 예전대로(T14) |
+| T14 | `operations/live_traffic.py`, `operations/encounters.py` (0-3e부터 `sim/live_traffic.py`, `sim/encounters.py`) | 실측 ADS-B 입력이 코어 상태(이양 ACC·호출부호·식별·이벤트)를 직접 씀. 분리 훈련 조우 투입이 코어 민항 계획 목록에 직접 추가하고 이양 상태를 읽음 | ADS-B는 `AdsbBatch` → 코어 항적 개시·상관(0-3). 조우는 `PlannedFlight`. **0-3e ADS-B 제거**: 시뮬레이터(`sim/live_traffic.py`)는 보고를 `AdsbBatch`로 내고, 코어(`operations/adsb.py`)가 받아 이양 ACC·호출부호·ADIZ 식별을 정함(입력 부분). **0-3e 조우 제거**: 조우 투입(`sim/encounters.py`)은 민항 계획을 `PlannedFlight`(경로·순항 고도·속도·`encounter_for`, `topics.DAY_PLAN`)로 내고 코어(`operations/flight_plans.py`)가 접수. 투입 시점은 아직 코어의 이양·출격·MOA를 읽음(T11과 같은 성격). ADS-B 비행의 스트립·데이터 블록도 코어의 ADS-B 비행에서(12.11). 남은 것: 수동 식별 해제(T13), 명령 검증 대체 경로(T8) |
+| T15 | `operations/flight_data.py` (조각 C3) | `FlightStrip`의 항법 모드·허가값(`cleared`)·연료를 실제 항공기 목표값에서 복사. 그래서 공중 비행은 연료가 줄 때마다(거의 매 틱) 스트립을 다시 냄 | **0-3b 제거**: 코어 비행자료에서. 연료는 분 단위로 반올림해 1분에 한 번만 바뀜. 비행자료가 없는 실측 ADS-B 항적만 예전대로(T14). **0-3e 제거**: ADS-B 비행은 허가값 없음(보고 항적, HEADING). 스트립의 기종·편대·출발/도착지도 계획·출격·ADS-B 비행에서, 스트립은 코어가 관리하는 비행에만 |
 | T16 | `SimulationEngine._predict_conflicts`, `conflict/prediction.py` (조각 D) | STCA 입력 항적이 관측(T1·T2)에서 오고 비행 규칙은 실제 항공기에서 읽음. 항공기가 시뮬레이션에서 사라지면 경보가 바로 끝나고, 실제값 기준 분리 상실 중인 쌍은 경보에서 뺌 | **0-3c 일부 제거**: 입력 항적은 관측(코어 항적 + 비행자료) 전체, 비행 규칙은 비행자료(`flight_rules_of`, 지금은 전부 IFR), 경보 유지 범위는 시스템 항적 ∪ 코어가 관리하는 비행, 경보 쌍 호출부호는 코어. 남은 것: 실제값 분리 상실 중인 쌍 제외 — 0-3d. **0-3d 제거**(코어 경로): 분리 상실 중인 쌍도 경보. 비행계획이 없는 시나리오·TRUTH 비교 경로만 예전대로 |
 | T17 | `Observation.losses`, 화면 LOS 표시 (조각 D) | 에이전트 관측과 콘솔이 시뮬레이터의 분리 상실(실제값)을 받음 | 운용 코어 메시지에는 없음. 훈련 평가 화면(교관용)으로만 |
 
@@ -432,6 +432,21 @@ SimulationEngine (조정자: 틱 순서 고정, 예전 속성 이름은 양쪽�
 | 골든 | 0-3e ADS-B 코드 vs 기준선: 10/10 기록 단위 동일(합성 ADS-B 사례 포함) |
 | 리플레이 사례 | `logs/`(39개)는 Mac에만 있어 돌리지 못함. 실측 ADS-B가 든 리플레이 사례는 Mac에서 기준선과 비교해야 함 |
 
+### 12.11 0-3e: 조우 교통을 비행계획으로, 스트립·데이터 블록을 코어 자료로 (구현)
+
+* **조우 교통 (T14)**: `EncounterInjector`를 `sim/encounters.py`로 옮겼다(훈련 교통 생성은 시뮬레이터 몫). 조우 비행을 코어 민항 계획 목록에 직접 넣지 않고 `PlannedFlight`로 `topics.DAY_PLAN`에 낸다. `PlannedFlight`에 민항 계획의 경로(`RoutePoint` 목록)·순항 고도·속도와 훈련 전용 `encounter_for`를 더했다(IDL appendable. pip의 `idlc`가 이 VM(Linux)에서 멈춰 생성 코드 `interfaces/generated/python/atc/v1`은 손으로 고쳤고, 왕복 검사로 확인). 민항 계획의 `takeoff_time_s`는 관제 구역 진입 시각이다. 코어의 `FlightPlanInbox`(`operations/flight_plans.py`)가 같은 틱에 읽어 민항 계획으로 접수하고(이미 있는 호출부호, 경로·고도·속도가 없는 계획은 무시. 읽기 전에 같은 호출부호로 두 번 내면 나중 것, 읽기 전에 철회(dispose)되면 버림), 시뮬레이터 민항 교통이 다른 계획처럼 띄운다. 투입 시점 판단(교육생 소유, 배정 MOA, 이동 중인 항공기)은 아직 코어의 이양·출격·MOA를 직접 읽는다: 모의 상대 포지션(T11)과 같은 성격이라 그때 함께 스트립 구독으로 바꾼다.
+* **세션 재시작**: 조우 투입은 세션이 리셋될 때 낸 계획을 철회한다(`EncounterInjector.withdraw`, `SimulationEngine.reset`). DDS에서 `DAY_PLAN`은 TRANSIENT_LOCAL이라, 철회하지 않으면 다음 세션의 코어(늦게 붙은 구독자)가 지난 세션의 조우 계획을 다시 접수한다.
+* **스트립 (T14·T15)**: `strip_for(ops, flight_id)`는 시뮬레이터 항공기를 받지 않는다. 기종·편대는 출격 또는 민항 계획, 출발·도착지는 민항 계획(이동 출격은 도착 기지의 ICAO), 실측 ADS-B는 코어의 ADS-B 비행(피드의 기종, 노선 조회)에서 온다. 노선 조회(`traffic.routes`, 피드의 노선 DB)는 시뮬레이터와 코어가 함께 쓴다. 코어는 ADS-B 비행의 허가값을 갖지 않아 허가값은 비고 항법 모드는 HEADING(보고 항적)이다. 스트립 발행은 세계의 항공기가 아니라 코어가 관리하는 비행(이양 소유자가 있고 끝나지 않은 비행)을 돈다.
+* **데이터 블록 (`Operations.track_info`)**: 모든 값을 스트립·코어 비행자료·ADS-B 비행에서 만든다. 연료는 비행자료의 조종사 보고 추정값, 대기 선회 지점은 허가값. 코어가 모르는 비행은 None. 에이전트 관측의 데이터 블록은 관측된 항적(비행 id)마다 만든다(예전: 세계의 항공기 중 관측된 것).
+* **기록**: 세션 로그와 데이터셋 도구가 항공기마다 남기는 항적 정보는 훈련 기록이라 시뮬레이터 항공기 값을 그대로 쓴다(`recording/track_info.py`의 `recorded_track_info`, 예전 `track_info`와 같은 값).
+
+### 12.12 0-3e 조우·스트립 검증 결과 (2026-12-15, 클라우드 VM)
+
+| 항목 | 결과 |
+|---|---|
+| 테스트 | 새 7: 접수된 민항 계획이 코어 계획이 되어 비행함, 이미 접수한 호출부호·경로 없는 계획·군 계획은 접수 안 함, 읽기 전 두 번 낸 계획은 나중 것·철회된 계획은 버림, 리셋 뒤 지난 세션의 계획을 다시 접수하지 않음(`operations/test/test_flight_plans.py`), ADS-B 비행의 데이터 블록이 메시지에서(기종·노선·보고 시각·HEADING, 코어가 모르는 비행은 None), 데이터 블록이 시뮬레이터 항공기를 바꿔도 그대로이고 기록용은 항공기 값, 스트립은 코어가 관리하는 비행에만(`operations/test/test_track_info.py`). `ATC_BUS=dds` 통과(리셋 테스트는 철회를 빼면 DDS에서 실패함을 확인). IDL 왕복 검사에 `PlannedFlight` 추가 |
+| 골든 | 조우 이동 뒤, 스트립·데이터 블록 뒤 각각 기준선(12.10)과 10/10 기록 단위 동일 |
+
 ## 13. 남은 위험
 
 * 화면(`ui/`)과 AI 에이전트는 아직 `Operations`의 사전·객체(현황판·출격·이양)를 직접 읽는 곳이 많다(데이터 블록·관측만 스트립 경유). 0-4·0-5에서 버스 구독으로 바꾼다.
@@ -443,5 +458,5 @@ SimulationEngine (조정자: 틱 순서 고정, 예전 속성 이름은 양쪽�
 * SSR 코드 블록(군 4001~4777, 민항 2001~3777)은 가정이다. 0-3d는 코드 블록에 의존하지 않는다(상관은 코드 일치만 봄).
 * 골든 기준선은 VM의 임시 폴더에만 있어 세션이 바뀌면 다시 만들어야 한다(이 VM에서 약 6분). 가장 긴 사례(리플레이 WAO1 SURGE 실측 민항)가 약 170초로, 명령 한 번 실행 한도(180초)에 가깝다.
 * 개편으로 헤드리스가 느려졌다: SURGE 90분 10.3 s → 12.9 s(이 VM, +25%, 0-3b 후). 남은 몫은 `track_info`가 틱마다 항공기마다 두 번 스트립을 만드는 것(약 4 s/90분 중 일부), 관측 파사드·플롯 생성. 화면·에이전트가 버스로 옮겨 가면(0-4·0-5) `track_info` 대신 발행된 스트립을 읽게 되어 줄어든다.
-* 화면은 아직 실제값을 읽는 곳이 있다: 명령 창·관제 지시 패널의 허가값(`aircraft.state.target_*`), 선택 항적의 항법 모드·연료(`TrackInfo`). 0-4에서 스트립으로 바꾼다.
+* 화면은 아직 실제값을 읽는 곳이 있다: 명령 창·관제 지시 패널의 허가값(`aircraft.state.target_*`), 항적을 그릴 항공기 목록(`world.aircraft()`), 선택 항적·팝업(`ui/app.py`의 `_draw_selected`·`_draw_popup`)과 데이터 블록 줄(`ui/tracks.py`의 `_block_lines`)이 읽는 항공기의 항법 모드·기종·편대·분류·연료·metadata. `Operations.track_info`는 0-3e부터 코어 자료지만 화면의 이 자리들은 아직 항공기를 읽는다. 0-4에서 스트립·시스템 항적 구독으로 바꾼다.
 * 상태 변화 이벤트(`TURN_STARTED` 등)와 명령 완료(`COMPLETED`)는 실제값에서 나온다. 조각 B·E에서는 시뮬레이터 쪽 이벤트로 두고, 운용에서 항적으로 판정할지는 0-3에서 정한다.

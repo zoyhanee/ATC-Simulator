@@ -223,10 +223,11 @@ class TrackRenderer:
             sx, sy = view.to_screen(location.latitude, location.longitude)
             if not view.contains_screen(sx, sy):
                 continue
-            info = operations.track_info(aircraft) if operations else None
-            code = info.identity if info is not None else (
-                "F" if aircraft.category is AircraftCategory.MILITARY else "T"
-            )
+            if operations is None:
+                code = "F" if aircraft.category is AircraftCategory.MILITARY else "T"
+            else:
+                info = operations.track_info(aircraft)
+                code = info.identity if info is not None else "U"   # a flight the core does not know
             ident = identity(code)
             length_nm = state.ground_speed * minutes / 60.0
             heading = math.radians(state.heading)

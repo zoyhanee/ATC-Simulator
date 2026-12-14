@@ -97,7 +97,7 @@ class WAOTrainingScenario(BaseScenario):
         )
         operations.clock_offset_s = cfg.start_clock_s
         if cfg.encounters:
-            from operations.encounters import EncounterInjector
+            from sim.encounters import EncounterInjector
 
             operations.encounters = EncounterInjector(seed=f"{cfg.position}/{cfg.seed}", **(cfg.encounter_params or {}))
         operations.session_config = cfg.to_record(wao.base_ids, plan)

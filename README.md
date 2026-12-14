@@ -388,7 +388,7 @@ python -m ui.main --replay logs/session_WAO1_<시각>.jsonl   # 기록된 실시
 
 ### 분리 훈련 항적 투입 (`--encounters`)
 
-내 쏘티가 MOA로 이동하는 동안 마주 오는 민항기를 넣어 분리가 필요한 상황을 만든다(`operations/encounters.py`).
+내 쏘티가 MOA로 이동하는 동안 마주 오는 민항기를 넣어 분리가 필요한 상황을 만든다(`sim/encounters.py`).
 
 * 조건: 쏘티가 훈련생 포지션 소유, MOA 진입점으로 Direct 비행 중이고 그 방향을 향함, 만나기 40초 전까지 허가 고도에 도달 가능, 만남이 무기통제관 인계(진입점 16 NM 전)보다 앞섬
 * 투입: 90초 뒤 허가 고도에서 만나는 정면·사선·교차(상대 각 180°/150°/210°/90°/270°) 민항기 1대(`ENC01`, `ENC02` …, ACC 소유, A320, 450 kt). 쏘티가 순항 속도로 가속하는 것을 반영해 만남 지점을 잡는다. 쏘티당 한 번
@@ -1027,6 +1027,8 @@ ui/display_settings.py         # 표시 설정 (벡터 길이·이력 점·심�
 traffic/                       # ADS-B 파서·제공자(adsb.lol, 재생)·피드(백그라운드 폴링)
 sim/live_traffic.py            # 실 항적 → 시뮬레이터 민항기 생성·갱신·외삽·제거, 코어에 AdsbBatch
 operations/adsb.py             # 코어의 ADS-B 비행 (AdsbBatch로만: ACC 이양·호출부호·식별·소실)
+operations/flight_plans.py     # 늦게 접수되는 민항 비행계획 (DAY_PLAN의 PlannedFlight, 예: 조우 교통)
+sim/encounters.py              # 분리 훈련 조우 교통: 이동 중 출격에 마주 오는 민항 계획을 코어에 접수
 
 ui/
 │

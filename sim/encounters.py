@@ -14,16 +14,24 @@ pair loses separation; the STCA (2-minute look-ahead) alerts at once.
 One encounter per sortie. The choice of geometry follows a generator
 seeded with the session seed, so a replay injects the same traffic.
 Callsigns ENC01, ENC02 ... mark the injected flights.
+
+The injector is part of the simulator (the exercise's traffic). It
+files each encounter with the core as a civil flight plan - a
+PlannedFlight on topics.DAY_PLAN with its route, level, speed and the
+sortie it is for (phase 0-3e; operations.flight_plans files it) - and
+the simulator's civil traffic then flies it like any other plan. It
+still reads the core's hand-off owner, sortie and MOA of a flight to
+pick the moment, as the simulated positions do (T11).
 """
 
 from __future__ import annotations
 
 import random
 
+from bus import topics, v1
 from knowledge.aircraft import Aircraft
 from knowledge.geodesy import destination, distance_nm, initial_bearing_deg
 from knowledge.nav_mode import NavMode
-from knowledge.waypoint import Waypoint
 
 # relative bearing of the intruder's track to the sortie's (deg)
 GEOMETRIES = (180.0, 150.0, 210.0, 90.0, 270.0)
@@ -56,10 +64,20 @@ class EncounterInjector:
         self.rng = random.Random(f"encounters/{self.seed}")
         self.done: set[str] = set()
         self.count = 0
+        self._filed: list[tuple[object, v1.PlannedFlight]] = []
+
+    def file(self, bus, plan: v1.PlannedFlight) -> None:
+        """File a flight plan with the core (until withdraw)."""
+        bus.publish(topics.DAY_PLAN, plan)
+        self._filed.append((bus, plan))
+
+    def withdraw(self) -> None:
+        """Withdraw (dispose) the plans filed this session, so that the next session's core does not file them."""
+        for bus, plan in self._filed:
+            bus.dispose(topics.DAY_PLAN, plan)
+        self._filed.clear()
 
     def update(self, world, operations) -> None:
-        from operations.operations import CivilFlight
-
         trainee = operations.trainee_position
         for sortie in operations.sorties.values():
             if sortie.callsign in self.done or sortie.aircraft_id is None:
@@ -95,17 +113,28 @@ class EncounterInjector:
             end = destination(meet, track, 60.0)
             self.count += 1
             callsign = f"ENC{self.count:02d}"
-            operations.civil_flights.append(CivilFlight(
+            route = [(f"{callsign}-A", start), (f"{callsign}-M", meet), (f"{callsign}-B", end)]
+            plan = v1.PlannedFlight(
                 callsign=callsign,
+                category=v1.Category.CAT_CIVIL,
+                kind=v1.FlightKind.KIND_CIVIL,
                 aircraft_type=self.aircraft_type,
-                spawn_time=operations.now,
-                route=[Waypoint(identifier=f"{callsign}-A", location=start),
-                       Waypoint(identifier=f"{callsign}-M", location=meet),
-                       Waypoint(identifier=f"{callsign}-B", location=end)],
-                altitude_ft=level,
-                speed_kt=self.speed_kt,
-                metadata={"encounter_for": sortie.callsign},
-            ))
+                formation_size=1,
+                base_id="",
+                planned_moa="",
+                takeoff_time_s=operations.now,
+                mission_duration_s=0.0,
+                destination_base=None,
+                handoff_chain=[],
+                origin="",
+                destination="",
+                ssr_code=None,
+                route=[v1.RoutePoint(identifier=name, lat_deg=p.latitude, lon_deg=p.longitude) for name, p in route],
+                cruise_altitude_ft=level,
+                cruise_speed_kt=self.speed_kt,
+                encounter_for=sortie.callsign,
+            )
+            self.file(operations.engine_bus(), plan)
             self.done.add(sortie.callsign)
 
     def _along_track_nm(self, aircraft, level: float) -> float:

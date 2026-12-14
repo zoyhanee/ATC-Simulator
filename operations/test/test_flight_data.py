@@ -83,4 +83,4 @@ def test_unchanged_strips_are_not_published_again() -> None:
     ops.publish_flight_data(engine.world)
     assert ops.flight_data.published == before
     aircraft = next(iter(engine.world.aircraft()))
-    assert strip_for(ops, aircraft).callsign == ops.callsign_for(aircraft.id)
+    assert strip_for(ops, aircraft.id).callsign == ops.callsign_for(aircraft.id)

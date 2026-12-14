@@ -152,7 +152,14 @@ module v1 {
   enum Category   { CAT_MILITARY, CAT_CIVIL };
   enum FlightKind { KIND_MOA, KIND_TEST, KIND_TRANSIT, KIND_CIVIL };
 
+  @appendable struct RoutePoint {
+    string<16> identifier;
+    double     lat_deg;
+    double     lon_deg;
+  };
+
   // 하루 비행계획(군) + 접수된 민항 비행계획. 호출부호마다 한 인스턴스.
+  // 민항 계획의 takeoff_time_s는 관제 구역 진입 시각.
   @appendable struct PlannedFlight {
     @key Callsign callsign;
     Category     category;
@@ -168,6 +175,12 @@ module v1 {
     string<8>    origin;                 // 민항 출발 공항
     string<8>    destination;            // 민항 도착 공항
     @optional uint16 ssr_code;
+    // 민항 계획의 경로·순항 고도·속도 (0-3e: 조우 교통을 계획으로 접수). 군 계획은 비움
+    sequence<RoutePoint> route;
+    @optional Feet  cruise_altitude_ft;
+    @optional Knots cruise_speed_kt;
+    // 훈련 전용: 분리 훈련 조우 교통이 노리는 출격 (sim.encounters)
+    @optional Callsign encounter_for;
   };
 
   enum FlightStatus { FS_SCHEDULED, FS_DEPARTURE, FS_WAO, FS_WEAPONS_CONTROL, FS_HANDED_OFF, FS_COMPLETE };

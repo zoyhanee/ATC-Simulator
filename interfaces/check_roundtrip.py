@@ -17,7 +17,8 @@ sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else "gen/py")
 from atc.v1 import (  # noqa: E402  (generated)
     AltitudeParams, Candidate, ClearedValues, Command, CommandBody, CommandKind, ControlInput, Decision,
     Event, EventCategory, FixRef, FlightKind, FlightStatus, FlightStrip, Category, HeadingParams, HoldParams,
-    MoaState, NavMode, NoParams, Objective, Origin, PlotBatch, ReassignMoaParams, Stamp, StcaAlert,
+    MoaState, NavMode, NoParams, Objective, Origin, PlannedFlight, PlotBatch, ReassignMoaParams, RoutePoint, Stamp,
+    StcaAlert,
     SetIdentityParams, SystemTrackBatch, TurnDirection,
 )
 
@@ -81,6 +82,13 @@ def samples() -> dict:
             ground_speed_kt=[480.0, 450.0], vertical_speed_fpm=[0.0, -500.0], source=[0, 1],
             plot_age_s=[1.0, 0.5], sigma_nm=[0.06, 0.0], last_sac=[25, 0], last_sic=[11, 0], coast_s=[36.0, 36.0]),
         "FlightStrip": strip,
+        "PlannedFlight": PlannedFlight(
+            callsign="ENC01", category=Category.CAT_CIVIL, kind=FlightKind.KIND_CIVIL, aircraft_type="A320",
+            formation_size=1, base_id="", planned_moa="", takeoff_time_s=1200.0, mission_duration_s=0.0,
+            destination_base=None, handoff_chain=[], origin="", destination="", ssr_code=None,
+            route=[RoutePoint(identifier="ENC01-A", lat_deg=36.0, lon_deg=128.0),
+                   RoutePoint(identifier="ENC01-M", lat_deg=36.2, lon_deg=128.3)],
+            cruise_altitude_ft=24000.0, cruise_speed_kt=450.0, encounter_for="FALCON A"),
         "MoaState": MoaState(moa_id="MOA 10", active=True, occupant="FALCON A", expected_release_s=None,
                              reserved_by=["EAGLE B"]),
         "StcaAlert": StcaAlert(pair_id="FALCON A|KAL123", first="FALCON A", second="KAL123", first_track=17,

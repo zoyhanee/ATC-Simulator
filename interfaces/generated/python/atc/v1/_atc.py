@@ -184,6 +184,15 @@ class FlightKind(idl.IdlEnum, typename="atc.v1.FlightKind", default="KIND_MOA"):
 @dataclass
 @annotate.appendable
 @annotate.autoid("sequential")
+class RoutePoint(idl.IdlStruct, typename="atc.v1.RoutePoint"):
+    identifier: types.bounded_str[16]
+    lat_deg: types.float64
+    lon_deg: types.float64
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
 class PlannedFlight(idl.IdlStruct, typename="atc.v1.PlannedFlight"):
     callsign: 'atc.v1.Callsign'
     annotate.key("callsign")
@@ -200,6 +209,10 @@ class PlannedFlight(idl.IdlStruct, typename="atc.v1.PlannedFlight"):
     origin: types.bounded_str[8]
     destination: types.bounded_str[8]
     ssr_code: Optional[types.uint16]
+    route: types.sequence['atc.v1.RoutePoint']
+    cruise_altitude_ft: Optional['atc.v1.Feet']
+    cruise_speed_kt: Optional['atc.v1.Knots']
+    encounter_for: Optional['atc.v1.Callsign']
 
 @annotate.final
 class FlightStatus(idl.IdlEnum, typename="atc.v1.FlightStatus", default="FS_SCHEDULED"):

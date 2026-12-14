@@ -14,7 +14,11 @@ messages only:
   to now on its reported track and ground speed (at most 60 s);
 * a later report with another callsign renames the flight;
 * a flight without a report for max_age_s ends: its hand-off record
-  goes and its radar track is dropped at once.
+  goes and its radar track is dropped at once;
+* the flight keeps the feed's aircraft type, the time its last report
+  was valid and, when a route lookup (traffic.routes, the feed's route
+  database) is given, its origin and destination - what its flight
+  strip and data block show (operations.flight_data).
 
 The flight id is derived from the ICAO address (`flight_id`), so a
 flight that comes back after it ended has the same id. The radar
@@ -49,6 +53,9 @@ class AdsbFlight:
     aircraft_type: str
     registration: str
     last_seen: float        # core time of the last report
+    report_time: float = 0.0              # time the last report was valid
+    origin: str | None = None             # route lookup (traffic.routes), when one is given
+    destination: str | None = None
 
 
 class AdsbFlights:
@@ -57,6 +64,9 @@ class AdsbFlights:
         self.max_age_s = max_age_s
         self.max_extrapolation_s = max_extrapolation_s
         self.flights: dict[int, AdsbFlight] = {}          # ICAO address -> flight
+        self._by_id: dict[UUID, AdsbFlight] = {}
+        # traffic.routes.RouteLookup: origin / destination by callsign (an external route database), optional
+        self.routes = None
         self._reader = None
 
     def attach(self, bus) -> None:
@@ -64,6 +74,7 @@ class AdsbFlights:
 
     def reset(self) -> None:
         self.flights.clear()
+        self._by_id.clear()
         if self._reader is not None:
             self._reader.take()
 
@@ -71,6 +82,9 @@ class AdsbFlights:
         """The ADS-B flight of a radar track's Mode S address (None: not an ADS-B flight)."""
         flight = self.flights.get(address)
         return flight.flight_id if flight is not None else None
+
+    def get(self, flight_id: UUID) -> AdsbFlight | None:
+        return self._by_id.get(flight_id)
 
     def __iter__(self):
         return iter(self.flights.values())
@@ -95,6 +109,7 @@ class AdsbFlights:
                 flight = self.flights[address] = AdsbFlight(
                     flight_id(hex_id), hex_id, callsign, batch.aircraft_type[i], batch.registration[i], now,
                 )
+                self._by_id[flight.flight_id] = flight
                 ops.handoff.assign(flight.flight_id, "ACC")
                 ops.register_callsign(flight.flight_id, callsign)
                 location = self._position_now(batch, i, now)
@@ -106,6 +121,13 @@ class AdsbFlights:
                 flight.callsign = callsign
                 ops.register_callsign(flight.flight_id, callsign)
             flight.last_seen = now
+            flight.report_time = batch.report_time_s[i]
+            if self.routes is not None and batch.callsign[i]:
+                route = self.routes.get(batch.callsign[i])
+                if route is None:
+                    self.routes.request(batch.callsign[i], batch.lat_deg[i], batch.lon_deg[i])
+                else:
+                    flight.origin, flight.destination = route.origin, route.destination
 
     def _position_now(self, batch, i: int, now: float) -> Location:
         """The reported position extrapolated to now on the reported track (at most max_extrapolation_s)."""
@@ -122,4 +144,5 @@ class AdsbFlights:
             if now - flight.last_seen <= self.max_age_s:
                 continue
             del self.flights[address]
+            self._by_id.pop(flight.flight_id, None)
             self.ops.handoff.remove(flight.flight_id)

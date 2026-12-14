@@ -132,3 +132,32 @@ def test_simulated_addresses_never_collide_with_a_reported_address() -> None:
     from sim.radar_plots import SIM_ADDRESS_BASE
 
     assert SIM_ADDRESS_BASE > address_of_hex("ffffff") and SIM_ADDRESS_BASE > address_of_hex("~ffffff")
+
+
+class _Routes:
+    """A route lookup that knows one callsign (traffic.routes.RouteLookup's get / request)."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    def get(self, callsign):
+        from traffic.routes import RouteInfo
+
+        return RouteInfo(origin="RKSI", destination="KLAX", plausible=True) if callsign == "KAL017" else None
+
+    def request(self, callsign, latitude, longitude) -> None:
+        self.asked.append(callsign)
+
+
+def test_the_data_block_of_an_adsb_flight_comes_from_its_messages(ops) -> None:
+    ops, world = ops
+    ops.adsb.routes = routes = _Routes()
+    report(ops, world, hex_id="71c017", callsign="KAL017", age=2.0)
+    report(ops, world, hex_id="71c018", callsign="KAL018")
+    info = ops.track_info(flight_id("71c017"))
+    assert (info.callsign, info.category, info.aircraft_type, info.nav_mode) == ("KAL017", "CIVIL", "B77W", "HEADING")
+    assert (info.origin, info.destination) == ("RKSI", "KLAX")
+    assert (info.track_source, info.adsb_hex, info.owner, info.identity) == ("ADSB", "71c017", "ACC", "F")
+    assert info.report_time == round(ops.now - 2.0, 3) and info.fuel_minutes is None
+    assert ops.track_info(flight_id("71c018")).origin is None and routes.asked == ["KAL018"]
+    assert ops.track_info(uuid4()) is None                   # a flight the core does not know

@@ -205,7 +205,7 @@ class WAOSessionConfig:
     # None: generated from difficulty / seed / daily_sorties
     day_plan: object | None = None
     # inject a converging civil flight for every trainee sortie in
-    # transit (operations.encounters) - separation training
+    # transit (sim.encounters) - separation training
     encounters: bool = False
     # EncounterInjector parameters (None: its defaults); recorded with
     # the session so a replay injects the same traffic

@@ -98,6 +98,6 @@ def test_observation_and_strips_do_not_read_the_aircraft_targets() -> None:
     engine.tick()
     seen = engine.last_observation.aircraft_states[aircraft.id]
     assert seen.target_altitude == cleared and seen.target_mach is None
-    strip = strip_for(ops, aircraft)
+    strip = strip_for(ops, aircraft.id)
     assert strip.cleared.altitude_ft == cleared and strip.cleared.mach is None
     assert strip.fuel_minutes == float(round(ops.flight_store.get(aircraft.id).fuel_min))

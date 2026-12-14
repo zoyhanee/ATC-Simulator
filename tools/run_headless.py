@@ -121,7 +121,7 @@ def main() -> None:
     parser.add_argument("--civil-start", type=float, default=0.0, help="minutes into the civil recording")
     parser.add_argument("--no-separation", action="store_true", help="agent never resolves conflicts (open-loop)")
     parser.add_argument("--encounters", action="store_true",
-                        help="a converging civil flight for each trainee sortie in transit (operations.encounters)")
+                        help="a converging civil flight for each trainee sortie in transit (sim.encounters)")
     parser.add_argument("--scoring", action="store_true", help="keep the score (off by default)")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--seeds", type=str, default=None, help="range, e.g. 1-20")

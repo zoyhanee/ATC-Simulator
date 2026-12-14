@@ -184,6 +184,7 @@ def _track_points_replay(log: SessionLog) -> tuple[list[dict[str, Any]], float, 
     from knowledge.aircraft import Aircraft
     from knowledge.geodesy import distance_nm
     from knowledge.location import Location
+    from recording.track_info import recorded_track_info
     from replay.replay_session import ReplaySession
 
     sweeps = {round(r["time"], 3): r for r in log.radar}
@@ -216,7 +217,7 @@ def _track_points_replay(log: SessionLog) -> tuple[list[dict[str, Any]], float, 
             else:
                 error = distance_nm(state.location, Location(recorded["lat"], recorded["lon"]))
                 max_error[0] = max(max_error[0], error)
-            info = operations.track_info(aircraft) if operations is not None else None
+            info = recorded_track_info(operations, aircraft) if operations is not None else None
             src = getattr(info, "track_source", "SIM")
             seen = seen_states.get(aircraft.id)
             seen_columns = {"seen": False}

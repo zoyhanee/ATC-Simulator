@@ -15,15 +15,22 @@ identity, CDCM responsibility, commit) and MOA board as `FlightStrip` and
   engine bus at the end of every tick, a message only when its content
   changed (keyed topics, like DDS instances).
 
-Fields the core does not hold yet - nav mode, cleared values, fuel - are
-copied from the aircraft (truth bridge T15, docs/architecture/21
-section 5): the core's own flight data takes them over in 0-3.
+Everything on a strip is the core's own data (phase 0-3e): the sortie
+or civil flight plan (type, formation, origin / destination), the core
+flight data (nav mode, cleared values, fuel; 0-3b, T15) and, for live
+ADS-B traffic, the core's ADS-B flight (operations.adsb: the feed's
+aircraft type, the route lookup's origin / destination). The core holds
+no clearance for an ADS-B flight: its strip shows it on its reported
+track (HEADING) with no cleared values. Strips are published for the
+flights the core manages (a hand-off owner, not ended), not for the
+simulated aircraft.
 """
 
 from __future__ import annotations
 
+from uuid import UUID
+
 from bus import topics, v1
-from knowledge.aircraft_category import AircraftCategory
 from operations.sortie import SortieStatus
 
 STATUS = {
@@ -38,53 +45,59 @@ SORTIE_STATUS = {code: status for status, code in STATUS.items()}
 KIND = {"MOA": v1.FlightKind.KIND_MOA, "TEST": v1.FlightKind.KIND_TEST, "TRANSIT": v1.FlightKind.KIND_TRANSIT}
 SORTIE_KIND = {code: kind for kind, code in KIND.items()}
 NAV = {"LNAV": v1.NavMode.NAV_LNAV, "HEADING": v1.NavMode.NAV_HEADING, "HOLD": v1.NavMode.NAV_HOLD}
-TURN = {None: v1.TurnDirection.TURN_SHORTEST, "L": v1.TurnDirection.TURN_LEFT, "R": v1.TurnDirection.TURN_RIGHT}
+NAV_CODE = {code: nav for nav, code in NAV.items()}
 
 
-def _cleared(ops, aircraft) -> v1.ClearedValues:
-    # the core's flight data (phase 0-3b); a flight without it (live ADS-B): the aircraft's targets (T14)
-    record = ops.flight_store.get(aircraft.id)
+NO_CLEARANCE = v1.ClearedValues(
+    heading_deg=None, turn_direction=v1.TurnDirection.TURN_SHORTEST, altitude_ft=None, speed_kt=None, mach=None,
+    vertical_speed_fpm=None, cruise_speed=False, direct_to="", holding_fix="",
+)
+
+
+def civil_plan_of(ops, flight_id: UUID):
+    """The civil flight plan (operations.CivilFlight) a flight was activated from, or None."""
+    return next((f for f in ops.civil_flights if f.aircraft_id == flight_id), None)
+
+
+def strip_for(ops, flight_id: UUID) -> v1.FlightStrip:
+    """The flight strip of a flight the core knows (sortie, civil flight plan or ADS-B flight), from its own data."""
+    sortie = ops.sortie_for(flight_id)
+    plan = civil_plan_of(ops, flight_id) if sortie is None else None
+    adsb = ops.adsb.get(flight_id) if sortie is None and plan is None else None
+    commit = ops.commits.get(flight_id)
+    record = ops.flight_store.get(flight_id)
+    if sortie is not None:
+        # a transit sortie files its destination airfield (ICAO); others return to base
+        base = ops.airspace.bases.get(sortie.destination_base) if sortie.kind == "TRANSIT" else None
+        aircraft_type, origin, destination = sortie.aircraft_type, "", base.icao if base is not None else ""
+    elif plan is not None:
+        aircraft_type, origin, destination = plan.aircraft_type, plan.origin or "", plan.destination or ""
+    elif adsb is not None:
+        aircraft_type, origin, destination = adsb.aircraft_type, adsb.origin or "", adsb.destination or ""
+    else:
+        aircraft_type, origin, destination = "", "", ""
     if record is not None:
-        return record.cleared_values()
-    state = aircraft.state
-    return v1.ClearedValues(
-        heading_deg=state.target_heading,
-        turn_direction=TURN.get(state.turn_direction, v1.TurnDirection.TURN_SHORTEST),
-        altitude_ft=state.target_altitude,
-        speed_kt=state.target_speed,
-        mach=state.target_mach,
-        vertical_speed_fpm=None,
-        cruise_speed=bool(state.cruise_speed),
-        direct_to="",
-        holding_fix=aircraft.holding.fix_id if aircraft.holding else "",
-    )
-
-
-def strip_for(ops, aircraft) -> v1.FlightStrip:
-    """The flight strip of an aircraft the core knows (sortie, civil flight or ADS-B track)."""
-    aircraft_id = aircraft.id
-    sortie = ops.sortie_for(aircraft_id)
-    military = sortie is not None or aircraft.category == AircraftCategory.MILITARY
-    commit = ops.commits.get(aircraft_id)
-    record = ops.flight_store.get(aircraft_id)
+        nav = record.nav
+    else:
+        nav = "HEADING" if adsb is not None else "LNAV"
     strip = v1.FlightStrip(
-        callsign=ops.callsign_for(aircraft_id),
-        category=v1.Category.CAT_MILITARY if military else v1.Category.CAT_CIVIL,
+        callsign=ops.callsign_for(flight_id),
+        category=v1.Category.CAT_MILITARY if sortie is not None else v1.Category.CAT_CIVIL,
         kind=KIND[sortie.kind] if sortie is not None else v1.FlightKind.KIND_CIVIL,
-        aircraft_type=aircraft.aircraft_type or "",
-        formation_size=aircraft.formation_size,
+        aircraft_type=aircraft_type or "",
+        formation_size=sortie.formation_size if sortie is not None else 1,
         base_id=sortie.base_id if sortie is not None else "",
         # a flight without a sortie has no phase (FS_SCHEDULED, not read back)
         status=STATUS[sortie.status] if sortie is not None else v1.FlightStatus.FS_SCHEDULED,
-        identity=ops.identity_of(aircraft_id),
+        identity=ops.identity_of(flight_id),
         ssr_code=None,
         track_number=None,
-        owner=ops.handoff.owner(aircraft_id) or "",
-        offered_to=ops.handoff.offered_to(aircraft_id),
-        offered_at_s=ops.handoff.offered_at(aircraft_id),
-        next_position=ops.next_position(aircraft_id) if sortie is not None else None,
-        nav_mode=NAV[record.nav if record is not None else aircraft.nav_mode.value],
-        cleared=_cleared(ops, aircraft),
+        owner=ops.handoff.owner(flight_id) or "",
+        offered_to=ops.handoff.offered_to(flight_id),
+        offered_at_s=ops.handoff.offered_at(flight_id),
+        next_position=ops.next_position(flight_id) if sortie is not None else None,
+        nav_mode=NAV[nav],
+        cleared=record.cleared_values() if record is not None else NO_CLEARANCE,
         planned_moa=sortie.planned_moa if sortie is not None else "",
         assigned_moa=sortie.assigned_moa if sortie is not None else "",
         takeoff_time_s=sortie.takeoff_time if sortie is not None else 0.0,
@@ -93,8 +106,8 @@ def strip_for(ops, aircraft) -> v1.FlightStrip:
         eta_moa_entry_s=None,
         eta_arrival_s=None,
         destination_base=sortie.destination_base if sortie is not None else None,
-        origin=aircraft.metadata.get("origin") or "",
-        destination=aircraft.metadata.get("destination") or "",
+        origin=origin,
+        destination=destination,
         cdcm_responsible=ops.cdcm_responsible(sortie) if sortie is not None else None,
         commit_target=ops.callsign_for(commit) if commit is not None else None,
         # whole minutes: the strip changes once a minute, not every tick
@@ -153,8 +166,10 @@ class FlightDataPublisher:
         ops = self.ops
         for moa_id in ops.board.moa_ids():
             self._publish(bus, topics.MOA_BOARD, moa_id, moa_state(ops, moa_id))
-        for aircraft in world.aircraft():
-            strip = strip_for(ops, aircraft)
+        for flight_id in ops.handoff.owners():
+            if ops.flight_ended(flight_id):
+                continue
+            strip = strip_for(ops, flight_id)
             self._publish(bus, topics.FLIGHT_STRIPS, strip.callsign, strip)
 
     def _publish(self, bus, topic: str, key: str, message) -> None:

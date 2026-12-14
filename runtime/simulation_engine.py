@@ -10,6 +10,7 @@ from commands.base_command import BaseCommand
 from controller.base_controller import BaseController
 from controller.controller_runner import ControllerRunner
 from knowledge.aircraft_state import AircraftState
+from recording.track_info import recorded_track_info
 from runtime.clock import SimulationClock
 from runtime.core_engine import CoreEngine
 from runtime.event import BaseEvent
@@ -345,7 +346,7 @@ class SimulationEngine:
         operations = self.world.operations
         track_info = {}
         if operations is not None and self.recorder is not None:
-            track_info = {a.id: operations.track_info(a) for a in self.world.aircraft()}
+            track_info = {a.id: recorded_track_info(operations, a) for a in self.world.aircraft()}
 
         return SimulationStepResult(
             tick=self.clock.tick,
@@ -387,6 +388,9 @@ class SimulationEngine:
         self.observation_model.reset()
         self.last_observation = None
 
+        operations = self.world.operations
+        if operations is not None and getattr(operations, "encounters", None) is not None:
+            operations.encounters.withdraw()     # its filed plans end with the session
         self.world.clear()
         self.world.operations = None
 
@@ -437,11 +441,12 @@ class SimulationEngine:
                 model=model,
             )
 
-        tracks = {
-            aircraft.id: operations.track_info(aircraft)
-            for aircraft in self.world.aircraft()
-            if aircraft.id in perceived
-        }
+        # the core's data blocks of the flights it shows (phase 0-3e: not of the simulated aircraft)
+        tracks = {}
+        for flight_id in perceived:
+            info = operations.track_info(flight_id)
+            if info is not None:
+                tracks[flight_id] = info
 
         return Observation(
             tick=self.clock.tick,
