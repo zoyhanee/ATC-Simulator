@@ -97,7 +97,8 @@ python -m ui.main --scenario WAO1-SCRIPT  # 고정 WAO1 시나리오 (예전 기
 python -m ui.main --ai            # 규칙 기반 AI WAO를 켠 상태로 시작
 python -m ui.main --scenario WAO1 --difficulty HARD --ai --encounters --no-setup   # 분리 훈련 항적 투입 + AI 분리 조치 보기
 python -m ui.main --replay-session logs/demo/separation_WAO1_seed1.jsonl          # 기록된 AI 분리 조치 재생
-python -m ui.main --scenario CONFLICT   # 기존 데모 시나리오 (ARRIVAL / CONFLICT)
+python -m ui.main --scenario DRILL-TRANSIT    # 짧은 WAO1 훈련: 출격 하나를 받아 MOA로 보내고 무장통제로 인계
+python -m ui.main --scenario DRILL-CONFLICT   # 같은 훈련 + 수렴하는 민항기(ENC01) 분리 지시
 ```
 
 견습생은 **MCRC 무기배정장교(WAO)** 포지션을 맡는다.
@@ -736,7 +737,7 @@ AI와 견습생의 모든 명령은 **의사결정(Decision)**에서 나오고, 
 * **사이트마다 회전 탐지**: 각 사이트(기본 12초 회전, 계기 거리 250 NM)는 안테나가 표적 방위를 지날 때 한 번 플롯을 만든다. 사이트끼리 회전 위상이 달라, 여러 사이트가 겹치는 곳(내륙 중·고고도는 보통 5~9개소)은 플롯이 거의 매초 들어오고 한 사이트만 보는 곳은 12초마다 들어온다
 * **탐지 조건**: 계기 거리 이내, **전파수평선**(4/3 지구 반경: `1.23 × (√레이더 높이 ft + √표적 고도 ft)` NM) 위, 사이트 바로 위 원뿔형 사각(앙각 40° 초과) 밖. 예: 용문산(1 157 m)에서 3 000 ft 표적은 약 144 NM, 10 000 ft는 약 199 NM까지. 산 그림자에 의한 음영(지형 차폐)은 아직 모델링하지 않는다
 * **시스템 항적**: 어느 사이트든 가장 새 플롯으로 갱신(같은 순간 여러 개면 가까운 사이트). 위치 오차 σ = √(0.03² + (거리 × 0.03°)²) NM(가정: 100 NM에서 약 0.06 NM, 250 NM에서 약 0.14 NM), heading σ 1°, 대지속도 σ 3 kt, 고도 Mode C 100 ft 단위, 수직속도는 8초 이상 앞선 플롯과의 고도 차. 처음 잡힌 항적은 가장 가까운 사이트가 즉시 개시하고, 36초(3회전) 동안 플롯이 없으면 소실
-* **항적 번호·SSR 상관**: 코어가 새 항적마다 시스템 항적 번호(1, 2, …)를 붙이고, 비행계획의 SSR 코드(Mode 3/A)로 상관한다. 코드는 비행계획마다 배정(가정: 군 4001~4777, 민항 2001~3777 8진, 특수 코드 제외)되고, 시뮬레이터 항공기의 트랜스폰더가 그 코드로 응답한다. 계획이 없는 항적은 미상관으로 남는다. 실측 ADS-B 항적은 Mode S 주소로 코어의 ADS-B 비행(호출부호·식별)과 이어지고, 운용 시나리오에서 계획도 ADS-B도 없는 항적은 화면에 나오지 않는다(예전 데모 시나리오 ARRIVAL·CONFLICT는 예외). 선택 항적의 `TrackQuality`에 `track_number`·`mode3a`·`callsign`
+* **항적 번호·SSR 상관**: 코어가 새 항적마다 시스템 항적 번호(1, 2, …)를 붙이고, 비행계획의 SSR 코드(Mode 3/A)로 상관한다. 코드는 비행계획마다 배정(가정: 군 4001~4777, 민항 2001~3777 8진, 특수 코드 제외)되고, 시뮬레이터 항공기의 트랜스폰더가 그 코드로 응답한다. 계획이 없는 항적은 미상관으로 남는다. 실측 ADS-B 항적은 Mode S 주소로 코어의 ADS-B 비행(호출부호·식별)과 이어지고, 운용 시나리오에서 계획도 ADS-B도 없는 항적은 화면에 나오지 않는다(예전 데모 시나리오 ARRIVAL·CONFLICT는 0-3e에서 은퇴). 선택 항적의 `TrackQuality`에 `track_number`·`mode3a`·`callsign`
 * **허가값·연료는 코어 비행자료에서**: 관측의 허가 고도·heading·속도 지시·순항·연료는 실제 항공기에서 복사하지 않고, 코어가 낸 관제 지시·상대 포지션이 보고한 지시(출발 허가, MOA 체공, 다른 WAO·접근관제 유도)·비행계획·조종사 연료 보고로 코어가 가진 값이다. LNAV·체공 중인 비행의 selected heading은 시스템이 모르므로 비어 있다
 * 노이즈는 (seed, 항공기, 사이트, 회전 번호)로 정해지는 난수라 리플레이에서 똑같이 재현된다
 * 사이트 목록과 위치 근거는 아래 [레이더 사이트](#레이더-사이트) 참고
@@ -952,11 +953,9 @@ physics/
 scenario/
 │
 ├── base_scenario.py
-├── simple_arrival_scenario.py
-├── aircraft_factory.py
-├── spawn_manager.py
-├── spawn_schedule.py
-└── spawn_schedule_factory.py
+├── wao_scenario.py
+├── wao_training_scenario.py
+└── drill_scenario.py
 
 commands/
 │

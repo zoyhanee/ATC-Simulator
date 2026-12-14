@@ -1,24 +1,16 @@
-from navigation.navigation_math import NavigationMath
-from scenario.simple_arrival_scenario import SimpleArrivalScenario
+from controller.rule_based_wao import RuleBasedWAO
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
+from scenario.drill_scenario import DrillScenario
 
 
-def test_simple_arrival_scenario_runs_to_completion() -> None:
-    world = World()
-    scenario = SimpleArrivalScenario()
+def test_transit_drill_runs_to_completion() -> None:
+    engine = SimulationEngine(world=World(), scenario=DrillScenario(drill="TRANSIT"))
+    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
 
-    engine = SimulationEngine(
-        world=world,
-        scenario=scenario,
-    )
-
-    max_ticks = 1700
-
-    for _ in range(max_ticks):
+    for _ in range(1800):
         if engine.is_finished():
             break
-
         engine.tick()
 
     result = engine.result()

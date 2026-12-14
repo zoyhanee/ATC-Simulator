@@ -165,13 +165,13 @@ class ReplaySession:
             from scenario.wao_scenario import WAOScenario
 
             return WAOScenario(position=self.header.get("position") or "WAO1", seed=seed or 7, live_traffic=live)
-        if name == "ARRIVAL":
-            from scenario.simple_arrival_scenario import SimpleArrivalScenario
+        if name in ("DRILL-TRANSIT", "DRILL-CONFLICT"):
+            from scenario.drill_scenario import DrillScenario
 
-            return SimpleArrivalScenario()
-        from scenario.conflict_scenario import ConflictScenario
-
-        return ConflictScenario()
+            return DrillScenario(drill=name.removeprefix("DRILL-"), position=self.header.get("position") or "WAO1",
+                                 seed=7 if seed is None else seed, live_traffic=live,
+                                 encounter_params=session.get("encounter_params") or {})
+        raise ValueError(f"scenario {name!r} cannot be replayed (the ARRIVAL / CONFLICT demos were retired, phase 0-3e)")
 
     def build_engine(self) -> SimulationEngine:
         live = None

@@ -1,5 +1,5 @@
 """
-Entry point:  python -m ui.main  [--scenario WAO1|WAO2|WAO3|WAO5|WAO6|WAO1-SCRIPT|ARRIVAL|CONFLICT] [--difficulty NORMAL] [--ai]
+Entry point:  python -m ui.main  [--scenario WAO1|WAO2|WAO3|WAO5|WAO6|WAO1-SCRIPT|DRILL-TRANSIT|DRILL-CONFLICT] [--difficulty NORMAL] [--ai]
 """
 
 import sys

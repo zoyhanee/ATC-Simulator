@@ -21,8 +21,10 @@ PlannedFlight on topics.DAY_PLAN with its route, level, speed and the
 sortie it is for (phase 0-3e; operations.flight_plans files it) - and
 the simulator's civil traffic then flies it like any other plan. It
 aims the encounter with the simulated aircraft's true state (position,
-level, speed, navigation): an exercise traffic generator works on the
-ground truth by design, not through a truth bridge. It still reads the
+level, speed, navigation): an exercise traffic generator is on the
+simulator side, so reading the ground truth is by design, not a truth
+bridge. (Real civil traffic comes from live ADS-B; these synthetic
+civil flights are a practice aid for the simulated military sorties.) It still reads the
 core's hand-off owner, sortie and MOA of a flight to pick the moment,
 as the simulated positions do (T11).
 """

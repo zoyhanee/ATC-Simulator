@@ -37,7 +37,7 @@ from scenario.sortie_plan import (
 from ui import theme
 
 WAO_IDS = [p.identifier for p in WAO_POSITIONS]
-OTHER_SCENARIOS = [("WAO1-SCRIPT", "WAO1 SCRIPTED"), ("ARRIVAL", "ARRIVAL"), ("CONFLICT", "CONFLICT")]
+OTHER_SCENARIOS = [("WAO1-SCRIPT", "WAO1 SCRIPTED"), ("DRILL-TRANSIT", "TRANSIT DRILL"), ("DRILL-CONFLICT", "CONFLICT DRILL")]
 DURATIONS_MIN = [30, 60, 90, 120, 180, 240]
 BASE_INFO = {b[0]: (b[1], b[2]) for b in _BASES}
 DAILY_STEP = 5.0
@@ -222,8 +222,8 @@ class SetupScreen:
         else:
             notes = {
                 "WAO1-SCRIPT": "고정 시나리오 (WAO1, 6편조, 지연/재배정 상황 포함) - 난이도/쏘티 설정 미적용",
-                "ARRIVAL": "기본 접근 시나리오 - 난이도/쏘티 설정 미적용",
-                "CONFLICT": "분리 위반 시나리오 - 난이도/쏘티 설정 미적용",
+                "DRILL-TRANSIT": "짧은 연습 (WAO1, 1편조): 인수, MOA까지 이동, 무기통제 인계 - 난이도/쏘티 설정 미적용",
+                "DRILL-CONFLICT": "짧은 연습 (WAO1, 1편조 + 조우 민항기): 분리 지시 - 난이도/쏘티 설정 미적용",
             }
             text(notes.get(self.scenario, ""), (x0 + 110, y), theme.TEXT_DIM)
             y += 46
@@ -319,7 +319,7 @@ class SetupScreen:
         text(str(self.config.seed), (x0 + 164, y + 12), theme.TEXT_BRIGHT, None, "center")
         app._button((x0 + 194, y, 24, 24), "+", lambda: setattr(self.config, "seed", self.config.seed + 1))
         text("민항기", (x0 + 320, y + 3), theme.TEXT_DIM, small)
-        wao_like = self.generated or self.scenario == "WAO1-SCRIPT"
+        wao_like = self.generated or self.scenario in ("WAO1-SCRIPT", "DRILL-TRANSIT", "DRILL-CONFLICT")
         app._button((x0 + 400, y, 80, 24), "SIM", lambda: setattr(self, "traffic_mode", "SIM"),
                     enabled=wao_like, active=self.traffic_mode == "SIM")
         app._button((x0 + 484, y, 110, 24), "LIVE ADS-B", lambda: setattr(self, "traffic_mode", "LIVE"),

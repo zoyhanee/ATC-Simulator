@@ -172,9 +172,9 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 def _canonical_ids(line: str, ids: dict) -> str:
     """
-    The legacy demo scenarios (ARRIVAL / CONFLICT) give aircraft random
-    uuid4 ids and derive the callsign from the id's first 8 hex digits, so
-    their logs differ run to run. Replace every id (and its 8-digit
+    Aircraft get random uuid4 ids; the retired demo scenarios (ARRIVAL /
+    CONFLICT, phase 0-3e) also derived the callsign from the id's first 8
+    hex digits, so their logs differed run to run. Replace every id (and its 8-digit
     callsign) by its order of first appearance in the file.
     """
 

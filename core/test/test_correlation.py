@@ -78,17 +78,3 @@ def test_session_tracks_are_correlated_with_their_flight_plans() -> None:
         assert q.mode3a == ops.ssr.code_of(callsign)
     last = reader.take()[-1]
     assert set(last.callsign) >= {q.callsign for q in quality.values()}
-
-
-def test_scenario_without_flight_plans_stays_uncorrelated() -> None:
-    from runtime.observation_model import make_observation_model
-    from scenario.conflict_scenario import ConflictScenario
-
-    scenario = ConflictScenario()
-    scenario.observation_model = make_observation_model("RADAR_NET", seed=1)
-    engine = SimulationEngine(world=World(), scenario=scenario)
-    for _ in range(30):
-        engine.tick()
-    model = engine.observation_model
-    assert model.uncorrelated > 0 and model.correlated == 0
-    assert engine.last_observation.aircraft_states

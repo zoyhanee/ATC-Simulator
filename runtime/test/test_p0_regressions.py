@@ -6,20 +6,35 @@ import pytest
 
 from commands.heading_command import HeadingCommand
 from commands.navigation_commands import DirectToCommand, HoldCommand
+from knowledge.aircraft import Aircraft
 from knowledge.geodesy import distance_nm, initial_bearing_deg
 from knowledge.location import Location
 from knowledge.nav_mode import NavMode
 from knowledge.waypoint import Waypoint
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
-from scenario.conflict_scenario import ConflictScenario
-from scenario.simple_arrival_scenario import SimpleArrivalScenario
+
+
+def _flying(route: bool = False):
+    """An aircraft at 10 000 ft, 250 kt, eastbound (optionally on a direct to a fix)."""
+    world = World()
+    aircraft = Aircraft()
+    world.add_entity(aircraft)
+    engine = SimulationEngine(world)
+    engine.command_processor.authority.grant(aircraft.id)
+    aircraft.state.location = Location(37.5, 126.5, 10000.0)
+    aircraft.state.heading = aircraft.state.target_heading = 90.0
+    aircraft.state.ground_speed = aircraft.state.target_speed = 250.0
+    if route:
+        engine.submit_command(DirectToCommand(aircraft_id=aircraft.id,
+                                              fix=Waypoint(identifier="EAST", location=Location(37.5, 127.5))))
+        engine.tick()
+    return engine, aircraft
 
 
 def test_heading_vector_overrides_route_following() -> None:
-    engine = SimulationEngine(world=World(), scenario=SimpleArrivalScenario())
-    engine.tick()
-    aircraft = next(engine.world.aircraft())
+    engine, aircraft = _flying(route=True)
+    assert aircraft.nav_mode is NavMode.LNAV
 
     engine.submit_command(HeadingCommand(aircraft_id=aircraft.id, heading=180.0))
     for _ in range(120):
@@ -30,8 +45,7 @@ def test_heading_vector_overrides_route_following() -> None:
 
 
 def test_direct_to_resumes_lateral_navigation() -> None:
-    engine = SimulationEngine(world=World(), scenario=ConflictScenario())
-    aircraft = next(engine.world.aircraft())
+    engine, aircraft = _flying()
     fix = Waypoint(identifier="FIX", location=Location(38.0, 126.5))
 
     engine.submit_command(DirectToCommand(aircraft_id=aircraft.id, fix=fix))
@@ -41,17 +55,6 @@ def test_direct_to_resumes_lateral_navigation() -> None:
     assert aircraft.nav_mode is NavMode.LNAV
     expected = initial_bearing_deg(aircraft.state.location, fix.location)
     assert aircraft.state.heading == pytest.approx(expected, abs=1.0)
-
-
-def test_reset_restores_conflict_scenario_aircraft() -> None:
-    engine = SimulationEngine(world=World(), scenario=ConflictScenario())
-    for _ in range(10):
-        engine.tick()
-
-    engine.reset()
-
-    assert len(list(engine.world.aircraft())) == 2
-    assert engine.clock.tick == 0
 
 
 def test_bearing_uses_great_circle() -> None:
@@ -65,17 +68,8 @@ def test_one_degree_latitude_is_60_nm() -> None:
     )
 
 
-def test_conflict_scenario_starts_about_16nm_apart() -> None:
-    engine = SimulationEngine(world=World(), scenario=ConflictScenario())
-    first, second = list(engine.world.aircraft())
-    assert distance_nm(first.state.location, second.state.location) == pytest.approx(
-        15.96, abs=0.05
-    )
-
-
 def test_holding_keeps_aircraft_near_fix() -> None:
-    engine = SimulationEngine(world=World(), scenario=ConflictScenario())
-    aircraft = next(engine.world.aircraft())
+    engine, aircraft = _flying()
     fix = Waypoint(identifier="HOLD", location=Location(37.5, 126.6))
     engine.submit_command(
         HoldCommand(aircraft_id=aircraft.id, fix=fix, inbound_course=90.0)

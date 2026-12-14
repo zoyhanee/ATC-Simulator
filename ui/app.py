@@ -70,8 +70,7 @@ from recording.session_recorder import SessionRecorder
 from runtime.sim_event import EventKind
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
-from scenario.conflict_scenario import ConflictScenario
-from scenario.simple_arrival_scenario import SimpleArrivalScenario
+from scenario.drill_scenario import DrillScenario
 from scenario.wao_scenario import WAOScenario
 from scenario.wao_training_scenario import WAOTrainingScenario
 from scenario.sortie_plan import DIFFICULTIES, WAOSessionConfig, fmt_clock
@@ -109,7 +108,8 @@ TRAIL_SAMPLE_S = 4.0                       # history sampling without radar plot
 HISTORY_KEEP_S = max(HISTORY_SECONDS) + 2.0
 DISPLAY_PANEL_W = 236
 WAO_IDS = [p.identifier for p in WAO_POSITIONS]
-SCENARIOS = WAO_IDS + ["WAO1-SCRIPT", "ARRIVAL", "CONFLICT"]
+DRILL_IDS = ["DRILL-TRANSIT", "DRILL-CONFLICT"]
+SCENARIOS = WAO_IDS + ["WAO1-SCRIPT", *DRILL_IDS]
 KOREAN_FONTS = "applesdgothicneo,malgungothic,nanumgothic,notosanscjkkr,notosanscjksc,unifont"
 
 
@@ -305,7 +305,7 @@ class ConsoleApp:
 
     @property
     def is_wao(self) -> bool:
-        return self.scenario_name in WAO_IDS or self.scenario_name == "WAO1-SCRIPT"
+        return self.scenario_name in WAO_IDS or self.scenario_name in ("WAO1-SCRIPT", *DRILL_IDS)
 
     def _make_scenario(self):
         if self.scenario_name in WAO_IDS:
@@ -317,9 +317,9 @@ class ConsoleApp:
         if self.scenario_name == "WAO1-SCRIPT":
             self.live_manager = self._make_live_manager()
             return WAOScenario(position="WAO1", seed=self.seed, live_traffic=self.live_manager)
-        if self.scenario_name == "ARRIVAL":
-            return SimpleArrivalScenario()
-        return ConflictScenario()
+        self.live_manager = self._make_live_manager()
+        drill = self.scenario_name.removeprefix("DRILL-")
+        return DrillScenario(drill=drill, position="WAO1", seed=self.seed, live_traffic=self.live_manager)
 
     def _load_scenario(self) -> None:
         self._close_recorder()
@@ -2155,7 +2155,7 @@ class ConsoleApp:
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="MCRC WAO training console")
     parser.add_argument("--scenario", default="WAO1", choices=SCENARIOS,
-                        help="WAO1/2/3/5/6: generated session; WAO1-SCRIPT: fixed WAO1 scenario")
+                        help="WAO1/2/3/5/6: generated session; WAO1-SCRIPT: fixed WAO1 scenario; DRILL-TRANSIT / DRILL-CONFLICT: short WAO1 drills")
     parser.add_argument("--difficulty", default="NORMAL", choices=list(DIFFICULTIES))
     parser.add_argument("--start", default="09:00", help="local time at T+0, HH:MM")
     parser.add_argument("--duration", type=float, default=60.0, help="session length, minutes")

@@ -13,7 +13,7 @@ from knowledge.flight_rules import FlightRules
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
 from commands.heading_command import HeadingCommand
-from scenario.simple_arrival_scenario import SimpleArrivalScenario
+from scenario.drill_scenario import DrillScenario
 from controller.heading_controller import HeadingController
 
 
@@ -187,9 +187,18 @@ def test_engine_updates_navigation_and_physics() -> None:
     assert aircraft.state.location != initial_location
 
 
+def _until_airborne(engine: SimulationEngine) -> Aircraft:
+    """Tick until the drill's sortie (take-off at T+60 s) is in the world."""
+    for _ in range(300):
+        if any(True for _ in engine.world.aircraft()):
+            return next(engine.world.aircraft())
+        engine.tick()
+    raise AssertionError("the drill's sortie did not take off")
+
+
 def test_engine_initializes_scenario() -> None:
     world = World()
-    scenario = SimpleArrivalScenario()
+    scenario = DrillScenario()
 
     engine = SimulationEngine(
         world=world,
@@ -198,12 +207,12 @@ def test_engine_initializes_scenario() -> None:
 
     assert engine.scenario is scenario
     assert len(world) == 0
-    assert len(scenario.spawn_manager.schedules) == 1
+    assert list(world.operations.sorties) == ["FALCON01"]
 
 
 def test_engine_updates_scenario() -> None:
     world = World()
-    scenario = SimpleArrivalScenario()
+    scenario = DrillScenario()
 
     engine = SimulationEngine(
         world=world,
@@ -212,13 +221,10 @@ def test_engine_updates_scenario() -> None:
 
     assert len(world) == 0
 
-    engine.tick()
+    aircraft = _until_airborne(engine)
 
     assert len(world) == 1
-
-    aircraft = next(world.aircraft())
-
-    assert aircraft.callsign == "KAL123"
+    assert aircraft.callsign == "FALCON01"
 
 
 def test_engine_creates_command_processor() -> None:
@@ -703,7 +709,7 @@ def test_engine_returns_no_conflicts_when_aircraft_are_separated() -> None:
     
 def test_simulation_engine_returns_incomplete_scenario_result() -> None:
     world = World()
-    scenario = SimpleArrivalScenario()
+    scenario = DrillScenario()
 
     engine = SimulationEngine(
         world=world,
@@ -719,7 +725,7 @@ def test_simulation_engine_returns_incomplete_scenario_result() -> None:
 
 def test_simulation_engine_returns_completed_scenario_result() -> None:
     world = World()
-    scenario = SimpleArrivalScenario()
+    scenario = DrillScenario(time_limit_s=2.0)    # ends at the time limit, the sortie not handed over
 
     engine = SimulationEngine(
         world=world,
@@ -727,20 +733,11 @@ def test_simulation_engine_returns_completed_scenario_result() -> None:
     )
 
     engine.tick()
-
-    aircraft = next(world.aircraft())
-
-    assert aircraft.navigation is not None
-
-    aircraft.navigation.current_leg_index = (
-        len(aircraft.navigation.route)
-    )
-
     result = engine.tick()
 
     assert result.scenario_result is not None
     assert result.scenario_result.completed is True
-    assert result.scenario_result.success is True
+    assert result.scenario_result.success is False
       
 
 def test_tick_has_no_scenario_result_without_scenario() -> None:
@@ -827,7 +824,7 @@ def test_simulation_engine_result_is_incomplete_without_scenario() -> None:
 
 def test_simulation_engine_result_contains_scenario_result() -> None:
     world = World()
-    scenario = SimpleArrivalScenario()
+    scenario = DrillScenario()
 
     engine = SimulationEngine(
         world=world,
@@ -844,7 +841,7 @@ def test_simulation_engine_result_contains_scenario_result() -> None:
 
 def test_simulation_engine_is_not_finished_without_completed_scenario() -> None:
     world = World()
-    scenario = SimpleArrivalScenario()
+    scenario = DrillScenario()
 
     engine = SimulationEngine(
         world=world,
@@ -856,7 +853,7 @@ def test_simulation_engine_is_not_finished_without_completed_scenario() -> None:
 
 def test_simulation_engine_is_finished_after_scenario_completion() -> None:
     world = World()
-    scenario = SimpleArrivalScenario()
+    scenario = DrillScenario(time_limit_s=2.0)
 
     engine = SimulationEngine(
         world=world,
@@ -864,14 +861,7 @@ def test_simulation_engine_is_finished_after_scenario_completion() -> None:
     )
 
     engine.tick()
-
-    aircraft = next(world.aircraft())
-
-    assert aircraft.navigation is not None
-
-    aircraft.navigation.current_leg_index = (
-        len(aircraft.navigation.route)
-    )
+    engine.tick()
 
     assert engine.is_finished() is True
     
@@ -885,72 +875,51 @@ def test_simulation_engine_without_scenario_is_not_finished() -> None:
     
 def test_simulation_engine_reset_resets_scenario_state() -> None:
     world = World()
-    scenario = SimpleArrivalScenario()
+    scenario = DrillScenario(time_limit_s=120.0)
 
     engine = SimulationEngine(
         world=world,
         scenario=scenario,
     )
 
-    engine.tick()
-
-    aircraft = next(world.aircraft())
-
-    assert aircraft.navigation is not None
-
-    aircraft.navigation.current_leg_index = (
-        len(aircraft.navigation.route)
-    )
-
-    assert engine.is_finished() is True
+    _until_airborne(engine)
+    while not engine.is_finished():
+        engine.tick()
+    first_operations = world.operations
 
     engine.reset()
 
     assert engine.clock.tick == 0
     assert engine.is_finished() is False
     assert len(world) == 0
-    assert scenario.spawn_manager.completed() is False
-    assert scenario.spawned_aircraft_ids == set()  
+    assert world.operations is not first_operations
+    assert world.operations.sorties["FALCON01"].aircraft_id is None
+
 
 def test_simulation_engine_can_restart_scenario_after_reset() -> None:
     world = World()
-    scenario = SimpleArrivalScenario()
+    scenario = DrillScenario()
 
     engine = SimulationEngine(
         world=world,
         scenario=scenario,
     )
 
-    engine.tick()
-
-    aircraft = next(world.aircraft())
-
-    assert aircraft.navigation is not None
-
-    aircraft.navigation.current_leg_index = (
-        len(aircraft.navigation.route)
-    )
-
-    assert engine.is_finished() is True
+    _until_airborne(engine)
 
     engine.reset()
 
     assert engine.clock.tick == 0
-    assert engine.is_finished() is False
     assert len(world) == 0
 
-    engine.tick()
+    new_aircraft = _until_airborne(engine)
 
-    assert len(world) == 1
-
-    new_aircraft = next(world.aircraft())
-
-    assert new_aircraft.callsign == "KAL123"
+    assert new_aircraft.callsign == "FALCON01"
     
 
 def test_simulation_engine_is_finished_matches_result() -> None:
     world = World()
-    scenario = SimpleArrivalScenario()
+    scenario = DrillScenario()
 
     engine = SimulationEngine(
         world=world,
