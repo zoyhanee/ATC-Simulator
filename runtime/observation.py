@@ -16,13 +16,14 @@ class Observation:
     tracks      : per-track data block info (operations.TrackInfo)
     moa_status  : MOA occupancy board snapshot (operations.MOAStatus)
     alerts      : predicted conflicts (conflict.prediction)
-    losses      : current losses of separation (conflict results)
     observer    : position / agent the observation is made for
     quality     : per-track quality (runtime.observation_model.TrackQuality)
     model       : observation model (IDEAL / RADAR)
 
     aircraft_states holds the PERCEIVED states (radar plots + flight
-    data), not the ground truth.
+    data), not the ground truth. Losses of separation (ground truth) are
+    not in it: they are the training evaluation's (sim.evaluation, the
+    instructor's view), phase 0-3e T17.
     """
 
     tick: int
@@ -40,8 +41,6 @@ class Observation:
     moa_status: dict[str, Any] = field(default_factory=dict)
 
     alerts: list[Any] = field(default_factory=list)
-
-    losses: list[Any] = field(default_factory=list)
 
     observer: str | None = None
 

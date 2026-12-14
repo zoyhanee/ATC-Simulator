@@ -456,7 +456,6 @@ class SimulationEngine:
             tracks=tracks,
             moa_status=operations.board.snapshot(),
             alerts=list(self.last_predictions),
-            losses=list(self.last_conflicts),
             observer=operations.trainee_position,
             quality=quality,
             model=model,
