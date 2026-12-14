@@ -21,7 +21,7 @@ from commands.base_command import BaseCommand
 from commands.command_processor import CommandProcessor
 from commands.command_queue import CommandQueue
 from commands.command_result import CommandResult
-from conflict.prediction import ConflictPredictor, system_tracks
+from conflict.prediction import observed_tracks, ConflictPredictor, system_tracks
 from core.stca import StcaMonitor
 from runtime.command_registry import CommandRegistry
 from runtime.control_boundary import ControlBoundary
@@ -317,10 +317,11 @@ class CoreEngine:
         if operations is None:
             return set()
 
+        # flights the core hands to weapons control (hand-off records, phase 0-3c)
         mission = [
-            aircraft.id
-            for aircraft in self.world.aircraft()
-            if str(operations.handoff.owner(aircraft.id) or "").startswith("WC-")
+            flight_id
+            for flight_id, owner in operations.handoff.owners().items()
+            if str(owner or "").startswith("WC-")
         ]
 
         return {
@@ -330,9 +331,13 @@ class CoreEngine:
         }
 
     def _pair_callsigns(self, pair: frozenset) -> list[str]:
-        # labels from the simulated aircraft (truth bridge T9)
+        operations = self.world.operations
         names = []
         for aircraft_id in pair:
+            if operations is not None and operations.knows_callsign(aircraft_id):
+                names.append(operations.callsign_for(aircraft_id))
+                continue
+            # aircraft without a flight plan: label from the simulated aircraft (truth bridge T9)
             entity = self.world.get_entity(aircraft_id)
             names.append(getattr(entity, "callsign", str(aircraft_id)[:8]))
         return sorted(names)
@@ -346,19 +351,28 @@ class CoreEngine:
         radar track get no alert.
         """
 
-        aircraft = list(self.world.aircraft())
-        # truth bridge T16: an alert ends when the aircraft leaves the
-        # simulation, and pairs in loss of separation (ground truth) get none
-        present = {a.id for a in aircraft}
+        operations = self.world.operations
         excluded = self.excluded_pairs() | {
+            # truth bridge T16: pairs in loss of separation (ground truth) get no alert
             frozenset((c.first_aircraft_id, c.second_aircraft_id))
             for c in losses
         }
-        tracks = aircraft
-        if self.stca_source == "OBSERVED" and observation is not None:
-            tracks = system_tracks(
-                observation, aircraft, self.clock.time + self.clock.delta_time,
+        if self.stca_source == "OBSERVED" and observation is not None and operations is not None:
+            # the core's tracks and flight data (phase 0-3c). An alert lasts while both are
+            # system tracks or flights the core manages (hand-off records: held over a track loss)
+            present = set(observation.aircraft_states) | set(operations.handoff.owners())
+            tracks = observed_tracks(
+                observation, self.clock.time + self.clock.delta_time, operations.flight_rules_of,
             )
+        else:
+            # scenarios without flight plans / TRUTH comparison (T16)
+            aircraft = list(self.world.aircraft())
+            present = {a.id for a in aircraft}
+            tracks = aircraft
+            if self.stca_source == "OBSERVED" and observation is not None:
+                tracks = system_tracks(
+                    observation, aircraft, self.clock.time + self.clock.delta_time,
+                )
         now = self.clock.time
         raised = self.stca.update(
             now, self.conflict_predictor.predict(tracks, exclude=excluded), excluded, present, self.stca_hold_s,

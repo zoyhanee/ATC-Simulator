@@ -60,6 +60,8 @@ def test_engine_stca_uses_the_observation_and_holds_alerts() -> None:
     b = fighter(36.0, 127.25, 270.0)
     engine.world.add_entity(a)
     engine.world.add_entity(b)
+    for aircraft in (a, b):                 # flights the core manages
+        engine.world.operations.handoff.assign(aircraft.id, "ACC")
     engine.tick()
     pair = frozenset((a.id, b.id))
     assert pair in engine.stca.alerts

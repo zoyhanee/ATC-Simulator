@@ -185,7 +185,8 @@ module v1 {
 
   enum CoordinationKind {
     CO_FLIGHT_ACTIVATED,     // 비행 시작 (이륙·구역 진입): from = 관제 포지션, base_id, text = 활주로;
-                             // moa_id가 있고 from이 그 MOA 관제석이면 이미 MOA에서 임무 중
+                             // moa_id가 있고 from이 그 MOA 관제석이면 이미 MOA에서 임무 중;
+                             // value / value2 = 시작 위치 위도 / 경도 (0-3c)
     CO_FLIGHT_TERMINATED,    // 착륙·관제 종료
     CO_HANDOFF_OFFER,        // 상대 포지션 → 코어 이양 제의 (예: 출발관제 → WAO)
     CO_HANDOFF_ACCEPT,       // 상대 포지션이 코어의 이양 제의를 수락 (예: 항공통제사)

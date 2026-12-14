@@ -28,7 +28,7 @@ class SetIdentityCommand(BaseCommand):
     requires_authority: ClassVar[bool] = False
 
     def validate(self, world: World) -> None:
-        self.require_aircraft(world)
+        self.require_flight(world)
         if self.code.upper() != AUTO and self.code.upper() not in IDENTITIES:
             raise ValueError(f"Unknown identity code {self.code}.")
         if world.operations is None:

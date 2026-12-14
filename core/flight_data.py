@@ -49,6 +49,7 @@ class FlightClearance:
     holding_fix: str = ""
     vertical_speed: float | None = None   # assigned vertical speed (level cancelled)
     fuel_min: float | None = None         # estimate: last pilot report, burnt down
+    route: str = ""                       # route / direct fix to resume ("": none); kept over vectors
 
     def cleared_values(self) -> v1.ClearedValues:
         return v1.ClearedValues(
@@ -68,8 +69,12 @@ class FlightDataStore:
     def get(self, flight_id) -> FlightClearance | None:
         return self.records.get(flight_id)
 
-    def open(self, flight_id, altitude: float | None = None, speed_kt: float | None = None) -> FlightClearance:
-        record = FlightClearance(altitude=altitude, speed_kt=speed_kt)
+    def open(self, flight_id, altitude: float | None = None, speed_kt: float | None = None,
+             route: str = "") -> FlightClearance:
+        """A flight starts (keeps a fuel report that came before the activation)."""
+        previous = self.records.get(flight_id)
+        record = FlightClearance(altitude=altitude, speed_kt=speed_kt, route=route,
+                                 fuel_min=previous.fuel_min if previous is not None else None)
         self.records[flight_id] = record
         return record
 
@@ -104,7 +109,7 @@ class FlightDataStore:
             r.altitude, r.vertical_speed = None, value.vertical_speed_fpm
         elif kind == K.CMD_DIRECT_TO:
             r.nav, r.holding_fix, r.heading, r.turn_direction = "LNAV", "", None, None
-            r.direct_to = value.fix.identifier
+            r.direct_to = r.route = value.fix.identifier
         elif kind == K.CMD_HOLD:
             r.nav, r.holding_fix, r.heading = "HOLD", value.fix.identifier, None
             if value.speed_kt is not None:
@@ -122,12 +127,14 @@ class FlightDataStore:
 
         r = self._record(flight_id)
         if cleared.heading_deg is not None:
-            r.nav, r.holding_fix, r.direct_to = "HEADING", "", ""
+            # a position's vector replaces the flight's own navigation
+            r.nav, r.holding_fix, r.direct_to, r.route = "HEADING", "", "", ""
             r.heading, r.turn_direction = cleared.heading_deg, TURN[cleared.turn_direction]
         if cleared.holding_fix:
             r.nav, r.holding_fix, r.heading, r.direct_to = "HOLD", cleared.holding_fix, None, ""
         if cleared.direct_to:
             r.nav, r.direct_to, r.heading, r.holding_fix = "LNAV", cleared.direct_to, None, ""
+            r.route = cleared.direct_to
         if cleared.altitude_ft is not None:
             r.altitude, r.vertical_speed = cleared.altitude_ft, None
         if cleared.mach is not None:

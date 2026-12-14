@@ -28,13 +28,14 @@ class SpeedCommand(BaseCommand):
     ) -> None:
         if (self.ground_speed is None) == (self.mach is None):
             raise ValueError("Give either a speed in knots or a Mach number.")
-        aircraft = self.require_aircraft(world)
-        perf = aircraft.performance
+        flight = self.require_flight(world)
+        perf = flight.performance
 
         if self.mach is not None:
             if not 0.3 <= self.mach <= 2.0:
                 raise ValueError(f"Mach {self.mach:.2f} out of range.")
-            speed = mach_to_kt(self.mach, aircraft.state.location.altitude)
+            # true airspeed at the present level; without a track only the Mach range is checked
+            speed = 0.0 if flight.altitude_ft is None else mach_to_kt(self.mach, flight.altitude_ft)
         else:
             if self.ground_speed < 0.0:
                 raise ValueError("Ground speed must be non-negative.")
@@ -64,7 +65,7 @@ class ResumeCruiseCommand(BaseCommand):
     issuer: str | None = None
 
     def validate(self, world: World) -> None:
-        self.require_aircraft(world)
+        self.require_flight(world)
 
     def execute(self, world: World) -> None:
         aircraft = self.get_aircraft(world)

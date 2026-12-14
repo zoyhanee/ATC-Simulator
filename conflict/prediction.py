@@ -1,10 +1,12 @@
 """
-STCA input from the engine's observation (phase 0-2 slice D bridge).
+STCA input from the engine's observation.
 
-The STCA itself is part of the operational core (core/stca.py). Here the
-engine's observation - perceived states keyed by aircraft id (truth
-bridges T1/T2) - becomes STCA tracks, with the flight rules taken from
-the aircraft (T16). 0-3 feeds the STCA from the core tracks instead.
+The STCA itself is part of the operational core (core/stca.py). Since
+phase 0-3 the observation is built from the core's system tracks and
+flight data, and `observed_tracks` turns it into STCA tracks with the
+flight rules of the flight plans. `system_tracks` (aircraft list from
+the simulation, flight rules from the aircraft: truth bridge T16) is
+kept for scenarios without flight plans and for the TRUTH comparison.
 """
 
 from __future__ import annotations
@@ -19,6 +21,23 @@ from knowledge.aircraft import Aircraft
 
 # earlier name of the STCA track
 SystemTrack = StcaTrack
+
+
+def observed_tracks(observation, now: float, flight_rules_of) -> list[StcaTrack]:
+    """
+    STCA tracks of every flight in the observation, dead-reckoned over the
+    plot age plus the time since the observation; flight rules from the
+    core's flight data (`flight_rules_of(flight id)`).
+    """
+
+    tracks = []
+    quality = observation.quality or {}
+    for flight_id, state in observation.aircraft_states.items():
+        age = getattr(quality.get(flight_id), "age_s", 0.0) + max(0.0, now - observation.time)
+        if age > 0.0:
+            state = dead_reckon(state, age)
+        tracks.append(StcaTrack(flight_id, state, flight_rules_of(flight_id)))
+    return tracks
 
 
 def system_tracks(observation, aircraft: list[Aircraft], now: float) -> list[StcaTrack]:

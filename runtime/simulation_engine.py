@@ -188,6 +188,8 @@ class SimulationEngine:
         self.core.grant_scenario_authority(self.scenario)
         self.core.update_staffing(self.controllers)
         observation = self._run_controller()
+        if self.world.operations is not None:
+            self.world.operations.set_picture(observation)     # core air picture for validation
         # the core has this tick's inputs (coordination, plots, control inputs)
         self.events.time_sync(tick, now, v1.TickPhase.PHASE_INPUT_COMPLETE, "sim")
         self.core.process_commands()

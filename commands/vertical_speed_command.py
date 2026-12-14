@@ -24,7 +24,7 @@ class VerticalSpeedCommand(BaseCommand):
         self,
         world: World,
     ) -> None:
-        self.require_aircraft(world)
+        self.require_flight(world)
 
     def execute(self, world: World) -> None:
         aircraft = self.get_aircraft(world)

@@ -27,9 +27,9 @@ class AltitudeCommand(BaseCommand):
                 "Altitude must be non-negative."
             )
 
-        aircraft = self.require_aircraft(world)
+        flight = self.require_flight(world)
 
-        ceiling = aircraft.performance.service_ceiling_ft
+        ceiling = flight.performance.service_ceiling_ft
 
         if self.altitude > ceiling:
             raise ValueError(

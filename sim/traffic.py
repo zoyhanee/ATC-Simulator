@@ -93,8 +93,14 @@ class SimulatedTraffic:
         self.ops.coordination.send(world, K.CO_CLEARANCE, from_position=position, callsign=callsign,
                                    cleared=reported_clearance(heading, altitude, holding_fix, cruise_speed))
 
+    def activate(self, world, aircraft, **fields) -> None:
+        """CO_FLIGHT_ACTIVATED with the position where the flight starts (value / value2 = lat / lon)."""
+        location = aircraft.state.location
+        self.ops.coordination.send(world, K.CO_FLIGHT_ACTIVATED, value=location.latitude, value2=location.longitude,
+                                   **fields)
+
     def report_fuel(self, world, callsign: str, aircraft) -> None:
-        """The pilot reports the fuel (minutes) when the flight starts (Coordination CO_PILOT_REPORT)."""
+        """The pilot reports the fuel (minutes) as the flight starts, before its activation (CO_PILOT_REPORT)."""
         if aircraft.state.fuel_minutes is not None:
             self.ops.coordination.send(world, K.CO_PILOT_REPORT, callsign=callsign, value=aircraft.state.fuel_minutes,
                                        text="FUEL")
@@ -146,13 +152,13 @@ class SimulatedTraffic:
         )
         aircraft.nav_mode = NavMode.HOLD
         world.add_entity(aircraft)
-        # activated under the MOA's controller: already on its mission
-        self.ops.coordination.send(world, K.CO_FLIGHT_ACTIVATED, from_position=moa.controller_position,
-                                   callsign=sortie.callsign, base_id=sortie.base_id, moa_id=moa.identifier)
-        # the weapons controller's MOA work and the pilot's fuel report (core flight data, 0-3b)
+        # the pilot's fuel report, then activated under the MOA's controller: already on its mission
+        self.report_fuel(world, sortie.callsign, aircraft)
+        self.activate(world, aircraft, from_position=moa.controller_position, callsign=sortie.callsign,
+                      base_id=sortie.base_id, moa_id=moa.identifier)
+        # the weapons controller's MOA work (core flight data, 0-3b)
         self.report_clearance(world, moa.controller_position, sortie.callsign,
                               holding_fix=aircraft.holding.fix_id, cruise_speed=True)
-        self.report_fuel(world, sortie.callsign, aircraft)
 
     def spawn_sorties(self, world) -> None:
         from knowledge.aircraft_performance import get_performance
@@ -201,12 +207,12 @@ class SimulatedTraffic:
 
             # base departure control: airborne, then offered to the WAO
             dep = departure_position(base.identifier)
-            ops.coordination.send(world, K.CO_FLIGHT_ACTIVATED, from_position=dep, callsign=sortie.callsign,
-                                  base_id=base.identifier, text=runway or "")
-            # departure clearance (initial heading, climb limit, cruise) and the pilot's fuel (0-3b)
+            self.report_fuel(world, sortie.callsign, aircraft)
+            self.activate(world, aircraft, from_position=dep, callsign=sortie.callsign,
+                          base_id=base.identifier, text=runway or "")
+            # departure clearance: initial heading, climb limit, cruise (0-3b)
             self.report_clearance(world, dep, sortie.callsign, heading=heading, altitude=climb_limit,
                                   cruise_speed=True)
-            self.report_fuel(world, sortie.callsign, aircraft)
             to_position = sortie.handoff_chain[0] if transit and sortie.handoff_chain else base.wao_position
             ops.coordination.send(world, K.CO_HANDOFF_OFFER, from_position=dep, to_position=to_position,
                                   callsign=sortie.callsign)
@@ -258,8 +264,7 @@ class SimulatedTraffic:
             world.add_entity(aircraft)
             flight.spawned = True
             flight.aircraft_id = aircraft.id
-            ops.coordination.send(world, K.CO_FLIGHT_ACTIVATED, from_position=ACC_POSITION,
-                                  callsign=flight.callsign)
+            self.activate(world, aircraft, from_position=ACC_POSITION, callsign=flight.callsign)
 
     def complete_civil(self, world) -> None:
         ops = self.ops

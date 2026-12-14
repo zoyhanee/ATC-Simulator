@@ -37,6 +37,10 @@ class HandoffManager:
         if self._on_change:
             self._on_change(aircraft_id, owner)
 
+    def owners(self) -> dict[UUID, str]:
+        """Current owner of every flight under hand-off management."""
+        return {aircraft_id: record.owner for aircraft_id, record in self._records.items()}
+
     def owner(self, aircraft_id: UUID) -> str | None:
         record = self._records.get(aircraft_id)
         return record.owner if record else None

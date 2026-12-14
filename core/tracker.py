@@ -65,6 +65,7 @@ class RadarTracker:
     # Mode 3/A code -> callsign of the flight plans (core flight data)
     flight_plans: dict = field(default_factory=dict)
     _next_number: int = 1
+    _rotation_s: float = 0.0
 
     def reset(self) -> None:
         self.tracks.clear()
@@ -77,6 +78,11 @@ class RadarTracker:
     def set_sensors(self, statuses: list) -> None:
         for status in statuses:
             self._sites[(status.sac, status.sic)] = status.code
+            self._rotation_s = max(self._rotation_s, status.rotation_s)
+
+    def in_coverage(self, track: SystemTrack, time: float) -> bool:
+        """Plotted within the last antenna rotation (the slowest site's)."""
+        return time - track.plot_time <= self._rotation_s
 
     def sigma_at(self, range_nm: float) -> float:
         cross = range_nm * math.radians(self.azimuth_sigma_deg)

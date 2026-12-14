@@ -78,7 +78,15 @@ def assess(
 
 
 def assess_sortie(operations, sortie, aircraft, now: float) -> DivertAssessment:
-    """Assessment of an airborne sortie from its (true) state."""
+    """Assessment of an airborne sortie from a simulated aircraft's state (truth bridge T13, no report)."""
+    return assess_reported(operations, sortie, aircraft.state.fuel_minutes, aircraft.state.location, now)
+
+
+def assess_reported(operations, sortie, fuel_min: float | None, location: Location, now: float) -> DivertAssessment:
+    """
+    Assessment from what the core was told when the flight started: the
+    pilot's fuel report and the position the activating position reported.
+    """
     airspace = operations.airspace
     moa = airspace.moas.get(sortie.assigned_moa)
     base = airspace.bases.get(sortie.base_id)
@@ -87,7 +95,7 @@ def assess_sortie(operations, sortie, aircraft, now: float) -> DivertAssessment:
     else:
         remaining = sortie.mission_duration_s
     return assess(
-        kind=sortie.kind, aircraft_type=sortie.aircraft_type, fuel_min=aircraft.state.fuel_minutes,
-        location=aircraft.state.location, moa_entry=moa.entry.location if moa else None,
+        kind=sortie.kind, aircraft_type=sortie.aircraft_type, fuel_min=fuel_min,
+        location=location, moa_entry=moa.entry.location if moa else None,
         mission_remaining_s=remaining, home=base.location if base else None,
     )

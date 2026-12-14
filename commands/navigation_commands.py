@@ -26,7 +26,7 @@ class DirectToCommand(BaseCommand):
     issuer: str | None = None
 
     def validate(self, world: World) -> None:
-        self.require_aircraft(world)
+        self.require_flight(world)
 
     def execute(self, world: World) -> None:
         aircraft = self.get_aircraft(world)
@@ -45,9 +45,9 @@ class ResumeNavigationCommand(BaseCommand):
     issuer: str | None = None
 
     def validate(self, world: World) -> None:
-        aircraft = self.require_aircraft(world)
+        flight = self.require_flight(world)
 
-        if aircraft.navigation is None:
+        if not flight.has_route:
             raise ValueError("Aircraft has no navigation to resume.")
 
     def execute(self, world: World) -> None:
@@ -74,7 +74,7 @@ class HoldCommand(BaseCommand):
     issuer: str | None = None
 
     def validate(self, world: World) -> None:
-        self.require_aircraft(world)
+        self.require_flight(world)
 
         if self.leg_seconds <= 0:
             raise ValueError("Holding leg time must be positive.")

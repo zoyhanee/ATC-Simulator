@@ -8,9 +8,11 @@ from knowledge.aircraft import Aircraft
 from knowledge.aircraft_category import AircraftCategory
 from knowledge.geodesy import initial_bearing_deg
 from operations.adiz import build_adiz_zones, civil_identity_at, adiz_name_at
+from knowledge.aircraft_performance import get_performance
+from knowledge.flight_rules import FlightRules
 from operations.ssr import SsrCodes
 from core.flight_data import FlightDataStore
-from operations.cdcm import CDCM_CODES, CDCM_DUE_S, assess_sortie
+from operations.cdcm import assess_reported, CDCM_CODES, CDCM_DUE_S, assess_sortie
 from knowledge.location import Location
 from knowledge.waypoint import Waypoint
 from operations.airspace import MOA, Airspace
@@ -65,6 +67,14 @@ class CivilFlight:
     aircraft_id: UUID | None = None
     # copied to the aircraft's metadata (e.g. encounter_for)
     metadata: dict | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _ReportedFlight:
+    """A starting flight as reported to the core (position, pilot's fuel report)."""
+
+    location: Location
+    fuel_min: float | None
 
 
 @dataclass(slots=True)
@@ -195,6 +205,8 @@ class Operations:
         self.ssr = SsrCodes()
         # cleared values and fuel estimates of the flights (core flight data, phase 0-3b)
         self.flight_store = FlightDataStore()
+        # the core's air picture of the current tick (set_picture)
+        self.picture = None
         for sortie in sorted(self.sorties.values(), key=lambda s: (s.takeoff_time, s.callsign)):
             self.ssr.assign(sortie.callsign, military=True)
         for flight in sorted(self.civil_flights, key=lambda f: (f.spawn_time, f.callsign)):
@@ -218,6 +230,47 @@ class Operations:
     def aircraft_id_for(self, callsign: str) -> UUID:
         return uuid5(NAMESPACE_URL, f"atc-sim/{self.seed}/{callsign}")
 
+    def set_picture(self, observation) -> None:
+        """The core's air picture of this tick (system tracks + flight data), for command validation."""
+        self.picture = observation
+
+    def flight_view(self, aircraft_id: UUID):
+        """
+        What the core knows of a flight it manages, for validating a
+        command (commands.flight_view): performance of the planned type,
+        present level from the system track, route from the flight data.
+        None for a flight it does not manage or whose type it does not
+        know (live ADS-B traffic, aircraft without a flight plan).
+        """
+
+        from commands.flight_view import FlightView
+
+        if self.handoff.owner(aircraft_id) is None:
+            return None
+        sortie = self._sortie_by_aircraft.get(aircraft_id)
+        aircraft_type = sortie.aircraft_type if sortie is not None else None
+        if aircraft_type is None:
+            plan = next((f for f in self.civil_flights if f.aircraft_id == aircraft_id), None)
+            aircraft_type = plan.aircraft_type if plan is not None else None
+        if aircraft_type is None:
+            return None
+        picture = getattr(self, "picture", None)
+        seen = picture.aircraft_states.get(aircraft_id) if picture is not None else None
+        record = self.flight_store.get(aircraft_id)
+        return FlightView(
+            performance=get_performance(aircraft_type),
+            altitude_ft=seen.location.altitude if seen is not None else None,
+            has_route=record is not None and bool(record.route),
+        )
+
+    def flight_rules_of(self, aircraft_id: UUID) -> FlightRules:
+        """
+        Flight rules of a flight for the STCA. The flight plans carry none
+        yet: every flight is separated as IFR (as the simulated aircraft
+        are; a KT-1 VFR return is marked VFR only in its metadata).
+        """
+        return FlightRules.IFR
+
     def ssr_code_for(self, callsign: str) -> int:
         """Flight-plan SSR code of a flight (allocated now for a plan added later, e.g. an encounter)."""
         return self.ssr.assign(callsign, military=callsign in self.sorties)
@@ -227,6 +280,10 @@ class Operations:
 
     def callsign_for(self, aircraft_id: UUID) -> str:
         return self._callsigns.get(aircraft_id, str(aircraft_id)[:8])
+
+    def knows_callsign(self, aircraft_id: UUID) -> bool:
+        """The core has the flight's callsign (flight plan, live ADS-B identification)."""
+        return aircraft_id in self._callsigns
 
     def register_callsign(self, aircraft_id: UUID, callsign: str) -> None:
         self._callsigns[aircraft_id] = callsign
@@ -414,8 +471,9 @@ class Operations:
         self._callsigns[aircraft_id] = callsign
         self.identities[aircraft_id] = "F"
         self.flight_store.open(aircraft_id)
-        # truth bridge T13: the CDCM assessment reads the aircraft (fuel, performance)
-        aircraft = world.get_entity(aircraft_id)
+        # the CDCM assessment uses the pilot's fuel report and the reported position (phase 0-3c);
+        # without a reported position it reads the aircraft (truth bridge T13)
+        aircraft = self._reported_flight(world, aircraft_id, message)
         position = message.from_position
         moa = self.airspace.moas.get(message.moa_id)
         if moa is not None and position == moa.controller_position:
@@ -438,6 +496,21 @@ class Operations:
             formation_size=sortie.formation_size,
             planned_moa=sortie.planned_moa,
             runway=message.text or None,
+        )
+
+    def _reported_flight(self, world: World, aircraft_id: UUID, message):
+        """
+        What the core was told of a starting flight: position (value /
+        value2 of CO_FLIGHT_ACTIVATED) and the pilot's fuel report. Falls
+        back to the simulated aircraft when no position was reported (T13).
+        """
+
+        if message.value is None or message.value2 is None:
+            return world.get_entity(aircraft_id)
+        record = self.flight_store.get(aircraft_id)
+        return _ReportedFlight(
+            location=Location(latitude=message.value, longitude=message.value2),
+            fuel_min=record.fuel_min if record is not None else None,
         )
 
     def _occupant_activated(self, world: World, sortie: Sortie, aircraft_id: UUID, aircraft, moa: MOA) -> None:
@@ -472,7 +545,8 @@ class Operations:
             raise ValueError(f"no flight plan for {callsign}")
         self._callsigns[aircraft_id] = callsign
         # the flight plan's cruise level and speed (ACC's clearance)
-        self.flight_store.open(aircraft_id, altitude=flight.altitude_ft, speed_kt=flight.speed_kt)
+        self.flight_store.open(aircraft_id, altitude=flight.altitude_ft, speed_kt=flight.speed_kt,
+                               route="PLAN" if len(flight.route) >= 2 else "")
         # truth bridge T13: ADIZ identification from the aircraft's position
         self.identities[aircraft_id] = self.civil_identity_for(world.get_entity(aircraft_id))
         self.handoff.assign(aircraft_id, message.from_position)
@@ -832,8 +906,11 @@ class Operations:
         """The WAO of the departure base does the CDCM."""
         return self.airspace.position_for_base(sortie.base_id)
 
-    def _assess_cdcm(self, sortie: Sortie, aircraft: Aircraft) -> None:
-        result = assess_sortie(self, sortie, aircraft, self.now)
+    def _assess_cdcm(self, sortie: Sortie, aircraft) -> None:
+        if isinstance(aircraft, _ReportedFlight):
+            result = assess_reported(self, sortie, aircraft.fuel_min, aircraft.location, self.now)
+        else:
+            result = assess_sortie(self, sortie, aircraft, self.now)
         sortie.airborne_time = self.now
         sortie.cdcm_expected = result.code
         sortie.cdcm_margin_min = result.margin_min

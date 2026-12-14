@@ -80,6 +80,24 @@ class BaseCommand(ABC):
 
         return entity
 
+    def require_flight(self, world: World):
+        """
+        The flight as the core knows it (commands.flight_view): from the
+        core's data for a flight it manages, else from the simulated
+        aircraft (truth bridge T8).
+
+        :raises ValueError: when there is no such aircraft
+        """
+
+        from commands.flight_view import FlightView
+
+        operations = world.operations
+        if operations is not None:
+            view = operations.flight_view(self.aircraft_id)
+            if view is not None:
+                return view
+        return FlightView.of_aircraft(self.require_aircraft(world))
+
     @abstractmethod
     def validate(
         self,

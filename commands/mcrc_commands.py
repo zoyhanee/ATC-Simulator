@@ -27,7 +27,7 @@ class AcceptHandoffCommand(BaseCommand):
     requires_authority: ClassVar[bool] = False
 
     def validate(self, world: World) -> None:
-        self.require_aircraft(world)
+        self.require_flight(world)
         operations = _operations(world)
         if operations.handoff.offered_to(self.aircraft_id) != self.issuer:
             raise PermissionError("No hand-off offered to this position.")
@@ -47,7 +47,7 @@ class OfferHandoffCommand(BaseCommand):
     issuer: str | None = None
 
     def validate(self, world: World) -> None:
-        self.require_aircraft(world)
+        self.require_flight(world)
         operations = _operations(world)
         if operations.handoff.owner(self.aircraft_id) != self.issuer:
             raise PermissionError("Issuer does not own the aircraft.")
@@ -74,7 +74,7 @@ class ReassignMOACommand(BaseCommand):
     issuer: str | None = None
 
     def validate(self, world: World) -> None:
-        self.require_aircraft(world)
+        self.require_flight(world)
         operations = _operations(world)
         moa = operations.airspace.moas.get(self.moa_id)
         if moa is None:
@@ -124,7 +124,7 @@ class CommitCommand(BaseCommand):
         return self.target_id if isinstance(self.target_id, UUID) else UUID(str(self.target_id))
 
     def validate(self, world: World) -> None:
-        self.require_aircraft(world)
+        self.require_flight(world)
         operations = _operations(world)
         _commit_authority(operations, self.aircraft_id, self.issuer)
         if operations.identity_of(self.aircraft_id) != "I":
@@ -147,7 +147,7 @@ class CancelCommitCommand(BaseCommand):
     requires_authority: ClassVar[bool] = False
 
     def validate(self, world: World) -> None:
-        self.require_aircraft(world)
+        self.require_flight(world)
         operations = _operations(world)
         _commit_authority(operations, self.aircraft_id, self.issuer)
         if self.aircraft_id not in operations.commits:

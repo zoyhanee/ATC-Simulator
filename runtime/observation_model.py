@@ -205,8 +205,8 @@ class RadarNetworkObservationModel:
     site_geometry, sigma_at, sites) is unchanged. observe() builds the
     per-flight observation from the core's tracks (correlated by the SSR
     code) and the core's flight data (set_flight_data). Truth bridges
-    left: T1 for uncorrelated tracks, T3 (coverage), T4 (tracks of
-    removed aircraft dropped at once) - docs/architecture/21 section 5.
+    left: T1 for uncorrelated tracks, T4 (tracks of removed aircraft
+    dropped at once) - docs/architecture/21 section 5.
     """
 
     sites: tuple = ()
@@ -347,10 +347,9 @@ class RadarNetworkObservationModel:
                 turn_direction=None if cleared is None else cleared.turn_direction,
                 fuel_minutes=None if cleared is None else cleared.fuel_min,
             )
-            # T3: coverage from the simulated site geometry
             quality[aircraft_id] = TrackQuality(
                 "RADAR", time - track.plot_time, track.sigma_nm,
-                bool(self.generator.cached_covering(aircraft_id)), track.site, self.max_coast_s,
+                self.tracker.in_coverage(track, time), track.site, self.max_coast_s,
                 track.track_number, track.mode3a, track.callsign,
             )
         # T4: the tracks of aircraft that left the simulation go at once
