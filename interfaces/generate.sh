@@ -20,6 +20,7 @@ IDLPY="${IDLPY:-$(python3 -c 'import cyclonedds, glob, os; print(glob.glob(os.pa
 OUT="$HERE/generated/python"
 mkdir -p "$OUT"
 (cd "$OUT" && "$IDLC" -l "$IDLPY" "$HERE/atc.idl")
-find "$OUT" -name ".idlpy_manifest" -exec mv {} "${TMPDIR:-/tmp}/" \; 2>/dev/null || true
+# idlc 부산물(매니페스트·캐시)은 저장소에 두지 않는다
+find "$OUT" \( -name ".idlpy_manifest" -o -name "_atc.cache" \) -delete 2>/dev/null || true
 
 python3 "$HERE/check_roundtrip.py" "$OUT"

@@ -40,6 +40,16 @@ from operations.sortie import Sortie, SortieStatus
 K = v1.CoordinationKind
 
 
+def reported_clearance(heading: float | None = None, altitude: float | None = None, holding_fix: str = "",
+                       cruise_speed: bool = False, direct_to: str = "") -> v1.ClearedValues:
+    """ClearedValues of a position's clearance: only the values given change (IDL CO_CLEARANCE)."""
+    return v1.ClearedValues(
+        heading_deg=heading, turn_direction=v1.TurnDirection.TURN_SHORTEST, altitude_ft=altitude, speed_kt=None,
+        mach=None, vertical_speed_fpm=None, cruise_speed=cruise_speed, direct_to=direct_to,
+        holding_fix=holding_fix,
+    )
+
+
 class SimulatedTraffic:
     def __init__(self, operations):
         self.ops = operations
@@ -69,7 +79,25 @@ class SimulatedTraffic:
         # military: normal cruise speed (cruise Mach) until assigned
         aircraft.state.cruise_speed = True
         aircraft.state.fuel_minutes = perf.endurance_min
+        # the transponder replies with the flight plan's SSR code
+        aircraft.metadata["transponder_3a"] = self.ops.ssr_code_for(sortie.callsign)
         return aircraft
+
+    # ------------------------------------------------------------------
+    # Reports to the core's flight data (phase 0-3b)
+    # ------------------------------------------------------------------
+
+    def report_clearance(self, world, position: str, callsign: str, heading: float | None = None,
+                         altitude: float | None = None, holding_fix: str = "", cruise_speed: bool = False) -> None:
+        """A clearance a simulated position gave (Coordination CO_CLEARANCE)."""
+        self.ops.coordination.send(world, K.CO_CLEARANCE, from_position=position, callsign=callsign,
+                                   cleared=reported_clearance(heading, altitude, holding_fix, cruise_speed))
+
+    def report_fuel(self, world, callsign: str, aircraft) -> None:
+        """The pilot reports the fuel (minutes) when the flight starts (Coordination CO_PILOT_REPORT)."""
+        if aircraft.state.fuel_minutes is not None:
+            self.ops.coordination.send(world, K.CO_PILOT_REPORT, callsign=callsign, value=aircraft.state.fuel_minutes,
+                                       text="FUEL")
 
     def initial_occupants(self, world) -> None:
         """Sorties of other units already working in a MOA at scenario start."""
@@ -121,6 +149,10 @@ class SimulatedTraffic:
         # activated under the MOA's controller: already on its mission
         self.ops.coordination.send(world, K.CO_FLIGHT_ACTIVATED, from_position=moa.controller_position,
                                    callsign=sortie.callsign, base_id=sortie.base_id, moa_id=moa.identifier)
+        # the weapons controller's MOA work and the pilot's fuel report (core flight data, 0-3b)
+        self.report_clearance(world, moa.controller_position, sortie.callsign,
+                              holding_fix=aircraft.holding.fix_id, cruise_speed=True)
+        self.report_fuel(world, sortie.callsign, aircraft)
 
     def spawn_sorties(self, world) -> None:
         from knowledge.aircraft_performance import get_performance
@@ -171,6 +203,10 @@ class SimulatedTraffic:
             dep = departure_position(base.identifier)
             ops.coordination.send(world, K.CO_FLIGHT_ACTIVATED, from_position=dep, callsign=sortie.callsign,
                                   base_id=base.identifier, text=runway or "")
+            # departure clearance (initial heading, climb limit, cruise) and the pilot's fuel (0-3b)
+            self.report_clearance(world, dep, sortie.callsign, heading=heading, altitude=climb_limit,
+                                  cruise_speed=True)
+            self.report_fuel(world, sortie.callsign, aircraft)
             to_position = sortie.handoff_chain[0] if transit and sortie.handoff_chain else base.wao_position
             ops.coordination.send(world, K.CO_HANDOFF_OFFER, from_position=dep, to_position=to_position,
                                   callsign=sortie.callsign)
@@ -218,6 +254,7 @@ class SimulatedTraffic:
                 aircraft.metadata["origin"] = flight.origin
             if flight.metadata:
                 aircraft.metadata.update(flight.metadata)
+            aircraft.metadata["transponder_3a"] = ops.ssr_code_for(flight.callsign)
             world.add_entity(aircraft)
             flight.spawned = True
             flight.aircraft_id = aircraft.id

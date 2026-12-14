@@ -41,7 +41,13 @@ sim.radar_plots -> PlotBatch -> core.tracker, docs/architecture/21):
   covering site.
 * every plot (time, position, site, range / bearing from the site) is
   listed in last_plots after observe() - the console's track history.
-* flight data is exact, as above.
+* the core numbers its tracks and correlates them with the flight plans
+  by the SSR code (phase 0-3a); a correlated track is observed as its
+  flight.
+* flight data (cleared values, fuel) is the core's flight data
+  (core.flight_data, phase 0-3b), not a copy of the aircraft: a flight
+  on its route or in a hold has no selected heading, a flight without
+  flight data (live ADS-B traffic) none at all.
 """
 
 from __future__ import annotations
@@ -50,9 +56,10 @@ import math
 import random
 from collections import deque
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID
 
+from knowledge.aircraft_state import AircraftState
 from knowledge.geodesy import destination, distance_nm, initial_bearing_deg
 from knowledge.location import Location
 from sim.radar_plots import RadarPlot  # noqa: F401  (re-exported; the console's track history)
@@ -72,6 +79,9 @@ class TrackQuality:
     in_coverage: bool
     site: str | None = None      # radar site of the last plot (multi-radar)
     coast_s: float = 12.0        # dropped after this long without a plot
+    track_number: int = 0        # system track number (0: none)
+    mode3a: int = 0              # Mode 3/A code of the track (0: none)
+    callsign: str = ""           # correlated flight plan ("": uncorrelated)
 
     @property
     def confidence(self) -> float:
@@ -192,9 +202,11 @@ class RadarNetworkObservationModel:
         -> message bus -> core.tracker.RadarTracker -> system tracks
 
     The public API (observe, last_plots, covering, in_coverage,
-    site_geometry, sigma_at, sites) is unchanged. observe() turns the
-    core's tracks back into the per-aircraft observation through the
-    truth bridge T1-T4, removed in phase 0-3.
+    site_geometry, sigma_at, sites) is unchanged. observe() builds the
+    per-flight observation from the core's tracks (correlated by the SSR
+    code) and the core's flight data (set_flight_data). Truth bridges
+    left: T1 for uncorrelated tracks, T3 (coverage), T4 (tracks of
+    removed aircraft dropped at once) - docs/architecture/21 section 5.
     """
 
     sites: tuple = ()
@@ -229,7 +241,13 @@ class RadarNetworkObservationModel:
         if self.bus is None:
             self.bus = InProcessBus()
         self._plots_topic = topics.PLOTS
+        self._tracks_topic = topics.SYSTEM_TRACKS
         self._plots = self.bus.reader(topics.PLOTS)
+        self.flight_id = None
+        self.cleared_of = None
+        # tracks per observe() mapped through the flight plan / through the truth bridge T1
+        self.correlated = 0
+        self.uncorrelated = 0
 
     def attach_bus(self, bus) -> None:
         """Plots travel on the engine's bus (InProcessBus or DdsBus) instead of an own one."""
@@ -247,6 +265,7 @@ class RadarNetworkObservationModel:
         self.generator.reset()
         self.tracker.reset()
         self._plots.take()
+        self.correlated = self.uncorrelated = 0
 
     # -- geometry (simulated sites) --------------------------------------
 
@@ -266,34 +285,73 @@ class RadarNetworkObservationModel:
 
     # -- observation -----------------------------------------------------
 
+    def set_flight_data(self, flight_plans: dict | None, flight_id: Callable[[str], Any] | None,
+                        cleared_of: Callable[[Any], Any] | None = None) -> None:
+        """
+        Core flight data (phase 0-3): the flight plans' SSR codes
+        {code: callsign} and the core's flight id of a callsign for the
+        correlation (without them every track stays uncorrelated), and
+        the flight's cleared values / fuel estimate (core.flight_data:
+        cleared_of(flight id) -> FlightClearance or None).
+        """
+
+        self.tracker.set_flight_plans(flight_plans if flight_plans is not None else {})
+        self.flight_id = flight_id
+        self.cleared_of = cleared_of
+
+    def set_transponders(self, transponder: Callable[[Any], int | None] | None) -> None:
+        """Simulator side: the Mode 3/A code each simulated aircraft's transponder replies with."""
+        self.generator.transponder = transponder
+
     def observe(self, truth: dict, time: float):
         self.bus.publish(self._plots_topic, self.generator.generate(truth, time, tick=round(time)))
         for batch in self._plots.take():
             self.tracker.update(batch)
+        tick = round(time)
+        if self.bus.has_readers(self._tracks_topic):
+            self.bus.publish(self._tracks_topic, self.tracker.batch(tick, time))
 
-        # truth bridge, removed in 0-3 (docs/architecture/21 section 5)
+        # A correlated track is the flight of its plan (flight id from the core's flight data).
         observed, quality = {}, {}
         present = set()
-        for aircraft_id, state in truth.items():
+        for aircraft_id in truth:
             address = self.generator.address_of(aircraft_id)
-            if address is None:
+            if address is not None:
+                present.add(address)
+        flight_id = self.flight_id
+        for address, track in self.tracker.tracks.items():
+            if address not in present:
                 continue
-            present.add(address)
-            track = self.tracker.tracks.get(address)
-            if track is None:
+            if track.callsign and flight_id is not None:
+                aircraft_id = flight_id(track.callsign)
+                self.correlated += 1
+            else:
+                # T1 (uncorrelated tracks: live ADS-B traffic, scenarios without flight plans)
+                aircraft_id = self.generator.aircraft_of(address)
+                self.uncorrelated += 1
+            if aircraft_id not in truth:          # T4
                 continue
-            # T1: core track -> aircraft id; T2: flight data (cleared values, fuel) from the truth state
-            observed[aircraft_id] = replace(
-                state,
+            # surveillance from the track, cleared values and fuel from the core's flight data (0-3b);
+            # a flight without flight data (live ADS-B, scenarios without plans) shows none
+            cleared = self.cleared_of(aircraft_id) if self.cleared_of is not None else None
+            observed[aircraft_id] = AircraftState(
                 location=Location(track.latitude, track.longitude, track.altitude_ft),
                 heading=track.heading_deg,
                 ground_speed=track.ground_speed_kt,
                 vertical_speed=track.vertical_speed_fpm,
+                target_heading=None if cleared is None else cleared.heading,
+                target_altitude=None if cleared is None else cleared.altitude,
+                target_speed=None if cleared is None else cleared.speed_kt,
+                target_mach=None if cleared is None else cleared.mach,
+                cruise_speed=False if cleared is None else cleared.cruise_speed,
+                turn_direction=None if cleared is None else cleared.turn_direction,
+                fuel_minutes=None if cleared is None else cleared.fuel_min,
             )
             # T3: coverage from the simulated site geometry
             quality[aircraft_id] = TrackQuality(
                 "RADAR", time - track.plot_time, track.sigma_nm,
                 bool(self.generator.cached_covering(aircraft_id)), track.site, self.max_coast_s,
+                track.track_number, track.mode3a, track.callsign,
             )
         # T4: the tracks of aircraft that left the simulation go at once
         self.tracker.retain(present)

@@ -41,8 +41,11 @@ NAV = {"LNAV": v1.NavMode.NAV_LNAV, "HEADING": v1.NavMode.NAV_HEADING, "HOLD": v
 TURN = {None: v1.TurnDirection.TURN_SHORTEST, "L": v1.TurnDirection.TURN_LEFT, "R": v1.TurnDirection.TURN_RIGHT}
 
 
-def _cleared(aircraft) -> v1.ClearedValues:
-    # truth bridge T15: the cleared values are the aircraft's targets
+def _cleared(ops, aircraft) -> v1.ClearedValues:
+    # the core's flight data (phase 0-3b); a flight without it (live ADS-B): the aircraft's targets (T14)
+    record = ops.flight_store.get(aircraft.id)
+    if record is not None:
+        return record.cleared_values()
     state = aircraft.state
     return v1.ClearedValues(
         heading_deg=state.target_heading,
@@ -63,6 +66,7 @@ def strip_for(ops, aircraft) -> v1.FlightStrip:
     sortie = ops.sortie_for(aircraft_id)
     military = sortie is not None or aircraft.category == AircraftCategory.MILITARY
     commit = ops.commits.get(aircraft_id)
+    record = ops.flight_store.get(aircraft_id)
     strip = v1.FlightStrip(
         callsign=ops.callsign_for(aircraft_id),
         category=v1.Category.CAT_MILITARY if military else v1.Category.CAT_CIVIL,
@@ -79,8 +83,8 @@ def strip_for(ops, aircraft) -> v1.FlightStrip:
         offered_to=ops.handoff.offered_to(aircraft_id),
         offered_at_s=ops.handoff.offered_at(aircraft_id),
         next_position=ops.next_position(aircraft_id) if sortie is not None else None,
-        nav_mode=NAV[aircraft.nav_mode.value],
-        cleared=_cleared(aircraft),
+        nav_mode=NAV[record.nav if record is not None else aircraft.nav_mode.value],
+        cleared=_cleared(ops, aircraft),
         planned_moa=sortie.planned_moa if sortie is not None else "",
         assigned_moa=sortie.assigned_moa if sortie is not None else "",
         takeoff_time_s=sortie.takeoff_time if sortie is not None else 0.0,
@@ -93,7 +97,8 @@ def strip_for(ops, aircraft) -> v1.FlightStrip:
         destination=aircraft.metadata.get("destination") or "",
         cdcm_responsible=ops.cdcm_responsible(sortie) if sortie is not None else None,
         commit_target=ops.callsign_for(commit) if commit is not None else None,
-        fuel_minutes=aircraft.state.fuel_minutes,
+        # whole minutes: the strip changes once a minute, not every tick
+        fuel_minutes=None if record is None or record.fuel_min is None else float(round(record.fuel_min)),
     )
     return strip
 
@@ -140,6 +145,10 @@ class FlightDataPublisher:
 
     def publish(self, world, bus) -> None:
         if bus is None:
+            return
+        if not (bus.has_readers(topics.FLIGHT_STRIPS) or bus.has_readers(topics.MOA_BOARD)):
+            # nobody reads: skip building the messages; a reader joining later gets everything again
+            self._last.clear()
             return
         ops = self.ops
         for moa_id in ops.board.moa_ids():

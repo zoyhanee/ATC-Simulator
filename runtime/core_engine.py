@@ -384,6 +384,9 @@ class CoreEngine:
 
     def publish_flight_data(self) -> None:
         """End of tick: changed flight strips and MOA states (operations.flight_data)."""
+        store = getattr(self.world.operations, "flight_store", None)
+        if store is not None:
+            store.burn(self.clock.delta_time)       # fuel estimates (phase 0-3b)
         publish = getattr(self.world.operations, "publish_flight_data", None)
         if callable(publish):
             publish(self.world)

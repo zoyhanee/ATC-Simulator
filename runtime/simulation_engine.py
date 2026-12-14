@@ -253,6 +253,30 @@ class SimulationEngine:
             "seed": getattr(operations, "seed", None),
         })
         self.core.bind_operations()
+        self._bind_observation()
+
+    def _bind_observation(self) -> None:
+        """
+        Phase 0-3: the core tracker correlates by the flight plans' SSR
+        codes (core flight data); the plot generator gets each simulated
+        aircraft's transponder code (simulator side).
+        """
+
+        model = self.observation_model
+        if not callable(getattr(model, "set_flight_data", None)):
+            return
+        operations = self.world.operations
+        if operations is not None:
+            model.set_flight_data(operations.ssr.by_code, operations.aircraft_id_for, operations.flight_store.get)
+        else:
+            model.set_flight_data(None, None)
+        world = self.world
+
+        def transponder(aircraft_id):
+            entity = world.get_entity(aircraft_id)
+            return entity.metadata.get("transponder_3a") if entity is not None else None
+
+        model.set_transponders(transponder)
 
     def _initialize_controller(self) -> None:
         if not self.controllers:
@@ -366,6 +390,7 @@ class SimulationEngine:
                 self.world,
             )
             self.core.bind_operations()
+            self._bind_observation()
 
         for controller in self.controllers:
             reset = getattr(controller, "reset", None)

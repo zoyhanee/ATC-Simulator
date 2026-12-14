@@ -16,8 +16,12 @@ nothing from the simulator and never sees the ground truth.
   rate, rounded to 100 ft/min;
 * a track without a plot for max_coast_s is dropped.
 
-Tracks are filed under the plot's Mode S address until phase 0-3 brings
-system track numbers and flight-plan correlation.
+Plots are associated with tracks by their Mode S address. Each new track
+gets a system track number (1, 2, ... in initiation order), and is
+correlated with a flight plan by its Mode 3/A code (phase 0-3,
+docs/architecture/21 5.3): the flight-plan codes come from the core's
+flight data (set_flight_plans), a track whose code matches none - or
+without a code - stays uncorrelated (callsign "").
 """
 
 from __future__ import annotations
@@ -42,6 +46,11 @@ class SystemTrack:
     site: str | None              # code of the site of the last plot
     sigma_nm: float
     altitudes: deque              # (time, Mode C altitude) of recent plots
+    track_number: int = 0         # system track number
+    mode3a: int = 0               # last Mode 3/A code (0: none)
+    callsign: str = ""            # correlated flight plan ("": uncorrelated)
+    sac: int = 0                  # site of the last plot
+    sic: int = 0
 
 
 @dataclass
@@ -53,9 +62,17 @@ class RadarTracker:
     altitude_window_s: float = 20.0
     tracks: dict = field(default_factory=dict)      # Mode S address -> SystemTrack
     _sites: dict = field(default_factory=dict)      # (SAC, SIC) -> site code
+    # Mode 3/A code -> callsign of the flight plans (core flight data)
+    flight_plans: dict = field(default_factory=dict)
+    _next_number: int = 1
 
     def reset(self) -> None:
         self.tracks.clear()
+        self._next_number = 1
+
+    def set_flight_plans(self, codes: dict) -> None:
+        """Flight-plan SSR codes {code: callsign} used for correlation (a live mapping may be passed)."""
+        self.flight_plans = codes
 
     def set_sensors(self, statuses: list) -> None:
         for status in statuses:
@@ -85,6 +102,14 @@ class RadarTracker:
         time = batch.detect_time_s[i]
         altitude = float(batch.mode_c_ft[i])
         previous = self.tracks.get(address)
+        if previous is not None:
+            number = previous.track_number
+        else:
+            number = self._next_number
+            self._next_number = self._next_number % 9999 + 1
+        mode3a = batch.mode3a[i] if batch.valid[i] & v1.PLOT_MODE3A_VALID else 0
+        if not mode3a and previous is not None:
+            mode3a = previous.mode3a
         altitudes = previous.altitudes if previous is not None else deque()
         altitudes.append((time, altitude))
         while altitudes and altitudes[0][0] < time - self.altitude_window_s:
@@ -111,6 +136,34 @@ class RadarTracker:
             site=self._sites.get((batch.sac[i], batch.sic[i])),
             sigma_nm=self.sigma_at(batch.rho_nm[i]),
             altitudes=altitudes,
+            track_number=number,
+            mode3a=mode3a,
+            callsign=self.flight_plans.get(mode3a, "") if mode3a else "",
+            sac=batch.sac[i],
+            sic=batch.sic[i],
+        )
+
+    def batch(self, tick: int, time: float) -> v1.SystemTrackBatch:
+        """The system tracks as a SystemTrackBatch message (interfaces/atc.idl)."""
+        tracks = list(self.tracks.values())
+        return v1.SystemTrackBatch(
+            stamp=v1.Stamp(tick=tick, time_s=time),
+            track_number=[t.track_number for t in tracks],
+            callsign=[t.callsign for t in tracks],
+            mode3a=[t.mode3a for t in tracks],
+            mode_s=[t.address for t in tracks],
+            lat_deg=[t.latitude for t in tracks],
+            lon_deg=[t.longitude for t in tracks],
+            altitude_ft=[t.altitude_ft for t in tracks],
+            heading_deg=[t.heading_deg for t in tracks],
+            ground_speed_kt=[t.ground_speed_kt for t in tracks],
+            vertical_speed_fpm=[t.vertical_speed_fpm for t in tracks],
+            source=[v1.TrackSource.TRACK_RADAR.value for _ in tracks],
+            plot_age_s=[time - t.plot_time for t in tracks],
+            sigma_nm=[t.sigma_nm for t in tracks],
+            last_sac=[t.sac for t in tracks],
+            last_sic=[t.sic for t in tracks],
+            coast_s=[max(0.0, time - t.plot_time) for t in tracks],
         )
 
     def retain(self, addresses: set) -> None:

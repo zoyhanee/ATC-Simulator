@@ -33,6 +33,22 @@ K = v1.CoordinationKind
 class SimulatedPositions:
     def __init__(self, operations):
         self.ops = operations
+        # last vector reported per transit flight: (position, altitude)
+        self._vectors: dict[str, tuple] = {}
+
+    def _report_vector(self, world, owner: str, callsign: str, heading: float, altitude: float | None) -> None:
+        """
+        A simulated WAO / approach vectors a transit flight to its base:
+        reported to the core when the controlling position or the level
+        changes (the heading follows the bearing every tick; not reported).
+        """
+
+        key = (owner, altitude)
+        if self._vectors.get(callsign) == key:
+            return
+        self._vectors[callsign] = key
+        self.ops.traffic.report_clearance(world, owner, callsign, heading=heading, altitude=altitude,
+                                          cruise_speed=True)
 
     # ------------------------------------------------------------------
     # When a simulated position takes an aircraft
@@ -117,6 +133,8 @@ class SimulatedPositions:
             )
             aircraft.nav_mode = NavMode.HOLD
             aircraft.state.target_altitude = moa.mid_altitude_ft
+            ops.traffic.report_clearance(world, target, sortie.callsign, holding_fix=aircraft.holding.fix_id,
+                                         altitude=moa.mid_altitude_ft)
 
     def report_delays(self, world) -> None:
         """Scripted delays: the weapons controller reports the occupant will release the MOA later."""
@@ -230,6 +248,7 @@ class SimulatedPositions:
             aircraft.state.cruise_speed = True
             if owner.startswith("APP-"):
                 aircraft.state.target_altitude = 3000.0
+                self._report_vector(world, owner, sortie.callsign, bearing, 3000.0)
                 if distance <= 5.0:
                     world.remove_entity(aircraft.id)
                     ops.coordination.send(world, K.CO_FLIGHT_TERMINATED, from_position=owner,
@@ -237,6 +256,7 @@ class SimulatedPositions:
                 continue
             if aircraft.state.target_altitude is None or aircraft.state.target_altitude > 10000.0:
                 aircraft.state.target_altitude = vfr_altitude(bearing)
+            self._report_vector(world, owner, sortie.callsign, bearing, aircraft.state.target_altitude)
             next_position = ops.next_position(aircraft.id)
             if offered is None and next_position is not None and self.transit_ready_for(aircraft, next_position):
                 ops.coordination.send(world, K.CO_HANDOFF_OFFER, from_position=owner, to_position=next_position,

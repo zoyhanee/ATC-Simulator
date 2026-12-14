@@ -16,7 +16,7 @@ entered by the controller.
 Message fields: from_position = the position that sends it (the one that
 offers, accepts, reports); to_position = the receiving position of an
 offer; callsign = the flight; moa_id; value / value2 = times (s); text =
-a reason.
+a reason; cleared = a position's clearance (CO_CLEARANCE, phase 0-3b).
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ class CoordinationLink:
         value: float | None = None,
         value2: float | None = None,
         text: str = "",
+        cleared=None,
     ) -> None:
         """Send a coordination message; the core applies it at once (same process)."""
         if self.bus is None:
@@ -60,6 +61,7 @@ class CoordinationLink:
             stamp=v1.Stamp(tick=ops.tick, time_s=ops.now), kind=kind, origin=v1.Origin.ORIGIN_SIM,
             from_position=from_position or "", to_position=to_position or "", callsign=callsign or "",
             moa_id=moa_id or "", base_id=base_id or "", ssr_code=None, value=value, value2=value2, text=text or "",
+            cleared=cleared,
         ))
         for received in self._reader.take():
             self.stats[received.kind.name] += 1

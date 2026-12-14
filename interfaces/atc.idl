@@ -166,6 +166,23 @@ module v1 {
     @optional uint16 ssr_code;
   };
 
+  enum FlightStatus { FS_SCHEDULED, FS_DEPARTURE, FS_WAO, FS_WEAPONS_CONTROL, FS_HANDED_OFF, FS_COMPLETE };
+  enum NavMode      { NAV_LNAV, NAV_HEADING, NAV_HOLD };
+  enum TurnDirection { TURN_SHORTEST, TURN_LEFT, TURN_RIGHT };
+
+  // 관제 허가값. 코어 비행자료가 원천이다 (관측에서 복사하지 않는다).
+  @appendable struct ClearedValues {
+    @optional DegTrue    heading_deg;
+    TurnDirection        turn_direction;
+    @optional Feet       altitude_ft;
+    @optional Knots      speed_kt;
+    @optional double     mach;
+    @optional FeetPerMin vertical_speed_fpm;
+    boolean              cruise_speed;
+    string<16>           direct_to;      // fix id, 없으면 ""
+    string<16>           holding_fix;    // 없으면 ""
+  };
+
   enum CoordinationKind {
     CO_FLIGHT_ACTIVATED,     // 비행 시작 (이륙·구역 진입): from = 관제 포지션, base_id, text = 활주로;
                              // moa_id가 있고 from이 그 MOA 관제석이면 이미 MOA에서 임무 중
@@ -179,7 +196,9 @@ module v1 {
     CO_PILOT_REPORT,         // 조종사 보고 (예: 잔여 연료 value = 분)
     CO_ACTIVE_RUNWAY,        // base_id, text = 활주로
     CO_SURFACE_WIND,         // base_id, value = 방향(도), value2 = 속도(kt)
-    CO_IDENTITY_SET          // 식별 보고 (예: 다른 WAO의 CDCM): text = 식별 코드
+    CO_IDENTITY_SET,         // 식별 보고 (예: 다른 WAO의 CDCM): text = 식별 코드
+    CO_CLEARANCE             // 상대 포지션이 준 관제 허가 (0-3b): cleared. 있는 값만 바뀜
+                             // (heading이 있으면 HEADING, holding_fix가 있으면 체공, cruise_speed true면 순항 복귀)
   };
 
   // 훈련에서는 시뮬레이터가 상대 포지션을 맡아 보낸다.
@@ -197,6 +216,7 @@ module v1 {
     @optional double value;
     @optional double value2;
     string<64>       text;
+    @optional ClearedValues cleared;     // CO_CLEARANCE (0-3b, 끝에 추가)
   };
 
   // ------------------------------------------------------------------ 코어 출력
@@ -222,23 +242,6 @@ module v1 {
     sequence<uint8>    last_sac;
     sequence<uint8>    last_sic;
     sequence<double>   coast_s;
-  };
-
-  enum FlightStatus { FS_SCHEDULED, FS_DEPARTURE, FS_WAO, FS_WEAPONS_CONTROL, FS_HANDED_OFF, FS_COMPLETE };
-  enum NavMode      { NAV_LNAV, NAV_HEADING, NAV_HOLD };
-  enum TurnDirection { TURN_SHORTEST, TURN_LEFT, TURN_RIGHT };
-
-  // 관제 허가값. 코어 비행자료가 원천이다 (관측에서 복사하지 않는다).
-  @appendable struct ClearedValues {
-    @optional DegTrue    heading_deg;
-    TurnDirection        turn_direction;
-    @optional Feet       altitude_ft;
-    @optional Knots      speed_kt;
-    @optional double     mach;
-    @optional FeetPerMin vertical_speed_fpm;
-    boolean              cruise_speed;
-    string<16>           direct_to;      // fix id, 없으면 ""
-    string<16>           holding_fix;    // 없으면 ""
   };
 
   // 비행 스트립 (TrackInfo + Sortie + 비행자료). 호출부호마다 한 인스턴스,

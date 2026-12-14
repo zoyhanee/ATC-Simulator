@@ -79,6 +79,8 @@ class LockstepCore:
         self._time = bus.reader(topics.TIME)
         self._inputs = {topic: bus.reader(topic) for topic in input_topics}
         self._pending: list = []
+        # inputs already taken that belong to a later tick (stamped messages)
+        self._early: dict[str, list] = {topic: [] for topic in input_topics}
 
     def next_tick(self, timeout_s: float = 10.0) -> tuple[int, float, dict[str, list]]:
         """(tick, time, inputs per topic) of the next tick the simulator closed."""
@@ -89,10 +91,28 @@ class LockstepCore:
             self._pending.extend(m for m in marks if m.phase == INPUT_COMPLETE)
             if self._pending:
                 mark = self._pending.pop(0)
-                return mark.stamp.tick, mark.stamp.time_s, {t: r.take() for t, r in self._inputs.items()}
+                return mark.stamp.tick, mark.stamp.time_s, self._inputs_of(mark.stamp.tick)
             if time.monotonic() > end:
                 raise TimeoutError(f"no tick closed in {timeout_s} s")
             time.sleep(0.0002)
+
+    def _inputs_of(self, tick: int) -> dict[str, list]:
+        """
+        The inputs of `tick`. With the protocol (the simulator waits for
+        PHASE_TICK_DONE) only that tick's inputs are here; if the
+        simulator ran ahead, stamped inputs of later ticks are kept for
+        their own tick instead of being handed out early.
+        """
+
+        inputs = {}
+        for topic, reader in self._inputs.items():
+            now, later = [], []
+            for message in self._early[topic] + reader.take():
+                stamp = getattr(message, "stamp", None)
+                (later if stamp is not None and stamp.tick > tick else now).append(message)
+            self._early[topic] = later
+            inputs[topic] = now
+        return inputs
 
     def done(self, tick: int, time_s: float) -> None:
         _mark(self.bus, tick, time_s, TICK_DONE, self.sender)

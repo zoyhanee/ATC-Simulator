@@ -251,6 +251,10 @@ class ControlBoundary:
             message = entry[1]
             self.processor.check(command)
             if message.body.discriminator in FLIGHT_KINDS:
+                # core flight data follows the clearance it issues (phase 0-3b)
+                issued = getattr(self.world.operations, "issued_clearance", None)
+                if callable(issued):
+                    issued(command.aircraft_id, message)
                 self.bus.publish(topics.CLEARANCE, v1.ClearanceIssued(
                     stamp=self._stamp(), command_id=self.registry.peek_id(self.clock.tick), command=message))
                 for clearance in self._clearances.take():

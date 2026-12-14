@@ -40,7 +40,7 @@ def test_core_process_finishes_each_tick_before_the_next() -> None:
                 bus.publish(topics.COORDINATION, v1.Coordination(
                     stamp=v1.Stamp(tick=tick, time_s=float(tick)), kind=v1.CoordinationKind.CO_MOA_DELAY,
                     origin=v1.Origin.ORIGIN_SIM, from_position="WC-MOA 10", to_position="", callsign="X",
-                    moa_id="MOA 10", base_id="", ssr_code=None, value=tick * 10.0 + k, value2=None, text="",
+                    moa_id="MOA 10", base_id="", ssr_code=None, value=tick * 10.0 + k, value2=None, text="", cleared=None,
                 ))
             sim.input_complete(tick, float(tick))
             sim.wait_done(tick)
@@ -54,3 +54,28 @@ def test_core_process_finishes_each_tick_before_the_next() -> None:
     finally:
         if core.poll() is None:
             core.kill()
+
+
+def test_core_keeps_inputs_of_a_later_tick() -> None:
+    """A simulator running ahead (two ticks closed) must not hand tick 2's input to tick 1."""
+    from bus import InProcessBus, topics, v1
+    from bus.lockstep import LockstepCore, LockstepSimulator
+
+    bus = InProcessBus()
+    core = LockstepCore(bus, [topics.COORDINATION])
+    sim = LockstepSimulator(bus)
+
+    def coordination(tick):
+        return v1.Coordination(
+            stamp=v1.Stamp(tick=tick, time_s=float(tick)), kind=v1.CoordinationKind.CO_MOA_DELAY,
+            origin=v1.Origin.ORIGIN_SIM, from_position="WC-MOA 1", to_position="", callsign="",
+            moa_id="MOA 1", base_id="", ssr_code=None, value=float(tick), value2=None, text="", cleared=None,
+        )
+
+    for tick in (1, 2):
+        bus.publish(topics.COORDINATION, coordination(tick))
+        sim.input_complete(tick, float(tick))
+    tick, _t, inputs = core.next_tick(timeout_s=1.0)
+    assert tick == 1 and [m.value for m in inputs[topics.COORDINATION]] == [1.0]
+    tick, _t, inputs = core.next_tick(timeout_s=1.0)
+    assert tick == 2 and [m.value for m in inputs[topics.COORDINATION]] == [2.0]

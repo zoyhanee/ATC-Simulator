@@ -172,7 +172,7 @@ def test_flight_terminated_ends_the_flight() -> None:
 def test_unhandled_coordination_is_rejected() -> None:
     engine, ops, sortie = _offered_sortie()
     with pytest.raises(ValueError):
-        ops.coordination.send(engine.world, K.CO_PILOT_REPORT, callsign=sortie.callsign, value=30.0)
+        ops.coordination.send(engine.world, K.CO_SURFACE_WIND, base_id="DAEGU", value=270.0, value2=10.0)
 
 
 CORE_STATE_CALLS = {"accept", "offer", "assign", "remove", "occupy", "release", "delay", "reserve"}

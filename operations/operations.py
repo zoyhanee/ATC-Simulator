@@ -8,6 +8,8 @@ from knowledge.aircraft import Aircraft
 from knowledge.aircraft_category import AircraftCategory
 from knowledge.geodesy import initial_bearing_deg
 from operations.adiz import build_adiz_zones, civil_identity_at, adiz_name_at
+from operations.ssr import SsrCodes
+from core.flight_data import FlightDataStore
 from operations.cdcm import CDCM_CODES, CDCM_DUE_S, assess_sortie
 from knowledge.location import Location
 from knowledge.waypoint import Waypoint
@@ -188,6 +190,15 @@ class Operations:
         self.runways: dict[str, RunwayState] = {}
         # Commit: divert-capable asset -> target track
         self.commits: dict[UUID, UUID] = {}
+        # SSR codes of the flight plans (phase 0-3): the core correlates
+        # its system tracks with the plans by the transponder code
+        self.ssr = SsrCodes()
+        # cleared values and fuel estimates of the flights (core flight data, phase 0-3b)
+        self.flight_store = FlightDataStore()
+        for sortie in sorted(self.sorties.values(), key=lambda s: (s.takeoff_time, s.callsign)):
+            self.ssr.assign(sortie.callsign, military=True)
+        for flight in sorted(self.civil_flights, key=lambda f: (f.spawn_time, f.callsign)):
+            self.ssr.assign(flight.callsign, military=False)
         default_wind = SurfaceWind(0.0, 0.0)
         for base_id in airspace.bases:
             wind = (winds or {}).get(base_id, default_wind)
@@ -206,6 +217,10 @@ class Operations:
 
     def aircraft_id_for(self, callsign: str) -> UUID:
         return uuid5(NAMESPACE_URL, f"atc-sim/{self.seed}/{callsign}")
+
+    def ssr_code_for(self, callsign: str) -> int:
+        """Flight-plan SSR code of a flight (allocated now for a plan added later, e.g. an encounter)."""
+        return self.ssr.assign(callsign, military=callsign in self.sorties)
 
     def sortie_for(self, aircraft_id: UUID) -> Sortie | None:
         return self._sortie_by_aircraft.get(aircraft_id)
@@ -371,6 +386,12 @@ class Operations:
         elif kind == K.CO_IDENTITY_SET:
             self.set_identity(world, self._aircraft_of(message.callsign), message.text,
                               source=message.from_position)
+        elif kind == K.CO_CLEARANCE:
+            if message.cleared is not None:
+                self.flight_store.apply_reported(self._aircraft_of(message.callsign), message.cleared)
+        elif kind == K.CO_PILOT_REPORT:
+            if message.value is not None:
+                self.flight_store.report_fuel(self._aircraft_of(message.callsign), message.value)
         else:
             raise ValueError(f"unhandled coordination {kind}")
 
@@ -392,6 +413,7 @@ class Operations:
         self._sortie_by_aircraft[aircraft_id] = sortie
         self._callsigns[aircraft_id] = callsign
         self.identities[aircraft_id] = "F"
+        self.flight_store.open(aircraft_id)
         # truth bridge T13: the CDCM assessment reads the aircraft (fuel, performance)
         aircraft = world.get_entity(aircraft_id)
         position = message.from_position
@@ -449,6 +471,8 @@ class Operations:
         if flight is None:
             raise ValueError(f"no flight plan for {callsign}")
         self._callsigns[aircraft_id] = callsign
+        # the flight plan's cruise level and speed (ACC's clearance)
+        self.flight_store.open(aircraft_id, altitude=flight.altitude_ft, speed_kt=flight.speed_kt)
         # truth bridge T13: ADIZ identification from the aircraft's position
         self.identities[aircraft_id] = self.civil_identity_for(world.get_entity(aircraft_id))
         self.handoff.assign(aircraft_id, message.from_position)
@@ -540,7 +564,12 @@ class Operations:
             new_release_time=message.value,
         )
 
+    def issued_clearance(self, aircraft_id: UUID, command) -> None:
+        """A flight clearance the core issued (ClearanceIssued): the flight data follows it."""
+        self.flight_store.apply_clearance(aircraft_id, command)
+
     def _flight_terminated(self, world: World, message) -> None:
+        self.flight_store.close(self._aircraft_of(message.callsign))
         self.handoff.remove(self._aircraft_of(message.callsign))
         sortie = self.sorties.get(message.callsign)
         if sortie is not None:

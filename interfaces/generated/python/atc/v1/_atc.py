@@ -200,67 +200,6 @@ class PlannedFlight(idl.IdlStruct, typename="atc.v1.PlannedFlight"):
     ssr_code: Optional[types.uint16]
 
 @annotate.final
-class CoordinationKind(idl.IdlEnum, typename="atc.v1.CoordinationKind", default="CO_FLIGHT_ACTIVATED"):
-    CO_FLIGHT_ACTIVATED = auto()
-    CO_FLIGHT_TERMINATED = auto()
-    CO_HANDOFF_OFFER = auto()
-    CO_HANDOFF_ACCEPT = auto()
-    CO_MOA_DELAY = auto()
-    CO_MOA_RELEASED = auto()
-    CO_MISSION_STARTED = auto()
-    CO_MISSION_COMPLETED = auto()
-    CO_PILOT_REPORT = auto()
-    CO_ACTIVE_RUNWAY = auto()
-    CO_SURFACE_WIND = auto()
-    CO_IDENTITY_SET = auto()
-
-@dataclass
-@annotate.appendable
-@annotate.autoid("sequential")
-class Coordination(idl.IdlStruct, typename="atc.v1.Coordination"):
-    stamp: 'atc.v1.Stamp'
-    kind: 'atc.v1.CoordinationKind'
-    origin: 'atc.v1.Origin'
-    from_position: 'atc.v1.PositionId'
-    to_position: 'atc.v1.PositionId'
-    callsign: 'atc.v1.Callsign'
-    moa_id: 'atc.v1.MoaId'
-    base_id: 'atc.v1.BaseId'
-    ssr_code: Optional[types.uint16]
-    value: Optional[types.float64]
-    value2: Optional[types.float64]
-    text: types.bounded_str[64]
-
-@annotate.final
-class TrackSource(idl.IdlEnum, typename="atc.v1.TrackSource", default="TRACK_RADAR"):
-    TRACK_RADAR = auto()
-    TRACK_ADSB = auto()
-    TRACK_FUSED = auto()
-    TRACK_IDEAL = auto()
-
-@dataclass
-@annotate.appendable
-@annotate.autoid("sequential")
-class SystemTrackBatch(idl.IdlStruct, typename="atc.v1.SystemTrackBatch"):
-    stamp: 'atc.v1.Stamp'
-    track_number: types.sequence[types.uint32]
-    callsign: types.sequence['atc.v1.Callsign']
-    mode3a: types.sequence[types.uint16]
-    mode_s: types.sequence[types.uint32]
-    lat_deg: types.sequence[types.float64]
-    lon_deg: types.sequence[types.float64]
-    altitude_ft: types.sequence[types.float64]
-    heading_deg: types.sequence[types.float64]
-    ground_speed_kt: types.sequence[types.float64]
-    vertical_speed_fpm: types.sequence[types.float64]
-    source: types.sequence[types.uint8]
-    plot_age_s: types.sequence[types.float64]
-    sigma_nm: types.sequence[types.float64]
-    last_sac: types.sequence[types.uint8]
-    last_sic: types.sequence[types.uint8]
-    coast_s: types.sequence[types.float64]
-
-@annotate.final
 class FlightStatus(idl.IdlEnum, typename="atc.v1.FlightStatus", default="FS_SCHEDULED"):
     FS_SCHEDULED = auto()
     FS_DEPARTURE = auto()
@@ -292,6 +231,69 @@ class ClearedValues(idl.IdlStruct, typename="atc.v1.ClearedValues"):
     cruise_speed: bool
     direct_to: types.bounded_str[16]
     holding_fix: types.bounded_str[16]
+
+@annotate.final
+class CoordinationKind(idl.IdlEnum, typename="atc.v1.CoordinationKind", default="CO_FLIGHT_ACTIVATED"):
+    CO_FLIGHT_ACTIVATED = auto()
+    CO_FLIGHT_TERMINATED = auto()
+    CO_HANDOFF_OFFER = auto()
+    CO_HANDOFF_ACCEPT = auto()
+    CO_MOA_DELAY = auto()
+    CO_MOA_RELEASED = auto()
+    CO_MISSION_STARTED = auto()
+    CO_MISSION_COMPLETED = auto()
+    CO_PILOT_REPORT = auto()
+    CO_ACTIVE_RUNWAY = auto()
+    CO_SURFACE_WIND = auto()
+    CO_IDENTITY_SET = auto()
+    CO_CLEARANCE = auto()
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class Coordination(idl.IdlStruct, typename="atc.v1.Coordination"):
+    stamp: 'atc.v1.Stamp'
+    kind: 'atc.v1.CoordinationKind'
+    origin: 'atc.v1.Origin'
+    from_position: 'atc.v1.PositionId'
+    to_position: 'atc.v1.PositionId'
+    callsign: 'atc.v1.Callsign'
+    moa_id: 'atc.v1.MoaId'
+    base_id: 'atc.v1.BaseId'
+    ssr_code: Optional[types.uint16]
+    value: Optional[types.float64]
+    value2: Optional[types.float64]
+    text: types.bounded_str[64]
+    cleared: Optional['atc.v1.ClearedValues']
+
+@annotate.final
+class TrackSource(idl.IdlEnum, typename="atc.v1.TrackSource", default="TRACK_RADAR"):
+    TRACK_RADAR = auto()
+    TRACK_ADSB = auto()
+    TRACK_FUSED = auto()
+    TRACK_IDEAL = auto()
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class SystemTrackBatch(idl.IdlStruct, typename="atc.v1.SystemTrackBatch"):
+    stamp: 'atc.v1.Stamp'
+    track_number: types.sequence[types.uint32]
+    callsign: types.sequence['atc.v1.Callsign']
+    mode3a: types.sequence[types.uint16]
+    mode_s: types.sequence[types.uint32]
+    lat_deg: types.sequence[types.float64]
+    lon_deg: types.sequence[types.float64]
+    altitude_ft: types.sequence[types.float64]
+    heading_deg: types.sequence[types.float64]
+    ground_speed_kt: types.sequence[types.float64]
+    vertical_speed_fpm: types.sequence[types.float64]
+    source: types.sequence[types.uint8]
+    plot_age_s: types.sequence[types.float64]
+    sigma_nm: types.sequence[types.float64]
+    last_sac: types.sequence[types.uint8]
+    last_sic: types.sequence[types.uint8]
+    coast_s: types.sequence[types.float64]
 
 
 @dataclass

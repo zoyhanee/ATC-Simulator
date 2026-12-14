@@ -29,6 +29,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
+from typing import Callable
 from uuid import UUID
 
 from bus import v1
@@ -83,6 +84,9 @@ class RadarPlotGenerator:
     _sweeps: dict = field(default_factory=dict)     # id -> {site index: last sweep}
     _tracked: dict = field(default_factory=dict)    # id -> time of its last plot (core track exists)
     _addresses: dict = field(default_factory=dict)  # id -> Mode S address
+    _by_address: dict = field(default_factory=dict) # Mode S address -> id
+    # aircraft id -> Mode 3/A code its transponder replies with (None: no code), set by the simulator
+    transponder: Callable[[UUID], int | None] | None = None
 
     def __post_init__(self) -> None:
         self._locations = [Location(s.latitude, s.longitude) for s in self.sites]
@@ -92,6 +96,7 @@ class RadarPlotGenerator:
         self._sweeps.clear()
         self._tracked.clear()
         self._addresses.clear()
+        self._by_address.clear()
         self.last_plots = []
 
     # -- sites -----------------------------------------------------------
@@ -137,6 +142,10 @@ class RadarPlotGenerator:
     def address_of(self, aircraft_id: UUID) -> int | None:
         return self._addresses.get(aircraft_id)
 
+    def aircraft_of(self, address: int) -> UUID | None:
+        """Truth bridge T1 for uncorrelated tracks (no flight plan): the simulated aircraft of a Mode S address."""
+        return self._by_address.get(address)
+
     # -- plots -----------------------------------------------------------
 
     def _plot(self, aircraft_id: UUID, state, index: int, sweep: int, time: float):
@@ -158,7 +167,10 @@ class RadarPlotGenerator:
 
     def _emit(self, cols: _Columns, aircraft_id: UUID, state, index: int, made) -> None:
         plot, heading, speed, range_nm, bearing = made
-        address = self._addresses.setdefault(aircraft_id, SIM_ADDRESS_BASE + len(self._addresses))
+        address = self._addresses.get(aircraft_id)
+        if address is None:
+            address = self._addresses[aircraft_id] = SIM_ADDRESS_BASE + len(self._addresses)
+            self._by_address[address] = aircraft_id
         cols.sac.append(self.sac)
         cols.sic.append(self.sic_of(index))
         cols.detect_time_s.append(plot.time)
@@ -166,10 +178,11 @@ class RadarPlotGenerator:
         cols.theta_deg.append(bearing)
         cols.lat_deg.append(plot.latitude)
         cols.lon_deg.append(plot.longitude)
-        cols.mode3a.append(0)
+        code = self.transponder(aircraft_id) if self.transponder is not None else None
+        cols.mode3a.append(code or 0)
         cols.mode_c_ft.append(int(plot.altitude_ft))
         cols.mode_s.append(address)
-        cols.valid.append(v1.PLOT_MODEC_VALID | v1.PLOT_MODES_VALID)
+        cols.valid.append(v1.PLOT_MODEC_VALID | v1.PLOT_MODES_VALID | (v1.PLOT_MODE3A_VALID if code else 0))
         cols.heading_deg.append(heading)
         cols.ground_speed_kt.append(speed)
         cols.vertical_rate_fpm.append(state.vertical_speed)
