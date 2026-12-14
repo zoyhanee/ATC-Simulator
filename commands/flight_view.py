@@ -6,9 +6,9 @@ For a flight the core manages (flight plan, hand-off record) the view
 comes from the core's own data: the type's performance from the flight
 plan, the present level from the system track, whether the flight has a
 route or a direct clearance it can resume from the core's flight data.
-For anything else (an aircraft without a flight plan, a live ADS-B track
-of unknown type, the legacy scenarios) it is read from the simulated
-aircraft, as before.
+Live ADS-B traffic counts as managed (its type from the feed, phase
+0-3e). For anything else (an aircraft without a flight plan, the legacy
+scenarios) it is read from the simulated aircraft, as before.
 """
 
 from __future__ import annotations

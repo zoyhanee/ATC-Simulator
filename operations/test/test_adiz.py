@@ -63,7 +63,7 @@ def _civil(world, ops, lat, lon, heading=270.0):
     world.add_entity(aircraft)
     ops.handoff.assign(aircraft.id, "ACC")
     ops.register_callsign(aircraft.id, aircraft.callsign)
-    ops.identities[aircraft.id] = ops.civil_identity_for(aircraft)
+    ops.identities[aircraft.id] = civil_identity_at(ops.adiz_zones, aircraft.state.location, None, aircraft.callsign)
     return aircraft
 
 
@@ -88,6 +88,8 @@ def test_manual_identity_is_kept_until_auto() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     world, ops = engine.world, engine.world.operations
     aircraft = _civil(world, ops, 37.0, 127.0)
+    ops.civil_flights.append(CivilFlight(aircraft.callsign, "A320", 0.0, [], 33000.0, 480.0,
+                                         spawned=True, aircraft_id=aircraft.id))
     assert ops.identity_of(aircraft.id) == "F"
     engine.submit_command(SetIdentityCommand(aircraft_id=aircraft.id, code="S", issuer="WAO1"))
     for _ in range(20):
@@ -97,3 +99,30 @@ def test_manual_identity_is_kept_until_auto() -> None:
     engine.tick()
     assert ops.identity_of(aircraft.id) == "F"
     assert aircraft.id not in ops.manual_identities
+
+
+def test_auto_identification_after_a_manual_id_uses_the_system_track() -> None:
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    world, ops = engine.world, engine.world.operations
+    aircraft = _civil(world, ops, 37.0, 127.0)
+    ops.civil_flights.append(CivilFlight(aircraft.callsign, "A320", 0.0, [], 33000.0, 480.0,
+                                         spawned=True, aircraft_id=aircraft.id))
+    engine.submit_command(SetIdentityCommand(aircraft_id=aircraft.id, code="S", issuer="WAO1"))
+    for _ in range(20):
+        engine.tick()
+    # the aircraft (truth) moves into JADIZ; the core's track is still in KADIZ
+    aircraft.state.location = Location(36.3, 131.5, 33000)
+    ops.clear_manual_identity(world, aircraft.id, "WAO1")
+    assert ops.identity_of(aircraft.id) == "F"
+
+
+def test_a_flight_the_core_does_not_know_keeps_its_identity_on_auto() -> None:
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    world, ops = engine.world, engine.world.operations
+    aircraft = _civil(world, ops, 36.3, 131.5)                  # in JADIZ; no flight plan, no ADS-B flight
+    for _ in range(20):
+        engine.tick()
+    assert ops.picture.aircraft_states.get(aircraft.id) is not None   # it has a system track
+    ops.set_identity(world, aircraft.id, "S", source="WAO1")
+    ops.clear_manual_identity(world, aircraft.id, "WAO1")
+    assert ops.identity_of(aircraft.id) == "S" and aircraft.id not in ops.manual_identities

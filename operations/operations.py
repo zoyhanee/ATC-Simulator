@@ -6,7 +6,6 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from bus import InProcessBus, v1
 from core.flight_data import FlightDataStore
 from knowledge.aircraft import Aircraft
-from knowledge.aircraft_category import AircraftCategory
 from knowledge.aircraft_performance import get_performance
 from knowledge.flight_rules import FlightRules
 from knowledge.geodesy import initial_bearing_deg
@@ -15,7 +14,7 @@ from knowledge.waypoint import Waypoint
 from operations.adiz import adiz_name_at, build_adiz_zones, civil_identity_at
 from operations.adsb import AdsbFlights
 from operations.airspace import MOA, Airspace
-from operations.cdcm import CDCM_CODES, CDCM_DUE_S, assess_reported, assess_sortie
+from operations.cdcm import CDCM_CODES, CDCM_DUE_S, assess_reported
 from operations.coordination import CoordinationLink
 from operations.flight_data import NAV_CODE, FlightDataPublisher, civil_plan_of, strip_fields, strip_for
 from operations.flight_plans import FlightPlanInbox
@@ -78,7 +77,7 @@ class CivilFlight:
 class _ReportedFlight:
     """A starting flight as reported to the core (position, pilot's fuel report)."""
 
-    location: Location
+    location: Location | None
     fuel_min: float | None
 
 
@@ -255,8 +254,9 @@ class Operations:
         What the core knows of a flight it manages, for validating a
         command (commands.flight_view): performance of the planned type,
         present level from the system track, route from the flight data.
-        None for a flight it does not manage or whose type it does not
-        know (live ADS-B traffic, aircraft without a flight plan).
+        The type is the sortie's, the civil plan's or, for live ADS-B
+        traffic, the feed's. None for a flight it does not manage
+        (an aircraft without a flight plan, the legacy scenarios).
         """
 
         from commands.flight_view import FlightView
@@ -268,6 +268,9 @@ class Operations:
         if aircraft_type is None:
             plan = next((f for f in self.civil_flights if f.aircraft_id == aircraft_id), None)
             aircraft_type = plan.aircraft_type if plan is not None else None
+        if aircraft_type is None:
+            adsb = self.adsb.get(aircraft_id)        # the feed's type ("" -> the default airliner, phase 0-3e)
+            aircraft_type = adsb.aircraft_type if adsb is not None else None
         if aircraft_type is None:
             return None
         picture = getattr(self, "picture", None)
@@ -347,27 +350,21 @@ class Operations:
         self, world: World, aircraft_id: UUID, source: str | None = None
     ) -> None:
         """
-        Return a track to automatic identification (civil: ADIZ based).
+        Return a track to automatic identification (civil: ADIZ based, at
+        the system track's position in the core's air picture, phase 0-3e).
         """
 
         self.manual_identities.discard(aircraft_id)
-        aircraft = world.get_entity(aircraft_id)
-        if isinstance(aircraft, Aircraft) and aircraft.category == AircraftCategory.CIVIL:
-            self.set_identity(
-                world, aircraft_id, self.civil_identity_for(aircraft),
-                source=source, auto=True, adiz=self.adiz_of(aircraft),
-            )
-
-    def civil_identity_for(self, aircraft: Aircraft) -> str:
-        return civil_identity_at(
-            self.adiz_zones,
-            aircraft.state.location,
-            aircraft.metadata.get("adsb_hex"),
-            aircraft.callsign,
+        civil = next(((hex_id, callsign) for flight_id, hex_id, callsign in self._civil_tracks()
+                      if flight_id == aircraft_id), None)
+        state = self.picture.aircraft_states.get(aircraft_id) if self.picture is not None else None
+        if civil is None or state is None:
+            return                      # not a civil flight the core knows, or no track yet (the ADIZ check sets it)
+        hex_id, callsign = civil
+        self.set_identity(
+            world, aircraft_id, civil_identity_at(self.adiz_zones, state.location, hex_id, callsign),
+            source=source, auto=True, adiz=adiz_name_at(self.adiz_zones, state.location),
         )
-
-    def adiz_of(self, aircraft: Aircraft) -> str | None:
-        return adiz_name_at(self.adiz_zones, aircraft.state.location)
 
     def _civil_tracks(self):
         """
@@ -515,16 +512,15 @@ class Operations:
         self._callsigns[aircraft_id] = callsign
         self.identities[aircraft_id] = "F"
         self.flight_store.open(aircraft_id)
-        # the CDCM assessment uses the pilot's fuel report and the reported position (phase 0-3c);
-        # without a reported position it reads the aircraft (truth bridge T13)
-        aircraft = self._reported_flight(world, aircraft_id, message)
+        # the CDCM assessment uses the pilot's fuel report and the reported position (phase 0-3c)
+        reported = self._reported_flight(aircraft_id, message)
         position = message.from_position
         moa = self.airspace.moas.get(message.moa_id)
         if moa is not None and position == moa.controller_position:
-            self._occupant_activated(world, sortie, aircraft_id, aircraft, moa)
+            self._occupant_activated(world, sortie, aircraft_id, reported, moa)
             return
 
-        self._assess_cdcm(sortie, aircraft)
+        self._assess_cdcm(sortie, reported)
         self.handoff.assign(aircraft_id, position)
         sortie.status = SortieStatus.DEPARTURE
         if sortie.kind != "TRANSIT":
@@ -542,29 +538,30 @@ class Operations:
             runway=message.text or None,
         )
 
-    def _reported_flight(self, world: World, aircraft_id: UUID, message):
+    def _reported_flight(self, aircraft_id: UUID, message) -> _ReportedFlight:
         """
         What the core was told of a starting flight: position (value /
-        value2 of CO_FLIGHT_ACTIVATED) and the pilot's fuel report. Falls
-        back to the simulated aircraft when no position was reported (T13).
+        value2 of CO_FLIGHT_ACTIVATED) and the pilot's fuel report. A
+        flight started without a position has none (phase 0-3e).
         """
 
-        if message.value is None or message.value2 is None:
-            return world.get_entity(aircraft_id)
+        reported = message.value is not None and message.value2 is not None
         record = self.flight_store.get(aircraft_id)
         return _ReportedFlight(
-            location=Location(latitude=message.value, longitude=message.value2),
+            location=Location(latitude=message.value, longitude=message.value2) if reported else None,
             fuel_min=record.fuel_min if record is not None else None,
         )
 
-    def _occupant_activated(self, world: World, sortie: Sortie, aircraft_id: UUID, aircraft, moa: MOA) -> None:
+    def _occupant_activated(
+        self, world: World, sortie: Sortie, aircraft_id: UUID, reported: _ReportedFlight, moa: MOA,
+    ) -> None:
         self.handoff.assign(aircraft_id, moa.controller_position)
         release = sortie.occupant_release_time
         if release is None:
             release = max(self.now, sortie.takeoff_time) + sortie.mission_duration_s
             sortie.occupant_release_time = release
         # another unit's sortie already on its mission: CDCM done
-        self._assess_cdcm(sortie, aircraft)
+        self._assess_cdcm(sortie, reported)
         self.identities[aircraft_id] = sortie.cdcm_expected or "F"
         sortie.cdcm_code, sortie.cdcm_time, sortie.cdcm_by = sortie.cdcm_expected, self.now, "SIM"
         self.board.occupy(moa.identifier, sortie.callsign, release)
@@ -591,12 +588,13 @@ class Operations:
         # the flight plan's cruise level and speed (ACC's clearance)
         self.flight_store.open(aircraft_id, altitude=flight.altitude_ft, speed_kt=flight.speed_kt,
                                route="PLAN" if len(flight.route) >= 2 else "")
-        # ADIZ identification at the reported entry position (phase 0-3d; T13 without one)
+        # ADIZ identification at the reported entry position (phase 0-3d); without one the
+        # flight stays unknown until the ADIZ check finds its track (phase 0-3e)
         if message.value is not None and message.value2 is not None:
             entry = Location(latitude=message.value, longitude=message.value2)
             self.identities[aircraft_id] = civil_identity_at(self.adiz_zones, entry, None, callsign)
         else:
-            self.identities[aircraft_id] = self.civil_identity_for(world.get_entity(aircraft_id))
+            self.identities[aircraft_id] = "U"
         self.handoff.assign(aircraft_id, message.from_position)
         extra = {"encounter_for": flight.metadata["encounter_for"]} \
             if flight.metadata and flight.metadata.get("encounter_for") else {}
@@ -959,11 +957,8 @@ class Operations:
         """The WAO of the departure base does the CDCM."""
         return self.airspace.position_for_base(sortie.base_id)
 
-    def _assess_cdcm(self, sortie: Sortie, aircraft) -> None:
-        if isinstance(aircraft, _ReportedFlight):
-            result = assess_reported(self, sortie, aircraft.fuel_min, aircraft.location, self.now)
-        else:
-            result = assess_sortie(self, sortie, aircraft, self.now)
+    def _assess_cdcm(self, sortie: Sortie, flight: _ReportedFlight) -> None:
+        result = assess_reported(self, sortie, flight.fuel_min, flight.location, self.now)
         sortie.airborne_time = self.now
         sortie.cdcm_expected = result.code
         sortie.cdcm_margin_min = result.margin_min

@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from bus import topics, v1
+from knowledge.aircraft_performance import get_performance
 from knowledge.location import Location
 from operations.adiz import civil_identity_at
 from operations.adsb import flight_id
@@ -161,3 +162,10 @@ def test_the_data_block_of_an_adsb_flight_comes_from_its_messages(ops) -> None:
     assert info.report_time == round(ops.now - 2.0, 3) and info.fuel_minutes is None
     assert ops.track_info(flight_id("71c018")).origin is None and routes.asked == ["KAL018"]
     assert ops.track_info(uuid4()) is None                   # a flight the core does not know
+
+
+def test_commands_to_an_adsb_flight_are_checked_against_the_feed_type(ops) -> None:
+    ops, world = ops
+    report(ops, world, hex_id="71c019", callsign="KAL019")
+    view = ops.flight_view(flight_id("71c019"))
+    assert view.performance is get_performance("B77W") and not view.has_route

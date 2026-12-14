@@ -35,6 +35,9 @@ def test_assessment() -> None:
     assert _assess(kind="TRANSIT").code == "A"
     assert _assess(kind="TEST").code == "A"
     assert set(long.breakdown) == {"fuel_min", "to_moa_min", "mission_min", "rtb_min", "reserve_min"}
+    unplaced = assess(kind="MOA", aircraft_type="F15K", fuel_min=110.0, location=None, moa_entry=MOA,
+                      mission_remaining_s=2400.0, home=BASE)
+    assert (unplaced.code, unplaced.reason) == ("A", "no position reported")   # never the aircraft (phase 0-3e)
 
 
 def _session():

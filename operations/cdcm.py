@@ -50,7 +50,7 @@ def assess(
     kind: str,
     aircraft_type: str,
     fuel_min: float | None,
-    location: Location,
+    location: Location | None,
     moa_entry: Location | None,
     mission_remaining_s: float,
     home: Location | None,
@@ -61,6 +61,8 @@ def assess(
         return DivertAssessment("A", None, "test flight")
     if fuel_min is None or moa_entry is None or home is None:
         return DivertAssessment("A", None, "no endurance data")
+    if location is None:
+        return DivertAssessment("A", None, "no position reported")
     speed = max(get_performance(aircraft_type).cruise_speed_kt, 150.0)
     to_moa = distance_nm(location, moa_entry) / speed * 60.0
     mission = max(0.0, mission_remaining_s) / 60.0
@@ -77,12 +79,7 @@ def assess(
     return DivertAssessment(code, round(margin, 1), reason, breakdown)
 
 
-def assess_sortie(operations, sortie, aircraft, now: float) -> DivertAssessment:
-    """Assessment of an airborne sortie from a simulated aircraft's state (truth bridge T13, no report)."""
-    return assess_reported(operations, sortie, aircraft.state.fuel_minutes, aircraft.state.location, now)
-
-
-def assess_reported(operations, sortie, fuel_min: float | None, location: Location, now: float) -> DivertAssessment:
+def assess_reported(operations, sortie, fuel_min: float | None, location: Location | None, now: float) -> DivertAssessment:
     """
     Assessment from what the core was told when the flight started: the
     pilot's fuel report and the position the activating position reported.

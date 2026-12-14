@@ -75,6 +75,7 @@ from scenario.simple_arrival_scenario import SimpleArrivalScenario
 from scenario.wao_scenario import WAOScenario
 from scenario.wao_training_scenario import WAOTrainingScenario
 from scenario.sortie_plan import DIFFICULTIES, WAOSessionConfig, fmt_clock
+from operations.adiz import adiz_name_at
 from operations.data.korea_mcrc import WAO_POSITIONS, wao_view
 from ui.setup_screen import SetupScreen
 from ui.plan_editor import PlanEditor
@@ -1935,7 +1936,7 @@ class ConsoleApp:
                     route += " (est?)"
                 lines.append((route, theme.TEXT))
         if operations is not None and aircraft.category.value == "CIVIL":
-            adiz = operations.adiz_of(aircraft) or "outside ADIZ"
+            adiz = adiz_name_at(operations.adiz_zones, state.location) or "outside ADIZ"
             mode = "MANUAL ID" if aircraft.id in operations.manual_identities else "AUTO ID"
             lines.append((f"{adiz}  {mode}", theme.TEXT_DIM))
         if state.fuel_minutes is not None:

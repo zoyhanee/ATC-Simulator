@@ -12,6 +12,7 @@ import pytest
 from bus import topics, v1
 from knowledge.location import Location
 from knowledge.waypoint import Waypoint
+from operations.adiz import civil_identity_at
 from operations.operations import CivilFlight
 from operations.sortie import SortieStatus
 from runtime.sim_event import EventKind
@@ -89,7 +90,8 @@ def test_civil_flight_enters_and_leaves_under_acc() -> None:
     aircraft_id = ops.aircraft_id_for("TST123")
     assert world.has_entity(aircraft_id) and ops.handoff.owner(aircraft_id) == "ACC"
     assert ops.callsign_for(aircraft_id) == "TST123"
-    assert ops.identity_of(aircraft_id) == ops.civil_identity_for(world.get_entity(aircraft_id))
+    entry = world.get_entity(aircraft_id).state.location
+    assert ops.identity_of(aircraft_id) == civil_identity_at(ops.adiz_zones, entry, None, "TST123")
     (spawned,) = world.drain_events()
     assert spawned.kind == EventKind.AIRCRAFT_SPAWNED and spawned.source == "ACC"
     assert spawned.data == {"callsign": "TST123", "category": "CIVIL", "aircraft_type": "A320",
@@ -210,3 +212,17 @@ def test_simulated_side_changes_core_state_only_by_message(module: str) -> None:
                 ):
                     offending.append((target.lineno, target.value.attr))
     assert offending == []
+
+
+def test_a_civil_flight_started_without_a_position_is_unknown() -> None:
+    engine, ops, _ = _offered_sortie()
+    world = engine.world
+    route = [Waypoint(identifier="T-A", location=Location(36.0, 127.0)),
+             Waypoint(identifier="T-B", location=Location(36.5, 127.5))]
+    flight = CivilFlight(callsign="TST124", aircraft_type="A320", spawn_time=ops.now,
+                         route=route, altitude_ft=31000.0, speed_kt=450.0)
+    flight.aircraft_id = ops.aircraft_id_for("TST124")
+    ops.civil_flights.append(flight)
+    ops.coordination.send(world, K.CO_FLIGHT_ACTIVATED, from_position="ACC", callsign="TST124")
+    assert ops.identities[flight.aircraft_id] == "U"             # set by the activation, not the default
+    assert ops.handoff.owner(flight.aircraft_id) == "ACC"
