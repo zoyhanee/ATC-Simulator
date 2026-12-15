@@ -68,11 +68,28 @@ class SimulatorEngine:
         self.state_events.update(self.world, core, tick, time)
         self.history.record(self.world.state)
 
-    def evaluate_separation(self, excluded: set[frozenset], tick: int, time: float) -> list:
-        """Loss of separation on the ground truth (sim/evaluation.py)."""
-        conflicts = self.evaluation.update(self.world, self.conflict_detector, excluded, tick, time)
+    def evaluate_separation(self, tick: int, time: float) -> list:
+        """Loss of separation on the ground truth (sim/evaluation.py), not between sorties under weapons control."""
+        conflicts = self.evaluation.update(self.world, self.conflict_detector, self.weapons_control_pairs(), tick,
+                                           time)
         self.last_conflicts = conflicts
         return conflicts
+
+    def weapons_control_pairs(self) -> set[frozenset]:
+        """
+        Pairs not monitored for loss of separation: sorties both under
+        weapons control are separated by their MOA blocks. The owner is
+        the core's hand-off record (FlightStrip, via CoreView, phase
+        0-6b3d); the same rule as the core's STCA
+        (runtime.core_engine.CoreEngine.excluded_pairs).
+        """
+
+        operations = self.world.operations
+        if operations is None:
+            return set()
+        core = CoreView.of(operations)
+        mission = [a.id for a in self.world.aircraft() if str(core.owner(a.id) or "").startswith("WC-")]
+        return {frozenset((a, b)) for index, a in enumerate(mission) for b in mission[index + 1:]}
 
     def score(
         self,

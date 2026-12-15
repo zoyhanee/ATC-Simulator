@@ -3,8 +3,10 @@ The simulator's view of the core (phase 0-6b3b, truth bridge T20,
 docs/architecture/21_phase0_engine_split.md 16.2).
 
 The simulated positions and traffic (sim.positions, sim.traffic,
-sim.encounters) and the training score (sim.engine) read the core's
-operational state only through this object. Each read names the bus
+sim.encounters), the training score and the loss of separation
+evaluation (sim.engine), the pseudo-pilot (sim.pilot) and the
+instructor's picture (sim.host) read the core's operational state only
+through this object. Each read names the bus
 message that carries the same fact, so that the list here is the list
 of what the simulator needs from the core once the two run apart:
 
@@ -14,6 +16,7 @@ of what the simulator needs from the core once the two run apart:
     sortie_status / assigned_moa          FlightStrip (phase, MOA)
     release_time                          FlightStrip (end of the MOA work)
     flight_id / sortie_callsign           FlightStrip (flight id)
+    callsign                              FlightStrip (callsign of a flight id)
     cdcm_expected                         FlightStrip (CDCM assessment)
     ssr_code_for                          PlannedFlight / FlightStrip (SSR code)
     departure_geometry_to                 RunwayState (active runway)
@@ -114,6 +117,12 @@ class CoreView:
         self.reads["sortie_callsign"] += 1
         sortie = self._ops.sortie_for(aircraft_id)
         return sortie.callsign if sortie is not None else None
+
+    def callsign(self, aircraft_id: UUID) -> str | None:
+        """The callsign the core gives the flight (flight plan, live ADS-B); None: the core has none."""
+        self.reads["callsign"] += 1
+        ops = self._ops
+        return ops.callsign_for(aircraft_id) if ops.knows_callsign(aircraft_id) else None
 
     def cdcm_expected(self, callsign: str) -> str | None:
         self.reads["cdcm_expected"] += 1

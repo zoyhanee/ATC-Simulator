@@ -54,7 +54,7 @@ from commands.speed_command import ResumeCruiseCommand, SpeedCommand
 from commands.vertical_speed_command import VerticalSpeedCommand
 from knowledge.waypoint import Waypoint
 from runtime.decision import Candidate, Decision
-from sim.pilot import FLIGHT_KINDS, TURN_DIRECTIONS, PseudoPilot, waypoint
+from sim.pilot import FLIGHT_KINDS, TURN_DIRECTIONS, FlyingAircraft, PseudoPilot, waypoint
 
 K = v1.CommandKind
 TURN_KINDS = {value: key for key, value in TURN_DIRECTIONS.items()}
@@ -258,7 +258,7 @@ class ControlBoundary:
         self.clock = clock
         self.labels = AircraftLabels(world)
         self.codec = CommandCodec(self.labels)
-        self.pilot = PseudoPilot(self.labels.find)              # simulator side
+        self.pilot = PseudoPilot(FlyingAircraft(world))          # simulator side
         self._inputs = bus.reader(topics.CONTROL_INPUT)          # core side
         self._clearances = bus.reader(topics.CLEARANCE)          # simulator side
         # id(decoded command) -> (input id, message, the outside input it came in or None)

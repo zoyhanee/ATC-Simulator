@@ -8,7 +8,9 @@ controller speaks it on the radio and no pseudo-pilot runs.
 
 The pilot functions below are the only code that turns a clearance into
 aircraft targets (cleared level, selected heading, speed, navigation,
-holding); the legacy command classes call them too.
+holding); the legacy command classes call them too. The pilot finds the
+aircraft a clearance names by the core's callsign of the flight
+(FlyingAircraft, through sim.core_view.CoreView, phase 0-6b3d).
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from knowledge.route_leg import RouteLeg
 from knowledge.route_navigation import RouteNavigation
 from knowledge.waypoint import Waypoint
 from navigation.holding import HoldingPattern
+from sim.core_view import CoreView
 
 # -- pilot actions ---------------------------------------------------------
 
@@ -113,6 +116,29 @@ FLIGHT_KINDS = frozenset({
 
 def waypoint(fix: v1.FixRef) -> Waypoint:
     return Waypoint(identifier=fix.identifier, location=Location(fix.lat_deg, fix.lon_deg, fix.alt_ft))
+
+
+class FlyingAircraft:
+    """
+    The simulated aircraft a clearance's callsign names (the resolve of
+    PseudoPilot, phase 0-6b3d): the aircraft of the flight the core calls
+    so (sim.core_view.CoreView, the FlightStrip's callsign; an aircraft the
+    core has no callsign for goes by its id's first 8 hex digits). Without
+    an operational core (engine unit tests) its own callsign (T9). The
+    first one on a duplicate.
+    """
+
+    def __init__(self, world):
+        self.world = world
+
+    def __call__(self, callsign: str):
+        world = self.world
+        core = CoreView.of(world.operations) if world.operations is not None else None
+        for aircraft in world.aircraft():
+            named = core.callsign(aircraft.id) if core is not None else aircraft.callsign
+            if (named or str(aircraft.id)[:8]) == callsign:
+                return aircraft
+        return None
 
 
 class PseudoPilot:

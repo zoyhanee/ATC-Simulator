@@ -221,14 +221,14 @@ module v1 {
     CO_MISSION_STARTED,
     CO_MISSION_COMPLETED,
     CO_PILOT_REPORT,         // 조종사 보고 (예: 잔여 연료 value = 분)
-    CO_ACTIVE_RUNWAY,        // base_id, text = 활주로
+    CO_ACTIVE_RUNWAY,        // base_id, text = 활주로 (빈 값 = 바람에 따름)
     CO_SURFACE_WIND,         // base_id, value = 방향(도), value2 = 속도(kt)
     CO_IDENTITY_SET,         // 식별 보고 (예: 다른 WAO의 CDCM): text = 식별 코드
     CO_CLEARANCE             // 상대 포지션이 준 관제 허가 (0-3b): cleared. 있는 값만 바뀜
                              // (heading이 있으면 HEADING, holding_fix가 있으면 체공, cruise_speed true면 순항 복귀)
   };
 
-  // 훈련에서는 시뮬레이터가 상대 포지션을 맡아 보낸다.
+  // 훈련에서는 시뮬레이터가 상대 포지션을 맡아 보낸다 (기지 활주로·바람은 교관, 0-6b3d).
   // 운용에서는 상대 시스템 연동 또는 관제사 수동 입력.
   @appendable struct Coordination {
     Stamp            stamp;

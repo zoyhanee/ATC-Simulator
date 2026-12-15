@@ -223,7 +223,7 @@ class SimulationEngine:
         self.simulator.record_state(tick, now)
         # EXECUTING / COMPLETED / CANCELLED of the commands the aircraft follow
         self.core.apply_command_progress(self.simulator.state_events.drain_progress())
-        conflicts = self.simulator.evaluate_separation(self.core.excluded_pairs(), tick, now)
+        conflicts = self.simulator.evaluate_separation(tick, now)
         # STCA (scenarios without flight plans: truth bridge T16, pairs in loss of separation get no alert)
         self.core.predict_conflicts(self.last_observation, conflicts)
 

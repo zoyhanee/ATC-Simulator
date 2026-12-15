@@ -14,6 +14,7 @@ from knowledge.location import Location
 from knowledge.waypoint import Waypoint
 from operations.adiz import civil_identity_at
 from operations.operations import CivilFlight
+from operations.runway import runway_directions
 from operations.sortie import SortieStatus
 from runtime.sim_event import EventKind
 from runtime.simulation_engine import SimulationEngine
@@ -176,7 +177,30 @@ def test_flight_terminated_ends_the_flight() -> None:
 def test_unhandled_coordination_is_rejected() -> None:
     engine, ops, sortie = _offered_sortie()
     with pytest.raises(ValueError):
-        ops.coordination.send(engine.world, K.CO_SURFACE_WIND, base_id="DAEGU", value=270.0, value2=10.0)
+        ops.coordination.send(engine.world, K.CO_MOA_RELEASED, moa_id=sortie.assigned_moa, callsign=sortie.callsign)
+
+
+def test_the_instructor_sets_a_runway_and_the_wind_by_message() -> None:
+    """Phase 0-6b3d: the core changes its aerodrome state on CO_ACTIVE_RUNWAY / CO_SURFACE_WIND."""
+    engine, ops, _ = _offered_sortie()
+    world = engine.world
+    base = next(b for b, s in ops.runways.items() if s.active is not None and ops.aerodrome_for(b) is not None)
+    world.drain_events()
+    ops.coordination.send(world, K.CO_SURFACE_WIND, from_position="INSTRUCTOR", base_id=base, value=270.0,
+                          value2=10.0)
+    assert (ops.runways[base].wind.direction_deg, ops.runways[base].wind.speed_kt) == (270.0, 10.0)
+    other = next(d.label for d in runway_directions(ops.aerodrome_for(base))
+                 if d.label != ops.runways[base].active.label)
+    ops.coordination.send(world, K.CO_ACTIVE_RUNWAY, from_position="INSTRUCTOR", base_id=base, text=other)
+    assert ops.runways[base].active.label == other and ops.runways[base].manual
+    ops.coordination.send(world, K.CO_ACTIVE_RUNWAY, from_position="INSTRUCTOR", base_id=base)
+    assert not ops.runways[base].manual                   # empty: back to the wind
+    events = [e for e in world.drain_events() if e.kind in (EventKind.WIND_CHANGED, EventKind.ACTIVE_RUNWAY_CHANGED)]
+    assert events and events[0].kind == EventKind.WIND_CHANGED and events[0].source == "INSTRUCTOR"
+    with pytest.raises(ValueError):
+        ops.coordination.send(world, K.CO_SURFACE_WIND, base_id="NOWHERE", value=0.0, value2=0.0)
+    with pytest.raises(ValueError):
+        ops.coordination.send(world, K.CO_SURFACE_WIND, base_id=base, value=90.0)
 
 
 CORE_STATE_CALLS = {"accept", "offer", "assign", "remove", "occupy", "release", "delay", "reserve"}

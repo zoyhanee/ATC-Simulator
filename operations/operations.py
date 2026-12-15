@@ -22,6 +22,7 @@ from operations.handoff import HandoffManager
 from operations.moa_board import MOABoard
 from operations.position_names import (  # noqa: F401 (re-exported)
     ACC_POSITION,
+    INSTRUCTOR,
     departure_position,
 )
 from operations.runway import (
@@ -501,7 +502,8 @@ class Operations:
         Core side of a Coordination message from a simulated position
         (operations.coordination): flights started / ended, hand-off
         offers / acceptances, MOA delays, missions started / completed,
-        identities (CDCM) reported by other WAOs.
+        identities (CDCM) reported by other WAOs, a base's runway or
+        surface wind set by the instructor.
         """
 
         K = v1.CoordinationKind
@@ -530,8 +532,28 @@ class Operations:
         elif kind == K.CO_PILOT_REPORT:
             if message.value is not None:
                 self.flight_store.report_fuel(self._aircraft_of(message.callsign), message.value)
+        elif kind in (K.CO_ACTIVE_RUNWAY, K.CO_SURFACE_WIND):
+            self._aerodrome_reported(world, message)
         else:
             raise ValueError(f"unhandled coordination {kind}")
+
+    def _aerodrome_reported(self, world: World, message) -> None:
+        """
+        A base's active runway (text; empty: back to the wind) or surface
+        wind (value = direction, value2 = speed) as set in the simulator
+        (the instructor, phase 0-6b3d).
+        """
+
+        base_id = message.base_id
+        if base_id not in self.runways:
+            raise ValueError(f"base {base_id}")
+        source = message.from_position or INSTRUCTOR
+        if message.kind == v1.CoordinationKind.CO_ACTIVE_RUNWAY:
+            self.set_active_runway(world, base_id, message.text or None, source=source)
+        else:
+            if message.value is None or message.value2 is None:
+                raise ValueError(f"wind at {base_id}: no direction or speed")
+            self.set_wind(world, base_id, SurfaceWind(message.value, message.value2), source=source)
 
     def _flight_activated(self, world: World, message) -> None:
         """
@@ -776,7 +798,7 @@ class Operations:
         world: World,
         base_id: str,
         label: str | None,
-        source: str = "INSTRUCTOR",
+        source: str = INSTRUCTOR,
     ) -> None:
         """
         Set the active runway of a base. label None -> back to the
@@ -809,7 +831,7 @@ class Operations:
         # on the bus at once (0-4d): an instructor's change shows while paused, too
         self.flight_data.publish_aerodromes(self.coordination.bus)
 
-    def set_wind(self, world: World, base_id: str, wind: SurfaceWind, source: str = "INSTRUCTOR") -> None:
+    def set_wind(self, world: World, base_id: str, wind: SurfaceWind, source: str = INSTRUCTOR) -> None:
         state = self.runways[base_id]
         previous = state.wind
         state.wind = wind

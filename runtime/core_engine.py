@@ -374,6 +374,8 @@ class CoreEngine:
         """
         Pairs excluded from separation monitoring: sorties that are
         both under weapons control are separated by their MOA blocks.
+        The simulator's loss of separation evaluation applies the same
+        rule itself (sim.engine.SimulatorEngine.weapons_control_pairs).
         """
 
         operations = self.world.operations

@@ -35,11 +35,13 @@ def test_each_side_imports_nothing_of_the_other() -> None:
 
 
 def test_the_simulator_reads_the_core_state_through_its_view() -> None:
-    """Phase 0-6b3b (T20): hand-off, MOA board and sortie state only via sim.core_view.CoreView."""
+    """Phase 0-6b3b/0-6b3d (T20): hand-off, MOA board, sortie state and callsigns only via sim.core_view.CoreView."""
     direct = re.compile(r"\b(ops|operations)\.(handoff|board|sortie_for|ssr_code_for|next_position|"
-                        r"departure_geometry_to|runways|ssr|_sortie_by_aircraft|flight_id_of|callsign_for)\b")
+                        r"departure_geometry_to|runways|ssr|_sortie_by_aircraft|flight_id_of|callsign_for|"
+                        r"knows_callsign|set_active_runway|set_wind)\b")
     state = re.compile(r"\bsortie\.(status|aircraft_id|assigned_moa|occupant_release_time|cdcm_\w+)\b")
-    paths = [ROOT / "sim" / name for name in ("positions.py", "traffic.py", "encounters.py", "engine.py")]
+    paths = [ROOT / "sim" / name for name in ("positions.py", "traffic.py", "encounters.py", "engine.py", "host.py",
+                                              "pilot.py")]
     for path in [*paths, ROOT / "runtime" / "state_events.py"]:
         source = path.read_text(encoding="utf-8")
         found = [m.group(0) for m in direct.finditer(source)] + [m.group(0) for m in state.finditer(source)]
@@ -66,6 +68,20 @@ def test_the_simulator_flies_its_own_copy_of_the_plan() -> None:
     assert "APP-TEST" not in script.sorties[callsign].handoff_chain
     for core_plan, sim_plan in zip(ops.civil_flights, script.civil_flights):
         assert not {id(w) for w in core_plan.route} & {id(w) for w in sim_plan.route}
+
+
+def test_the_simulator_leaves_out_the_same_pairs_as_the_core() -> None:
+    """Phase 0-6b3d (T20): the loss of separation evaluation's own rule matches the core's STCA exclusion."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+    seen = 0
+    for _ in range(1800):
+        engine.tick()
+        flying = {a.id for a in engine.world.aircraft()}
+        core = {pair for pair in engine.core.excluded_pairs() if pair <= flying}
+        assert engine.simulator.weapons_control_pairs() == core
+        seen += bool(core)
+    assert seen > 0
 
 
 def test_events_and_tick_markers_on_the_bus() -> None:

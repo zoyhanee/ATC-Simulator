@@ -4,7 +4,8 @@ Coordination link (phase 0-2 slice C, docs/architecture/21_phase0_engine_split.m
 The simulated counterpart positions (sim.positions: base departure
 control, weapons controllers / area positions, the other WAOs and
 approach on a transit chain) act on the operational state only through
-Coordination messages:
+Coordination messages, and so does the instructor setting a base's
+runway or surface wind (sim.host, origin ORIGIN_INSTRUCTOR, phase 0-6b3d):
 
     sim.positions.SimulatedPositions --Coordination (bus)--> Operations.apply_coordination
 
@@ -15,8 +16,10 @@ entered by the controller.
 
 Message fields: from_position = the position that sends it (the one that
 offers, accepts, reports); to_position = the receiving position of an
-offer; callsign = the flight; moa_id; value / value2 = times (s); text =
-a reason; cleared = a position's clearance (CO_CLEARANCE, phase 0-3b).
+offer; callsign = the flight; moa_id; base_id; value / value2 = times (s),
+a start position, or a wind (direction deg, speed kt; CO_SURFACE_WIND);
+text = a reason or a runway (CO_ACTIVE_RUNWAY, empty: back to the wind);
+cleared = a position's clearance (CO_CLEARANCE, phase 0-3b).
 """
 
 from __future__ import annotations
@@ -58,13 +61,14 @@ class CoordinationLink:
         value2: float | None = None,
         text: str = "",
         cleared=None,
+        origin=v1.Origin.ORIGIN_SIM,
     ) -> None:
         """Send a coordination message; the core applies it at once (same process)."""
         if self.bus is None:
             self.attach(InProcessBus())
         ops = self.operations
         self.bus.publish(topics.COORDINATION, v1.Coordination(
-            stamp=v1.Stamp(tick=ops.tick, time_s=ops.now), kind=kind, origin=v1.Origin.ORIGIN_SIM,
+            stamp=v1.Stamp(tick=ops.tick, time_s=ops.now), kind=kind, origin=origin,
             from_position=from_position or "", to_position=to_position or "", callsign=callsign or "",
             moa_id=moa_id or "", base_id=base_id or "", ssr_code=None, value=value, value2=value2, text=text or "",
             cleared=cleared,

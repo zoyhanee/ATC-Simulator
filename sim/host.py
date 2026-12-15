@@ -22,12 +22,14 @@ import os
 import time as wallclock
 from collections import OrderedDict
 from dataclasses import replace
+from uuid import UUID
 
 from bus import topics, v1
 from controller.rule_based_wao import RuleBasedWAO
 from knowledge.nav_mode import NavMode
 from knowledge.route_navigation import RouteNavigation
 from operations.data.korea_mcrc import WAO_POSITIONS
+from operations.position_names import INSTRUCTOR
 from recording.session_recorder import SessionRecorder
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
@@ -36,6 +38,7 @@ from scenario.session_setup import SessionSetup
 from scenario.sortie_plan import DIFFICULTIES
 from scenario.wao_scenario import WAOScenario
 from scenario.wao_training_scenario import WAOTrainingScenario
+from sim.core_view import CoreView
 from sim.live_traffic import LiveTrafficManager
 from traffic.feed import ScheduledFeed, ThreadedFeed
 from traffic.providers import ATTRIBUTION, AdsbLolProvider, open_replay_provider
@@ -397,16 +400,20 @@ class SimulatorHost:
 
     def _instructor_aerodrome(self, message: v1.SimControl) -> None:
         """The instructor sets a base's runway or wind (the environment, recorded as an event)."""
-        from operations.runway import SurfaceWind
-
         operations = self.operations
-        if operations is None or message.base_id not in operations.runways:
+        if self.halted or operations is None:
+            raise Rejected("no session")
+        if message.base_id not in operations.airspace.bases:
             raise Rejected(f"base {message.base_id}")
+        # told to the core like a counterpart position's report (phase 0-6b3d)
+        coordination, world = operations.coordination, self.engine.world
         if message.kind == K.SC_SET_RUNWAY:
-            operations.set_active_runway(self.engine.world, message.base_id, message.runway or None)
+            coordination.send(world, v1.CoordinationKind.CO_ACTIVE_RUNWAY, from_position=INSTRUCTOR,
+                              base_id=message.base_id, text=message.runway or "", origin=v1.Origin.ORIGIN_INSTRUCTOR)
         else:
-            wind = SurfaceWind(message.wind_direction_deg % 360.0, max(0.0, message.wind_speed_kt))
-            operations.set_wind(self.engine.world, message.base_id, wind)
+            coordination.send(world, v1.CoordinationKind.CO_SURFACE_WIND, from_position=INSTRUCTOR,
+                              base_id=message.base_id, value=message.wind_direction_deg % 360.0,
+                              value2=max(0.0, message.wind_speed_kt), origin=v1.Origin.ORIGIN_INSTRUCTOR)
 
     # -- what the host publishes ----------------------------------------------
 
@@ -482,11 +489,15 @@ class SimulatorHost:
         engine, operations = self.engine, self.operations
         pairs, routes = [], []
         if operations is not None:
-            pairs = [v1.TruthPair(operations.callsign_for(c.first_aircraft_id)[:16],
-                                  operations.callsign_for(c.second_aircraft_id)[:16])
+            core = CoreView.of(operations)
+
+            def label(aircraft_id: UUID) -> str:
+                return (core.callsign(aircraft_id) or str(aircraft_id)[:8])[:16]
+
+            pairs = [v1.TruthPair(label(c.first_aircraft_id), label(c.second_aircraft_id))
                      for c in engine.last_conflicts]
             for aircraft in engine.world.aircraft():
-                route = self._truth_route(operations, aircraft)
+                route = self._truth_route(core, aircraft)
                 if route is not None:
                     routes.append(route)
         notes = []
@@ -498,14 +509,10 @@ class SimulatorHost:
         )
 
     @staticmethod
-    def _truth_route(operations, aircraft) -> v1.TruthRoute | None:
-        if operations.knows_callsign(aircraft.id):
-            callsign = operations.callsign_for(aircraft.id)
-        else:
-            sortie = operations.sortie_for(aircraft.id)
-            if sortie is None:
-                return None
-            callsign = sortie.callsign
+    def _truth_route(core: CoreView, aircraft) -> v1.TruthRoute | None:
+        callsign = core.callsign(aircraft.id) or core.sortie_callsign(aircraft.id)
+        if callsign is None:
+            return None
         location = aircraft.state.location
         lats, lons = [location.latitude], [location.longitude]
         navigation = aircraft.navigation
