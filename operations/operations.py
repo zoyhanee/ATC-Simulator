@@ -50,7 +50,6 @@ class DelayInjection:
     report_time: float
     moa_id: str
     new_release_time: float
-    reported: bool = False
 
 
 @dataclass(slots=True)
@@ -67,6 +66,8 @@ class CivilFlight:
     speed_kt: float
     origin: str | None = None
     destination: str | None = None
+    # set by the core when the flight is activated (CO_FLIGHT_ACTIVATED);
+    # the simulator keeps its own record of the flights it started
     spawned: bool = False
     aircraft_id: UUID | None = None
     # copied to the aircraft's metadata (e.g. encounter_for)
@@ -615,10 +616,13 @@ class Operations:
     def _civil_activated(self, world: World, message, aircraft_id: UUID) -> None:
         callsign = message.callsign
         flight = next(
-            (f for f in self.civil_flights if f.callsign == callsign and f.aircraft_id == aircraft_id), None
+            (f for f in self.civil_flights
+             if f.callsign == callsign and f.aircraft_id in (None, aircraft_id)), None
         )
         if flight is None:
             raise ValueError(f"no flight plan for {callsign}")
+        flight.spawned = True
+        flight.aircraft_id = aircraft_id
         self._callsigns[aircraft_id] = callsign
         # the flight plan's cruise level and speed (ACC's clearance)
         self.flight_store.open(aircraft_id, altitude=flight.altitude_ft, speed_kt=flight.speed_kt,
@@ -711,6 +715,9 @@ class Operations:
         occupant = self.sorties.get(message.callsign)
         if occupant is not None:
             occupant.occupant_release_time = message.value
+            if not occupant.overrun_reported and message.value2 is not None:
+                occupant.overrun_reported = True
+                occupant.overrun_from = message.value2
         self.emit(
             world,
             EventKind.MOA_DELAY_REPORTED,

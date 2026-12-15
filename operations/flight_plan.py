@@ -264,8 +264,8 @@ def _timeline(operations, view: FlightPlanView, now: float) -> dict[str, list[Ti
             and operations.airspace.position_for_base(sortie.base_id) == position
         )
         overrun_from = None
-        if sortie is not None and sortie.overrun_reported and release is not None:
-            overrun_from = release - sortie.overrun_s
+        if sortie is not None and release is not None:
+            overrun_from = sortie.overrun_from
         timeline[moa_id].append(
             TimelineBar(
                 moa_id=moa_id, callsign=occupant, start=None, end=release,

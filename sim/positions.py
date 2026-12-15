@@ -35,6 +35,9 @@ class SimulatedPositions:
         self.ops = operations
         # last vector reported per transit flight: (position, altitude)
         self._vectors: dict[str, tuple] = {}
+        # scripted reports already sent: delays (index in operations.delays), overruns (callsign)
+        self.delays_reported: set[int] = set()
+        self.overruns_reported: set[str] = set()
 
     def _report_vector(self, world, owner: str, callsign: str, heading: float, altitude: float | None) -> None:
         """
@@ -139,10 +142,10 @@ class SimulatedPositions:
     def report_delays(self, world) -> None:
         """Scripted delays: the weapons controller reports the occupant will release the MOA later."""
         ops = self.ops
-        for delay in ops.delays:
-            if delay.reported or ops.now < delay.report_time:
+        for index, delay in enumerate(ops.delays):
+            if index in self.delays_reported or ops.now < delay.report_time:
                 continue
-            delay.reported = True
+            self.delays_reported.add(index)
             status = ops.board.status(delay.moa_id)
             if status.occupant is None:
                 continue
@@ -155,7 +158,7 @@ class SimulatedPositions:
         """Mission extensions of the day plan, reported overrun_notice_s before the planned release."""
         ops = self.ops
         for sortie in ops.sorties.values():
-            if sortie.overrun_s <= 0.0 or sortie.overrun_reported:
+            if sortie.overrun_s <= 0.0 or sortie.callsign in self.overruns_reported:
                 continue
             if sortie.status is not SortieStatus.WEAPONS_CONTROL:
                 continue
@@ -165,7 +168,7 @@ class SimulatedPositions:
             status = ops.board.status(sortie.assigned_moa)
             if status.occupant != sortie.callsign:
                 continue
-            sortie.overrun_reported = True
+            self.overruns_reported.add(sortie.callsign)
             moa = ops.airspace.moas[sortie.assigned_moa]
             ops.coordination.send(world, K.CO_MOA_DELAY, from_position=moa.controller_position,
                                   moa_id=moa.identifier, callsign=sortie.callsign,

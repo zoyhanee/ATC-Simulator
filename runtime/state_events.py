@@ -23,7 +23,8 @@ COMMAND_COMPLETED when the target is reached, or COMMAND_SUPERSEDED
 when a newer command on the same axis replaces it first. The
 command's CommandRecord (runtime.command_registry) follows:
 ACKNOWLEDGED -> EXECUTING (first motion it causes) -> COMPLETED, or
-CANCELLED. Hand-off, reassignment and identification commands are
+CANCELLED. The tracker only reports those changes
+(drain_progress); the core applies them to its records. Hand-off, reassignment and identification commands are
 completed by the engine in the tick they are processed.
 
 Live ADS-B tracks are excluded (their motion comes from the feed).
@@ -69,15 +70,8 @@ class _Active:
     event_id: str
     command: str
     issued_tick: int
-    record: object = None
-
-    @property
-    def command_id(self) -> str | None:
-        return getattr(self.record, "command_id", None)
-
-    def set_status(self, status: str, tick: int) -> None:
-        if self.record is not None:
-            self.record.set_status(status, tick)
+    command_id: str | None = None
+    executing: bool = False
 
 
 @dataclass
@@ -85,46 +79,65 @@ class StateEventTracker:
     motions: dict = field(default_factory=dict)
     # (aircraft_id, axis) -> active command
     active: dict = field(default_factory=dict)
+    # (command_id, status, tick) not yet handed to the core's command registry
+    progress: list = field(default_factory=list)
     _tick: int = 0
 
     def reset(self) -> None:
         self.motions.clear()
         self.active.clear()
+        self.progress.clear()
+
+    def drain_progress(self) -> list[tuple[str, str, int]]:
+        """The command status changes since the last drain, oldest first.
+
+        The simulator does not write the core's command records: it reports
+        EXECUTING / COMPLETED / CANCELLED here and the engine hands them to
+        the core (an in-process queue for now, a message once the simulator
+        runs on its own).
+        """
+        progress, self.progress = self.progress, []
+        return progress
+
+    def _report(self, active: _Active, status: str, tick: int) -> None:
+        if active.command_id is not None:
+            self.progress.append((active.command_id, status, tick))
 
     # -- command lifecycle ------------------------------------------------
 
-    def command_executed(self, world, event: SimEvent, aircraft_id, record=None) -> None:
+    def command_executed(self, world, event: SimEvent, aircraft_id, command_id: str | None = None) -> None:
         axis = AXIS.get(event.data.get("command", ""))
         if axis is None or aircraft_id is None:
             return
         key = (aircraft_id, axis)
         previous = self.active.get(key)
         if previous is not None:
-            previous.set_status("CANCELLED", event.tick)
+            self._report(previous, "CANCELLED", event.tick)
             world.emit(SimEvent(
                 tick=event.tick, kind=EventKind.COMMAND_SUPERSEDED, sim_time=event.sim_time, origin="sim",
                 source=event.source, target=event.target, cause=previous.event_id,
                 data={"callsign": event.data.get("callsign"), "command": previous.command,
                       "command_id": previous.command_id, "status": "CANCELLED",
                       "superseded_by": event.id,
-                      "superseded_by_command": getattr(record, "command_id", None)},
+                      "superseded_by_command": command_id},
             ))
-        self.active[key] = _Active(event.id, event.data.get("command", ""), event.tick, record)
+        self.active[key] = _Active(event.id, event.data.get("command", ""), event.tick, command_id)
 
     def _cause(self, aircraft_id, axis: str) -> str | None:
         active = self.active.get((aircraft_id, axis))
         if active is None:
             return None
-        if active.record is not None and active.record.status == "ACKNOWLEDGED":
+        if not active.executing:
             # the first motion caused by the command: it is executing
-            active.set_status("EXECUTING", self._tick)
+            active.executing = True
+            self._report(active, "EXECUTING", self._tick)
         return active.event_id
 
     def _complete(self, world, tick, time, aircraft, axis, **data) -> None:
         active = self.active.pop((aircraft.id, axis), None)
         if active is None:
             return
-        active.set_status("COMPLETED", tick)
+        self._report(active, "COMPLETED", tick)
         world.emit(SimEvent(
             tick=tick, kind=EventKind.COMMAND_COMPLETED, sim_time=time, target=aircraft.callsign, origin="sim",
             cause=active.event_id, data={"callsign": aircraft.callsign, "command": active.command,
@@ -149,7 +162,7 @@ class StateEventTracker:
             del self.motions[aircraft_id]
         for key in [k for k in self.active if k[0] not in present]:
             # aircraft left the simulation before the command completed
-            self.active.pop(key).set_status("CANCELLED", tick)
+            self._report(self.active.pop(key), "CANCELLED", tick)
 
     def _emit(self, world, kind, tick, time, aircraft, cause=None, **data) -> None:
         world.emit(SimEvent(tick=tick, kind=kind, sim_time=time, target=aircraft.callsign, origin="sim",

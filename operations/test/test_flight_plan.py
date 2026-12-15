@@ -37,6 +37,8 @@ def test_planned_entry_behind_an_occupant_shows_a_wait_and_a_conflict() -> None:
     assert falcon.advice == "REASSIGN?"
     bars = view.timeline["MOA 1"]
     assert bars[0].kind == "OCCUPIED" and bars[0].callsign == "VIPER11" and not bars[0].own
+    # the scripted delay is a reported extension: drawn from the release it replaced
+    assert bars[0].overrun_from is not None and bars[0].overrun_from < bars[0].end == release
     own = [b for b in bars if b.callsign == "FALCON01"][0]
     assert own.conflict and own.start == release
     # TIGER31 also planned in MOA 1: queued behind FALCON01

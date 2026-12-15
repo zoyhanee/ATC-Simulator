@@ -58,8 +58,10 @@ class SimulationEngine:
     5. observation (sim plots -> core tracks) -> agents decide ->
        core: decisions; TimeSync PHASE_INPUT_COMPLETE
     6. core: commands (validate, authorize, record; a cleared flight
-       command is flown by the sim's pseudo-pilot), scheduled events
-    7. sim: guidance and dynamics, state-change events
+       command is flown by the sim's pseudo-pilot), scheduled events;
+       the core records superseded commands the sim reports
+    7. sim: guidance and dynamics, state-change events; the core
+       records the command progress the sim reports
     8. sim: loss of separation (ground truth); core: STCA
     9. relationships, core: flight data; events -> Event messages,
        sim: score, scenario result; TimeSync PHASE_TICK_DONE;
@@ -213,10 +215,14 @@ class SimulationEngine:
         # the core has this tick's inputs (coordination, plots, control inputs)
         self.events.time_sync(tick, now, v1.TickPhase.PHASE_INPUT_COMPLETE, "sim")
         self.core.process_commands()
+        # superseded flight commands (CANCELLED)
+        self.core.apply_command_progress(self.simulator.state_events.drain_progress())
         processed_events = self.core.process_events()
 
         self.simulator.move(dt)
         self.simulator.record_state(tick, now)
+        # EXECUTING / COMPLETED / CANCELLED of the commands the aircraft follow
+        self.core.apply_command_progress(self.simulator.state_events.drain_progress())
         conflicts = self.simulator.evaluate_separation(self.core.excluded_pairs(), tick, now)
         # STCA (scenarios without flight plans: truth bridge T16, pairs in loss of separation get no alert)
         self.core.predict_conflicts(self.last_observation, conflicts)

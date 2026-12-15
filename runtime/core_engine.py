@@ -194,6 +194,17 @@ class CoreEngine:
         self._decision_events[decision.decision_id] = event.id
         self._decision_objectives[decision.decision_id] = decision.objective
 
+    def apply_command_progress(self, progress) -> None:
+        """Record the simulator's command status changes (command_id, status, tick).
+
+        EXECUTING / COMPLETED / CANCELLED of flight commands come from the
+        simulator, which follows the manoeuvre; it never writes the records.
+        """
+        for command_id, status, tick in progress:
+            record = self.command_log.records.get(command_id)
+            if record is not None:
+                record.set_status(status, tick)
+
     def process_commands(self) -> None:
         """
         Process all queued commands through the control boundary
@@ -324,7 +335,7 @@ class CoreEngine:
             if type(command).__name__ in COMMAND_AXIS:
                 # the simulator follows the manoeuvre (state-change events, command completion)
                 if self.on_command_executed is not None:
-                    self.on_command_executed(self.world, event, aircraft_id, record)
+                    self.on_command_executed(self.world, event, aircraft_id, record.command_id)
             else:
                 # instant commands (hand-off, MOA reassignment, identity)
                 # take effect in the tick they are processed

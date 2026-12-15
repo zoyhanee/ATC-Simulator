@@ -40,7 +40,10 @@ class Sortie:
     # release (plan disruption -> hold / reassign for the next sortie)
     overrun_s: float = 0.0
     overrun_notice_s: float = 300.0
+    # the core's record of a reported extension (CO_MOA_DELAY for the
+    # occupant, scripted or day-plan): the release time before the first one
     overrun_reported: bool = False
+    overrun_from: float | None = None
     # MOA: fighter sortie to a MOA (weapons controller)
     # TEST: test flight to a test area (control ends at the area)
     # TRANSIT: flight to `destination_base`, handed along

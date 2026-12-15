@@ -17,11 +17,14 @@ sortie phase, identity, CDCM assessment) - see
 Operations.apply_coordination.
 
 It still reads the core's sortie phases and MOA board to decide when a
-flight starts (truth bridge T11) and marks the shared flight-plan objects
-as launched (T12).
+flight starts (truth bridge T11). It keeps its own record of the civil
+flights it started (`civil_started`); the core marks its flight plans
+active when the activation message arrives.
 """
 
 from __future__ import annotations
+
+from uuid import UUID
 
 from bus import v1
 from knowledge.aircraft import Aircraft
@@ -53,6 +56,8 @@ def reported_clearance(heading: float | None = None, altitude: float | None = No
 class SimulatedTraffic:
     def __init__(self, operations):
         self.ops = operations
+        # civil flights started by the simulator: callsign -> aircraft id
+        self.civil_started: dict[str, UUID] = {}
 
     # ------------------------------------------------------------------
     # Military sorties
@@ -224,7 +229,7 @@ class SimulatedTraffic:
     def spawn_civil(self, world) -> None:
         ops = self.ops
         for flight in ops.civil_flights:
-            if flight.spawned or ops.now < flight.spawn_time:
+            if flight.callsign in self.civil_started or ops.now < flight.spawn_time:
                 continue
             if len(flight.route) < 2:
                 continue
@@ -262,16 +267,16 @@ class SimulatedTraffic:
                 aircraft.metadata.update(flight.metadata)
             aircraft.metadata["transponder_3a"] = ops.ssr_code_for(flight.callsign)
             world.add_entity(aircraft)
-            flight.spawned = True
-            flight.aircraft_id = aircraft.id
+            self.civil_started[flight.callsign] = aircraft.id
             self.activate(world, aircraft, from_position=ACC_POSITION, callsign=flight.callsign)
 
     def complete_civil(self, world) -> None:
         ops = self.ops
         for flight in ops.civil_flights:
-            if flight.aircraft_id is None:
+            aircraft_id = self.civil_started.get(flight.callsign)
+            if aircraft_id is None:
                 continue
-            aircraft = world.get_entity(flight.aircraft_id)
+            aircraft = world.get_entity(aircraft_id)
             if not isinstance(aircraft, Aircraft):
                 continue
             navigation = aircraft.navigation
