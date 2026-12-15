@@ -10,7 +10,9 @@ The session record in two parts (phase 0-6a; docs/architecture/20
 * TruthRecorder: the simulator's events (aircraft motion, separation
   evaluation, the ADS-B feed), the true state of each aircraft and its
   simulated data (callsign, type, nav mode, ADS-B report age), the
-  score, the aircraft of each checkpoint and the final result.
+  score, the aircraft and the simulated world's relationships of each
+  checkpoint (runtime.relationships.TruthRelationships) and the final
+  result.
 
 recording.merge joins the two parts tick by tick into the session log
 (schema 1.5) that SessionRecorder writes; SessionRecorder itself is the
@@ -24,11 +26,14 @@ radar), "checkpoint" (catalog, checkpoint), "note" (a console note after
 that tick) or "footer". Part files end in .core.ndjson / .truth.ndjson,
 so the tools that read *.jsonl session logs pass them by.
 
-What still reads across the line (one process for now): the radar
-record's simulated data and the core's flight data both come from the
-engine's step.track_info (built per simulated aircraft); the core's
-checkpoint lists hand-offs per simulated aircraft; event ids
-("<tick>.<n>") come from the one World counter. Event origin is set
+What still reads across the line (one process for now): the truth
+part's relationships name flights as the core's catalog does and take
+the predicted conflicts from the core's STCA (runtime.relationships);
+event ids ("<tick>.<n>") come from the one World counter. The radar
+record's two halves come from the engine's step.track_info (the
+simulator's data of each aircraft) and step.flight_data (the core's
+flight data of each track it sees and flight it holds), the
+checkpoint's hand-offs from the flights the core holds (phase 0-6b2). Event origin is set
 where the event is made (runtime.sim_event.SimEvent.origin).
 """
 
@@ -59,8 +64,19 @@ def step_time(step) -> float:
 
 
 def _track_info(step) -> dict:
+    """The simulator's data of each aircraft (without operations: the observation's track information)."""
     observation = step.observation
     return getattr(step, "track_info", None) or (observation.tracks if observation is not None else {})
+
+
+def _flight_data(step) -> dict[Any, dict[str, Any]]:
+    """The core's flight data by track id (without operations: the observation's track information)."""
+    flight_data = getattr(step, "flight_data", None)
+    if flight_data:
+        return flight_data
+    observation = step.observation
+    tracks = observation.tracks if observation is not None else {}
+    return {i: {key: getattr(info, key, None) for key in CORE_TRACK} for i, info in tracks.items()}
 
 
 def event_origin(event) -> str:
@@ -75,15 +91,15 @@ def event_origin(event) -> str:
 def core_radar(step, time: float) -> dict[str, Any]:
     """The core's half of a radar record: seen tracks, flight data, MOA board, STCA alerts."""
     observation = step.observation
-    info_by_id = _track_info(step)
+    data_by_id = _flight_data(step)
     seen_states = observation.aircraft_states if observation is not None else {}
     quality = observation.quality if observation is not None else {}
     tracks = []
-    for aircraft_id in [*seen_states, *(i for i in info_by_id if i not in seen_states)]:
+    for aircraft_id in [*seen_states, *(i for i in data_by_id if i not in seen_states)]:
         seen = seen_states.get(aircraft_id)
-        info = info_by_id.get(aircraft_id)
+        data = data_by_id.get(aircraft_id)
         q = quality.get(aircraft_id)
-        flight_data = {key: getattr(info, key, None) for key in CORE_TRACK} if info is not None else {}
+        flight_data = {key: data.get(key) for key in CORE_TRACK} if data is not None else {}
         if seen is None and not any(value is not None for value in flight_data.values()):
             continue                  # neither seen nor known to the core
         track: dict[str, Any] = {"id": str(aircraft_id)}
@@ -172,7 +188,12 @@ def truth_radar(step, time: float) -> dict[str, Any]:
 # ----------------------------------------------------------------------
 
 def truth_checkpoint(engine) -> dict[str, Any]:
-    """The aircraft of a checkpoint (true state, targets, modes)."""
+    """
+    The aircraft of a checkpoint (true state, targets, modes) and the
+    relationships only the simulated world shows (T18). Brings both
+    relationship graphs up to this tick first (one process: the truth
+    graph names flights as the core's catalog does).
+    """
     aircraft = []
     for a in engine.world.aircraft():
         s = a.state
@@ -204,11 +225,19 @@ def truth_checkpoint(engine) -> dict[str, Any]:
             "hold_fix": a.holding.fix_id if getattr(a, "holding", None) else None,
             "fuel_min": None if s.fuel_minutes is None else round(s.fuel_minutes, 2),
         })
-    return {"type": "checkpoint", "tick": engine.clock.tick, "time": round(engine.time, 3), "aircraft": aircraft}
+    world = engine.world
+    record = {"type": "checkpoint", "tick": engine.clock.tick, "time": round(engine.time, 3), "aircraft": aircraft}
+    if world.operations is not None:
+        # the relationships only the simulated world shows (T18). One process: the core's
+        # flight list of this tick first (the truth graph names flights as the core does)
+        world.relationships.update(engine)
+        world.truth_relationships.update(engine)
+        record["relationships"] = world.truth_relationships.records(static=False)
+    return record
 
 
 def core_checkpoint(engine) -> dict[str, Any]:
-    """The operational state of a checkpoint (hand-offs, sorties, MOA board ...), flights, relationships."""
+    """The operational state of a checkpoint (hand-offs, sorties, MOA board ...), flights, the core's relationships."""
     world = engine.world
     operations = world.operations
     ops = None
@@ -216,11 +245,11 @@ def core_checkpoint(engine) -> dict[str, Any]:
         ops = {
             "trainee_position": operations.trainee_position,
             "handoff": {
-                operations.callsign_for(a.id): {
-                    "owner": operations.handoff.owner(a.id),
-                    "offered_to": operations.handoff.offered_to(a.id),
+                operations.callsign_for(flight_id): {
+                    "owner": operations.handoff.owner(flight_id),
+                    "offered_to": operations.handoff.offered_to(flight_id),
                 }
-                for a in world.aircraft()
+                for flight_id in operations.flight_ids()
             },
             "sorties": {
                 c: {"status": s.status.value, "assigned_moa": s.assigned_moa, "cdcm": s.cdcm_code}

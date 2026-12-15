@@ -11,7 +11,7 @@ from commands.base_command import BaseCommand
 from controller.base_controller import BaseController
 from controller.controller_runner import ControllerRunner
 from knowledge.aircraft_state import AircraftState
-from recording.track_info import recorded_track_info
+from recording.track_info import core_flight_data, simulated_track_info
 from runtime.clock import SimulationClock
 from runtime.core_engine import CoreEngine
 from runtime.event import BaseEvent
@@ -223,6 +223,7 @@ class SimulationEngine:
 
         # entity relationships (every radar sweep)
         self.world.relationships.maybe_update(self)
+        self.world.truth_relationships.maybe_update(self)
         self.core.publish_flight_data()
 
         domain_events = self.world.drain_events()
@@ -400,9 +401,10 @@ class SimulationEngine:
         )
 
         operations = self.world.operations
-        track_info = {}
+        track_info, flight_data = {}, {}
         if operations is not None and self.recorder is not None:
-            track_info = {a.id: recorded_track_info(operations, a) for a in self.world.aircraft()}
+            track_info = {a.id: simulated_track_info(a) for a in self.world.aircraft()}
+            flight_data = core_flight_data(operations, observation)
 
         return SimulationStepResult(
             tick=self.clock.tick,
@@ -414,6 +416,7 @@ class SimulationEngine:
             scenario_result=scenario_result,
             observation=observation,
             track_info=track_info,
+            flight_data=flight_data,
         )
 
     def result(self) -> SimulationResult:

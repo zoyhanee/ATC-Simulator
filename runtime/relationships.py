@@ -5,10 +5,21 @@ A Relationship is a directed, stateful, time-dependent triple
 
     subject --predicate--> object      state, since, until
 
-kept in a RelationshipGraph (world.relationships). The graph is
-derived from the world every update interval (4 s, the radar sweep)
-and therefore reproduced exactly by deterministic replay; the events
-that change each relationship are listed in docs/ontology/02.
+kept in a RelationshipGraph. The graphs are derived every update
+interval (4 s, the radar sweep), the core's from its own data and the
+simulated world's from the aircraft, and therefore reproduced exactly
+by deterministic replay; the events that change each relationship are
+listed in docs/ontology/02.
+
+Two graphs (phase 0-6b2, docs/architecture/21 T18), one per part of the
+session record: world.relationships (CoreRelationships) holds what the
+operational core knows - the structural relationships, staffing and the
+flights' plans, MOAs, commits, pilots, aircraft and controlling
+positions; world.truth_relationships (TruthRelationships) holds what
+only the simulated world shows - locatedIn, holdsAt, navigatesTo,
+follows / Route contains and conflictsWith. Their keys never overlap,
+so the session log's relationships are the two record lists joined in
+key order (recording.merge).
 
 Predicates
 ----------
@@ -52,7 +63,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from knowledge.flight import FlightPhase
-from runtime.entity_catalog import SIM_AGENT, EntityCatalog, ref
+from runtime.entity_catalog import SIM_AGENT, EntityCatalog, FlightRefs, ref
 
 UPDATE_INTERVAL_S = 4.0
 MAX_ENDED = 5000
@@ -160,32 +171,25 @@ class RelationshipGraph:
 
     def update(self, engine) -> None:
         world = engine.world
-        operations = world.operations
-        if operations is None:
+        if world.operations is None:
             return
         tick, time = engine.clock.tick, engine.clock.time
         if tick == self._tick:
             return
         self._tick = tick
-        catalog: EntityCatalog = world.catalog
-        if not catalog.built:
-            catalog.build(operations)
-        catalog.sync_flights(world, tick)
-
         desired: dict[tuple, tuple[str, dict, bool]] = {}
 
         def want(s, p, o, state="Active", static=False, **attrs):
             if s and o:
                 desired[(s, p, o)] = (state, attrs, static)
 
-        self._structural(catalog, operations, want)
-        self._staffing(engine, catalog, operations, want)
-        self._flights(world, catalog, operations, want)
-        self._locations(world, catalog, operations, want)
-        self._conflicts(engine, catalog, want)
-        self._apply(desired, tick, time, catalog)
+        self._build(engine, want)
+        self._apply(desired, tick, time)
 
-    def _apply(self, desired, tick, time, catalog) -> None:
+    def _build(self, engine, want) -> None:
+        raise NotImplementedError
+
+    def _apply(self, desired, tick, time) -> None:
         for key, (state, attrs, static) in desired.items():
             rel = self.active.get(key)
             if rel is None:
@@ -197,14 +201,45 @@ class RelationshipGraph:
         for key in [k for k in self.active if k not in desired]:
             rel = self.active.pop(key)
             rel.until_tick = tick
-            rel.state = self._end_state(rel, catalog)
+            rel.state = self._end_state(rel)
             self.ended.append(rel)
         if len(self.ended) > MAX_ENDED:
             del self.ended[: len(self.ended) - MAX_ENDED]
 
-    @staticmethod
-    def _end_state(rel: Relationship, catalog: EntityCatalog) -> str:
-        if rel.predicate == "assignedTo":
+    def _end_state(self, rel: Relationship) -> str:
+        return "Completed"
+
+
+@dataclass
+class CoreRelationships(RelationshipGraph):
+    """
+    What the operational core knows (phase 0-6b2, T18): the static
+    world, who staffs each position, the flights (from the catalog the
+    core keeps), their plans, MOAs, commits, pilots, aircraft and
+    controlling positions. Reads nothing of the simulated aircraft.
+    """
+
+    _catalog: EntityCatalog | None = field(default=None, repr=False, compare=False)
+
+    def clear(self) -> None:
+        super().clear()
+        self._catalog = None
+
+    def _build(self, engine, want) -> None:
+        world = engine.world
+        operations = world.operations
+        catalog: EntityCatalog = world.catalog
+        self._catalog = catalog
+        if not catalog.built:
+            catalog.build(operations)
+        catalog.sync_flights(operations, engine.clock.tick)
+        self._structural(catalog, operations, want)
+        self._staffing(engine, catalog, operations, want)
+        self._flights(catalog, operations, want)
+
+    def _end_state(self, rel: Relationship) -> str:
+        catalog = self._catalog
+        if rel.predicate == "assignedTo" and catalog is not None:
             flight = catalog.get(rel.subject)
             if flight is not None and flight.mission_area and ref("Airspace", flight.mission_area) != rel.object:
                 return "Cancelled"            # MOA reassigned
@@ -252,7 +287,7 @@ class RelationshipGraph:
                 want(catalog.ensure("Agent", agent, static=False, type=kind), "staffs", entry.entity_id)
 
     @staticmethod
-    def _flights(world, catalog: EntityCatalog, operations, want) -> None:
+    def _flights(catalog: EntityCatalog, operations, want) -> None:
         handoff = operations.handoff
         for flight in catalog.flights.values():
             phase = flight.phase
@@ -269,27 +304,58 @@ class RelationshipGraph:
             if flight.mission_area:
                 state = {FlightPhase.HOLDING: "Suspended", FlightPhase.MISSION: "Active"}.get(phase, "Assigned")
                 want(fid, "assignedTo", ref("Airspace", flight.mission_area), state)
-            if scheduled or flight.aircraft_id is None:
+            aircraft_id = flight.aircraft_id
+            if scheduled or aircraft_id is None or not operations.flight_known(aircraft_id):
                 continue
-            aircraft = world.get_entity(flight.aircraft_id)
-            if aircraft is None:
-                continue
-            want(fid, "operates", ref("Aircraft", aircraft.id))
-            target = operations.commits.get(aircraft.id)
+            want(fid, "operates", ref("Aircraft", aircraft_id))
+            target = operations.commits.get(aircraft_id)
             if target is not None:
                 target_flight = catalog.flight_for(target)
                 want(fid, "committedTo", target_flight.entity_id if target_flight else ref("Aircraft", target))
             want(ref("Pilot", flight.callsign), "flies", fid)
-            owner = handoff.owner(aircraft.id)
+            owner = handoff.owner(aircraft_id)
             if owner:
                 want(catalog.ensure("Controller", owner, static=False), "controls", fid, "Active")
-            offered = handoff.offered_to(aircraft.id)
+            offered = handoff.offered_to(aircraft_id)
             if offered:
                 want(catalog.ensure("Controller", offered, static=False), "controls", fid, "Assigned")
-            if phase is FlightPhase.MISSION:
-                continue                      # weapons control / test area
+
+
+@dataclass
+class TruthRelationships(RelationshipGraph):
+    """
+    What only the simulated world shows (phase 0-6b2, T18): where each
+    aircraft is (locatedIn), what it is flying (holdsAt, navigatesTo,
+    follows a route) and separation (conflictsWith). The flights are
+    named as the core lists them (EntityCatalog.flight_refs) and the
+    predicted conflicts are the core's STCA alerts: the two things this
+    side reads from the core, in one process for now (0-6b3 carries
+    them as messages). conflictsWith keeps both states in one graph, so
+    a predicted conflict that becomes a loss of separation keeps its
+    `since`.
+    """
+
+    def _build(self, engine, want) -> None:
+        world = engine.world
+        refs = world.catalog.flight_refs()
+        self._flights(world, refs, want)
+        self._locations(world, world.operations, want)
+        self._conflicts(engine, refs, want)
+
+    @staticmethod
+    def _flights(world, refs: FlightRefs, want) -> None:
+        for flight in refs.flights:
+            phase = flight.phase
+            if phase in (FlightPhase.COMPLETED, FlightPhase.SCHEDULED, FlightPhase.MISSION):
+                continue                      # MISSION: weapons control / test area
+            if flight.aircraft_id is None:
+                continue
+            aircraft = world.get_entity(flight.aircraft_id)
+            if aircraft is None:
+                continue
+            fid = flight.entity_id
             if aircraft.holding is not None and aircraft.nav_mode.value == "HOLD":
-                want(fid, "holdsAt", catalog.ensure("Waypoint", aircraft.holding.fix_id, static=False))
+                want(fid, "holdsAt", ref("Waypoint", aircraft.holding.fix_id))
                 continue
             navigation = aircraft.navigation
             if navigation is None or not hasattr(navigation, "current_leg"):
@@ -298,19 +364,19 @@ class RelationshipGraph:
                 continue
             route = getattr(navigation, "route", None)
             if flight.kind.value == "CIVIL" and route is not None:
-                route_id = catalog.ensure("Route", flight.callsign, static=False)
+                route_id = ref("Route", flight.callsign)
                 want(fid, "follows", route_id)
                 for leg in route.legs:
                     end = getattr(leg, "end", None)
                     if end is not None and getattr(end, "identifier", ""):
-                        want(route_id, "contains", catalog.ensure("Waypoint", end.identifier, static=False))
+                        want(route_id, "contains", ref("Waypoint", end.identifier))
             leg = navigation.current_leg()
             end = getattr(leg, "end", None) if leg is not None else None
             if end is not None and getattr(end, "identifier", ""):
-                want(fid, "navigatesTo", catalog.ensure("Waypoint", end.identifier, static=False))
+                want(fid, "navigatesTo", ref("Waypoint", end.identifier))
 
     @staticmethod
-    def _locations(world, catalog: EntityCatalog, operations, want) -> None:
+    def _locations(world, operations, want) -> None:
         from operations.adiz import zones_at
         from operations.data.korea_mcrc import sector_of
 
@@ -335,10 +401,9 @@ class RelationshipGraph:
                 want(subject, "locatedIn", ref("Airspace", zone.name))
 
     @staticmethod
-    def _conflicts(engine, catalog: EntityCatalog, want) -> None:
+    def _conflicts(engine, refs: FlightRefs, want) -> None:
         def flight_id(aircraft_id):
-            flight = catalog.flight_for(aircraft_id)
-            return flight.entity_id if flight is not None else ref("Aircraft", aircraft_id)
+            return refs.by_aircraft.get(aircraft_id) or ref("Aircraft", aircraft_id)
 
         def pair(a, b):
             x, y = sorted((flight_id(a), flight_id(b)))

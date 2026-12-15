@@ -8,7 +8,7 @@ from uuid import UUID
 from knowledge.aircraft import Aircraft
 from knowledge.base_entity import BaseEntity
 from runtime.entity_catalog import EntityCatalog
-from runtime.relationships import RelationshipGraph
+from runtime.relationships import CoreRelationships, TruthRelationships
 from runtime.world_state import WorldState
 
 
@@ -35,9 +35,11 @@ class World:
     operations: Any | None = None
 
     # Non-track entities (airports, airspace, controllers, agents,
-    # flights ...) and the relationships between entities
+    # flights ...) and the relationships between entities: what the core
+    # knows and what only the simulated world shows (runtime.relationships)
     catalog: EntityCatalog = field(default_factory=EntityCatalog)
-    relationships: RelationshipGraph = field(default_factory=RelationshipGraph)
+    relationships: CoreRelationships = field(default_factory=CoreRelationships)
+    truth_relationships: TruthRelationships = field(default_factory=TruthRelationships)
 
     # Domain events emitted during the current tick. Drained by the
     # SimulationEngine into the SimulationStepResult.
@@ -144,6 +146,7 @@ class World:
         self.pending_events.clear()
         self.catalog.clear()
         self.relationships.clear()
+        self.truth_relationships.clear()
 
     def __contains__(
         self,

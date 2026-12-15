@@ -15,6 +15,9 @@ SIM_KINDS = {
     "COMMAND_COMPLETED", "COMMAND_SUPERSEDED", "AIRCRAFT_SPAWNED", "AIRCRAFT_REMOVED",
 }
 
+# relationships only the simulated world shows (runtime.relationships.TruthRelationships)
+TRUTH_PREDICATES = {"locatedIn", "holdsAt", "navigatesTo", "follows", "contains", "conflictsWith"}
+
 
 def _text(path) -> list[str]:
     with open(path, encoding="utf-8") as f:
@@ -63,6 +66,8 @@ def test_core_part_holds_no_ground_truth(headless_log) -> None:
             assert set(track) <= {"id", "seen", "owner", "offered_to", "assigned_moa", "identity", "planned_moa"}
     for checkpoint in _records(core, "checkpoint"):
         assert "aircraft" not in checkpoint and checkpoint["operations"] is not None
+        # no relationship only the simulated world shows (T18)
+        assert not {r["p"] for r in checkpoint["relationships"]} & TRUTH_PREDICATES
     kinds = {e["kind"] for e in _records(core, "event")}
     assert {"DECISION_MADE", "COMMAND_EXECUTED", "HANDOFF_OFFERED"} <= kinds
     assert not kinds & (SIM_KINDS - {"COMMAND_COMPLETED", "AIRCRAFT_SPAWNED", "AIRCRAFT_REMOVED"})
@@ -75,7 +80,12 @@ def test_truth_part_holds_the_simulation(headless_log) -> None:
     sweeps = _records(truth, "radar")
     assert sweeps and all("score" in s and "moas" not in s and "alerts" not in s for s in sweeps)
     assert all("seen" not in t and "owner" not in t for s in sweeps for t in s["tracks"])
-    assert all(set(c) == {"type", "tick", "time", "aircraft"} for c in _records(truth, "checkpoint"))
+    checkpoints = _records(truth, "checkpoint")
+    assert all(set(c) == {"type", "tick", "time", "aircraft", "relationships"} for c in checkpoints)
+    predicates = {r["p"] for c in checkpoints for r in c["relationships"]}
+    assert "locatedIn" in predicates and predicates <= TRUTH_PREDICATES
+    # Route contains Waypoint; Sector contains Airport is the core's
+    assert all(r["s"].startswith("Route:") for c in checkpoints for r in c["relationships"] if r["p"] == "contains")
     kinds = {e["kind"] for e in _records(truth, "event")}
     assert kinds and kinds <= SIM_KINDS
     assert "CLIMB_STARTED" in kinds

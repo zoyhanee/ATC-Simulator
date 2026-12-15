@@ -44,7 +44,7 @@ def test_static_catalog() -> None:
     assert daegu in graph.objects("Sector:WAO6", "contains")
     assert graph.objects(daegu, "hasRunway")
     assert {"Physical", "Agent", "Logical", "Environmental"} <= {e.category for e in catalog.entries.values()}
-    for rel in graph.active.values():
+    for rel in [*graph.active.values(), *engine.world.truth_relationships.active.values()]:
         assert rel.predicate in PREDICATES
         subject_kinds, object_kinds = PREDICATES[rel.predicate]
         assert rel.subject.split(":")[0] in subject_kinds.split("|"), rel
@@ -84,9 +84,9 @@ def test_flight_operates_aircraft_and_lifecycle() -> None:
     mission = [f for f in sorties if f.phase is FlightPhase.MISSION]
     assert mission
     assert graph.find(subject=mission[0].entity_id, predicate="assignedTo")[0].state == "Active"
-    # sorties in their MOA are located in it
+    # sorties in their MOA are located in it (what only the simulated world shows)
     aircraft_id = f"Aircraft:{mission[0].aircraft_id}"
-    located = graph.objects(aircraft_id, "locatedIn")
+    located = engine.world.truth_relationships.objects(aircraft_id, "locatedIn")
     assert any(o.startswith("Sector:") for o in located)
     # completed relationships are kept with `until`
     assert any(r.until_tick is not None and r.state == "Completed" for r in graph.ended)

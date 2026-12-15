@@ -40,8 +40,13 @@ class SimulationStepResult:
 
     observation: Observation | None = None
 
-    # flight data of every aircraft (ground truth; recorder / analysis)
+    # the simulator's data of every aircraft (ground truth: callsign, type,
+    # nav mode, ADS-B report ...; recorder / analysis)
     track_info: dict[UUID, Any] = field(default_factory=dict)
+
+    # the core's flight data (owner, offer, identity, MOAs; recording.track_info.
+    # core_flight_data) of every track it sees and every flight it holds
+    flight_data: dict[UUID, dict[str, Any]] = field(default_factory=dict)
 
     score_result: ScoreResult | None = None
 

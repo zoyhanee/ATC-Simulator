@@ -254,6 +254,16 @@ class Operations:
         """
         return aircraft_id in self.active_flights or self.adsb.get(aircraft_id) is not None
 
+    def flight_ids(self) -> list[UUID]:
+        """
+        The flights the core holds now (phase 0-6b2): those with a
+        hand-off record, those flying and the live ADS-B flights.
+        """
+        ids = dict.fromkeys(self.handoff.owners())
+        ids.update(dict.fromkeys(self.active_flights))
+        ids.update((flight.flight_id, None) for flight in self.adsb)
+        return list(ids)
+
     def flight_ended(self, aircraft_id) -> bool:
         """The core has ended this flight (terminated, or its mission in the MOA completed)."""
         return aircraft_id in self.ended_flights

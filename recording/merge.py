@@ -8,7 +8,8 @@ Join the core and truth parts of a session (recording.parts, phase
 
 Within a tick: the events of both parts in id order, then the radar
 record (each track: the simulator's aircraft with what the core saw and
-knew of it), then the catalog and the checkpoint; a console note
+knew of it), then the catalog and the checkpoint (its relationships:
+both parts' in key order); a console note
 follows the tick it was made after. The header is the core part's, the
 footer the truth part's. A radar record or checkpoint found in only one
 part is an error (both parts keep the same cadence). The parts are
@@ -23,6 +24,7 @@ import json
 import os
 import sys
 from collections.abc import Iterable, Iterator
+from itertools import pairwise
 from typing import Any
 
 from recording.parts import CORE, KINEMATICS, PART_FORMAT, TRUTH
@@ -50,7 +52,8 @@ def merge_track(truth: dict[str, Any], core: dict[str, Any]) -> dict[str, Any]:
         "offered_to": core.get("offered_to"),
         "nav_mode": truth.get("nav_mode"),
         "assigned_moa": core.get("assigned_moa"),
-        "identity": core.get("identity"),
+        # an aircraft the core neither sees nor holds: unidentified, as its data block would read
+        "identity": core.get("identity", "U"),
         "destination": truth.get("destination"),
         "planned_moa": core.get("planned_moa"),
     }
@@ -94,8 +97,24 @@ def merge_checkpoint(core: dict[str, Any], truth: dict[str, Any]) -> dict[str, A
         "aircraft": truth["aircraft"],
         "operations": core["operations"],
         "flights": core["flights"],
-        "relationships": core["relationships"],
+        "relationships": merge_relationships(core["relationships"], truth.get("relationships", [])),
     }
+
+
+def merge_relationships(core: list[dict[str, Any]], truth: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    The core's and the simulated world's relationships (T18) in key
+    order, as one graph records them. Their keys never overlap.
+    """
+
+    def key(record):
+        return record["s"], record["p"], record["o"]
+
+    merged = sorted([*core, *truth], key=key)
+    for a, b in pairwise(merged):
+        if key(a) == key(b):
+            raise MergeError(f"relationship {key(a)} in both parts")
+    return merged
 
 
 def _event_order(record: dict[str, Any]) -> tuple[int, int]:

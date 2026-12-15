@@ -15,7 +15,10 @@ Every entity has a stable, readable identity "<Kind>:<key>":
 Aircraft keep living in world.entities (they carry kinematic state);
 the catalogue holds the other entities and the Flights
 (knowledge.flight), kept in step with the operations each relationship
-update (runtime.relationships).
+update (runtime.relationships), from the core's data only (phase
+0-6b2). Routes and the waypoints of a route, a leg or a holding are
+named by the simulated world's relationships (Route:KAL123,
+Waypoint:...) and not catalogued.
 
 Controller vs Agent: a Controller is the control position (its
 responsibility and authority); the Agent is who staffs it - the
@@ -31,11 +34,10 @@ follow their FlightPhase.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from knowledge.flight import Flight, FlightKind, FlightPhase
-from knowledge.nav_mode import NavMode
 
 CATEGORIES = ("Physical", "Agent", "Logical", "Operational", "Environmental")
 CATEGORY_OF = {
@@ -49,6 +51,19 @@ SIM_AGENT = "Agent:SIM"
 
 def ref(kind: str, key: Any) -> str:
     return f"{kind}:{key}"
+
+
+class FlightRef(NamedTuple):
+    entity_id: str
+    callsign: str
+    kind: FlightKind
+    phase: FlightPhase
+    aircraft_id: UUID | None
+
+
+class FlightRefs(NamedTuple):
+    flights: list[FlightRef]
+    by_aircraft: dict[UUID, str]          # aircraft id -> Flight entity id (its last linked flight)
 
 
 @dataclass(slots=True)
@@ -183,9 +198,14 @@ class EntityCatalog:
             self._flight_by_aircraft[aircraft_id] = flight.callsign
             self.ensure("Pilot", flight.callsign, static=False)
 
-    def sync_flights(self, world, tick: int) -> None:
-        operations = world.operations
-        present = {a.id: a for a in world.aircraft()}
+    def sync_flights(self, operations, tick: int) -> None:
+        """
+        The flights and their phases from the core's own data (phase
+        0-6b2, T18): the sortie schedule, the civil flight plans, the
+        live ADS-B flights it tracks, whether it holds each flight as
+        flying (Operations.flight_known) and its cleared holding
+        (flight data). Reads nothing of the simulated aircraft.
+        """
 
         def plan_flight(plan):
             key = self._flight_by_plan.get(id(plan))
@@ -202,7 +222,7 @@ class EntityCatalog:
                 ), sortie, tick)
             flight.mission_area = sortie.assigned_moa if sortie.kind != "TRANSIT" else None
             self._link(flight, sortie.aircraft_id)
-            flight.set_phase(self._sortie_phase(sortie, present), tick)
+            flight.set_phase(self._sortie_phase(sortie, operations), tick)
 
         for civil in operations.civil_flights:
             flight = plan_flight(civil)
@@ -215,20 +235,19 @@ class EntityCatalog:
             if not civil.spawned:
                 phase = FlightPhase.SCHEDULED
             else:
-                phase = FlightPhase.ENROUTE if civil.aircraft_id in present else FlightPhase.COMPLETED
+                phase = FlightPhase.ENROUTE if operations.flight_known(civil.aircraft_id) else FlightPhase.COMPLETED
             flight.set_phase(phase, tick)
 
-        for aircraft in present.values():
-            if aircraft.id in self._flight_by_aircraft or not aircraft.metadata.get("adsb_hex"):
+        for adsb in operations.adsb:
+            if adsb.flight_id in self._flight_by_aircraft:
                 continue
             flight = self._add_flight(Flight(
-                callsign=aircraft.callsign or aircraft.metadata["adsb_hex"], kind=FlightKind.LIVE,
-                aircraft_type=aircraft.aircraft_type, origin=aircraft.metadata.get("origin"),
-                destination=aircraft.metadata.get("destination"), phase=FlightPhase.ENROUTE,
+                callsign=adsb.callsign, kind=FlightKind.LIVE, aircraft_type=adsb.aircraft_type,
+                origin=adsb.origin, destination=adsb.destination, phase=FlightPhase.ENROUTE,
             ), None, tick)
-            self._link(flight, aircraft.id)
+            self._link(flight, adsb.flight_id)
         for flight in self.flights.values():
-            if flight.kind is FlightKind.LIVE and flight.aircraft_id not in present:
+            if flight.kind is FlightKind.LIVE and not operations.flight_known(flight.aircraft_id):
                 flight.set_phase(FlightPhase.COMPLETED, tick)
 
         for flight in self.flights.values():
@@ -237,22 +256,36 @@ class EntityCatalog:
                 pilot.lifecycle = "Inactive" if flight.phase is FlightPhase.COMPLETED else "Active"
 
     @staticmethod
-    def _sortie_phase(sortie, present) -> FlightPhase:
+    def _sortie_phase(sortie, operations) -> FlightPhase:
         status = sortie.status.value
-        aircraft = present.get(sortie.aircraft_id) if sortie.aircraft_id is not None else None
         if status == "COMPLETE":
             return FlightPhase.COMPLETED
         if status == "SCHEDULED":
             return FlightPhase.SCHEDULED if sortie.aircraft_id is None else FlightPhase.DEPARTURE
-        if aircraft is None:
+        if sortie.aircraft_id is None or not operations.flight_known(sortie.aircraft_id):
             return FlightPhase.COMPLETED
         if status == "DEPARTURE":
             return FlightPhase.DEPARTURE
         if status == "WAO":
-            return FlightPhase.HOLDING if aircraft.nav_mode is NavMode.HOLD else FlightPhase.ENROUTE
+            record = operations.flight_store.get(sortie.aircraft_id)
+            return FlightPhase.HOLDING if record is not None and record.nav == "HOLD" else FlightPhase.ENROUTE
         if status == "WEAPONS_CONTROL":
             return FlightPhase.MISSION
         return FlightPhase.RECOVERY      # HANDED_OFF (transit)
+
+    def flight_refs(self) -> FlightRefs:
+        """
+        The flights as the core lists them (entity id, phase, aircraft):
+        what the simulator side's relationships (holdsAt, navigatesTo,
+        conflictsWith ...) name their flights by. Copies, so the
+        receiver holds no core object.
+        """
+
+        return FlightRefs(
+            flights=[FlightRef(f.entity_id, f.callsign, f.kind, f.phase, f.aircraft_id)
+                     for f in self.flights.values()],
+            by_aircraft={aircraft_id: ref("Flight", key) for aircraft_id, key in self._flight_by_aircraft.items()},
+        )
 
     # -- records ----------------------------------------------------------
 
