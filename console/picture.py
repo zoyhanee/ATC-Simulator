@@ -7,8 +7,8 @@ The WAO console (pygame screen) is to run as a process of its own that
 reads the core's messages and sends its inputs as ControlInput. This
 module is the reading half: `ConsolePicture` subscribes to the session,
 the radar sites, the time, the day plan, the system tracks, the flight
-strips, the MOA board, the STCA alerts and the events, and keeps the
-latest state of each. It imports nothing of the simulator or the core (only `bus`), so
+strips, the MOA board, the bases' runways and winds (0-4d), the STCA
+alerts and the events, and keeps the latest state of each. It imports nothing of the simulator or the core (only `bus`), so
 what it shows is what the contract carries.
 
 Keys are the contract's: a track by its system track number, a strip by
@@ -17,8 +17,8 @@ callsign ("" for an uncorrelated track); `track_of(callsign)` finds it.
 
 A SessionInfo starts a session: the picture drops the tracks, strips,
 board, alerts and events of the session before (a reset publishes it
-again). Radar sites and the day plan are kept until withdrawn
-(disposed): they are published once per session. Session, radar sites and day plan reach a console started later
+again). Radar sites, the day plan and the bases' runways are kept until
+withdrawn (disposed) or replaced: they are published once per session. Session, radar sites and day plan reach a console started later
 too (TRANSIENT_LOCAL on DDS, `topics.LATCHED` in process).
 
 Kept from the messages (phase 0-4b3): the flights whose strip ended this
@@ -88,6 +88,7 @@ class ConsolePicture:
         self._tracks = bus.reader(topics.SYSTEM_TRACKS)
         self._strips = bus.reader(topics.FLIGHT_STRIPS)
         self._moas = bus.reader(topics.MOA_BOARD)
+        self._aerodromes = bus.reader(topics.AERODROMES)
         self._alerts = bus.reader(topics.STCA)
         self._events = bus.reader(topics.EVENTS)
         self.session: v1.SessionInfo | None = None
@@ -96,6 +97,8 @@ class ConsolePicture:
         # the day plan, like the radar sites, outlives a SessionInfo: it is published once per
         # session and may arrive before it on DDS; the writer withdraws (disposes) the old plan
         self.plans: dict[str, v1.PlannedFlight] = {}
+        # the bases' runways (0-4d) too: every session publishes all of them again
+        self.aerodromes: dict[str, v1.AerodromeState] = {}
         self.event_limit = event_limit
         self._clear_session()
 
@@ -110,6 +113,8 @@ class ConsolePicture:
         self.moas: dict[str, v1.MoaState] = {}
         self.alerts: dict[str, v1.StcaAlert] = {}
         self.events: deque[v1.Event] = deque(maxlen=self.event_limit)
+        # events not yet taken by the console's event line (take_events)
+        self._arrived: deque[v1.Event] = deque(maxlen=self.event_limit)
 
     # -- reading -------------------------------------------------------------
 
@@ -140,6 +145,7 @@ class ConsolePicture:
         changed |= bool(strips)
         changed |= self._keyed(self._moas, self.moas, lambda m: m.moa_id)
         changed |= self._keyed(self._alerts, self.alerts, lambda m: m.pair_id)
+        changed |= self._keyed(self._aerodromes, self.aerodromes, lambda m: m.base_id)
         batches = self._tracks.take()
         if batches:
             # each batch holds every system track of its tick
@@ -151,6 +157,7 @@ class ConsolePicture:
             changed = True
         events = self._events.take()
         self.events.extend(events)
+        self._arrived.extend(events)
         for event in events:
             if event.kind == "MOA_DELAY_REPORTED":
                 data = json.loads(event.data_json or "{}")
@@ -180,6 +187,17 @@ class ConsolePicture:
         """Local clock of the session (start clock + session time), seconds of the day."""
         start = self.session.start_clock_s if self.session is not None else 0.0
         return start + self.time_s
+
+    @property
+    def has_clock(self) -> bool:
+        """Whether the session has a local clock (otherwise only T+; start_clock_s 0 is not midnight)."""
+        return self.session is not None and bool(self.session.has_clock)
+
+    def take_events(self) -> list[v1.Event]:
+        """The events that arrived since the last call, in order (a SessionInfo drops the old session's)."""
+        events = list(self._arrived)
+        self._arrived.clear()
+        return events
 
     def track_of(self, callsign: str) -> ConsoleTrack | None:
         return self._by_callsign.get(callsign)

@@ -11,7 +11,8 @@ identity, CDCM responsibility, commit) and MOA board as `FlightStrip` and
 * `Operations.track_info` (radar data block, agent observation) takes
   its flight-data fields from `strip_for` through `strip_fields`, so
   what the console and the agent see already goes through the contract;
-* `FlightDataPublisher` publishes the strips and the board on the
+* `FlightDataPublisher` publishes the strips, the board and (phase 0-4d)
+  each base's runway in use and surface wind (`AerodromeState`) on the
   engine bus at the end of every tick, a message only when its content
   changed (keyed topics, like DDS instances).
 
@@ -113,6 +114,7 @@ def strip_for(ops, flight_id: UUID) -> v1.FlightStrip:
         commit_target=ops.callsign_for(commit) if commit is not None else None,
         # whole minutes: the strip changes once a minute, not every tick
         fuel_minutes=None if record is None or record.fuel_min is None else float(round(record.fuel_min)),
+        identity_manual=flight_id in ops.manual_identities,
     )
     return strip
 
@@ -138,6 +140,20 @@ def strip_fields(strip: v1.FlightStrip) -> dict:
     }
 
 
+def aerodrome_state(ops, base_id: str) -> v1.AerodromeState:
+    """A base's active runway and surface wind (phase 0-4d): the runway's shape is chart data."""
+    state = ops.runways[base_id]
+    base = ops.airspace.bases.get(base_id)
+    return v1.AerodromeState(
+        base_id=base_id,
+        icao=(base.icao or "") if base is not None else "",
+        active_runway=state.active.label if state.active is not None else "",
+        manual=state.manual,
+        wind_direction_deg=float(state.wind.direction_deg),
+        wind_speed_kt=float(state.wind.speed_kt),
+    )
+
+
 def moa_state(ops, moa_id: str) -> v1.MoaState:
     status = ops.board.status(moa_id)
     return v1.MoaState(
@@ -150,7 +166,7 @@ def moa_state(ops, moa_id: str) -> v1.MoaState:
 
 
 class FlightDataPublisher:
-    """Publishes changed strips and MOA states once per tick (end of the tick)."""
+    """Publishes changed strips, MOA states and runways once per tick (end of the tick)."""
 
     def __init__(self, operations):
         self.ops = operations
@@ -161,11 +177,12 @@ class FlightDataPublisher:
     def publish(self, world, bus) -> None:
         if bus is None:
             return
+        self.publish_aerodromes(bus)
         if not (bus.has_readers(topics.FLIGHT_STRIPS) or bus.has_readers(topics.MOA_BOARD)):
             # nobody reads: skip building the messages; a reader joining later gets everything again
             # (the instances published so far end, so a writer keeping them for late readers - DDS
             # TRANSIENT_LOCAL - holds no strip of a flight that ends meanwhile)
-            self.withdraw(bus)
+            self.withdraw(bus, keep=(topics.AERODROMES,))
             return
         ops = self.ops
         for moa_id in ops.board.moa_ids():
@@ -181,14 +198,27 @@ class FlightDataPublisher:
             bus.dispose(topic, self._last.pop((topic, key)))
             self.disposed += 1
 
-    def withdraw(self, bus) -> None:
-        """Dispose every published strip and MOA state (nobody reads, or the session ends)."""
+    def publish_aerodromes(self, bus) -> None:
+        """
+        The bases' runways and winds (phase 0-4d), whether or not anyone
+        reads yet: a handful of instances that rarely change, kept for a
+        console that joins later (topics.LATCHED, TRANSIENT_LOCAL).
+        """
+        if bus is None:
+            return
+        for base_id in self.ops.runways:
+            self._publish(bus, topics.AERODROMES, base_id, aerodrome_state(self.ops, base_id))
+
+    def withdraw(self, bus, keep: tuple = ()) -> None:
+        """Dispose every published instance (the session ends), or all but the topics in `keep` (nobody reads; a reset's first step)."""
         if bus is not None:
             for (topic, _), message in self._last.items():
+                if topic in keep:
+                    continue
                 bus.dispose(topic, message)
                 if topic == topics.FLIGHT_STRIPS:
                     self.disposed += 1
-        self._last.clear()
+        self._last = {k: m for k, m in self._last.items() if k[0] in keep}
 
     def _publish(self, bus, topic: str, key: str, message) -> None:
         if self._last.get((topic, key)) == message:

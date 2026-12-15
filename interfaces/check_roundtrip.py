@@ -17,7 +17,7 @@ sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else "gen/py")
 from atc.v1 import (  # noqa: E402  (generated)
     AltitudeParams, Candidate, ClearedValues, Command, CommandBody, CommandKind, ControlInput, Decision,
     Event, EventCategory, FixRef, FlightKind, FlightStatus, FlightStrip, Category, HeadingParams, HoldParams,
-    MoaState, NavMode, NoParams, Objective, Origin, PlannedFlight, PlotBatch, ReassignMoaParams, RoutePoint, Stamp,
+    AerodromeState, MoaState, NavMode, SessionInfo, SystemMode, NoParams, Objective, Origin, PlannedFlight, PlotBatch, ReassignMoaParams, RoutePoint, Stamp,
     StcaAlert,
     SetIdentityParams, SystemTrackBatch, TurnDirection,
 )
@@ -52,6 +52,7 @@ def samples() -> dict:
         planned_moa="MOA 10", assigned_moa="MOA 10", takeoff_time_s=600.0, airborne_time_s=610.0,
         mission_duration_s=3600.0, eta_moa_entry_s=1500.0, eta_arrival_s=None, destination_base=None,
         origin="", destination="", cdcm_responsible="WAO6", commit_target=None, fuel_minutes=None,
+        identity_manual=False,
     )
     decision = Decision(
         decision_id="d1200.1", decision_maker="RuleBasedWAO@WAO6", callsign="FALCON A",
@@ -91,6 +92,12 @@ def samples() -> dict:
                    RoutePoint(identifier="ENC01-M", lat_deg=36.2, lon_deg=128.3)],
             cruise_altitude_ft=24000.0, cruise_speed_kt=450.0, encounter_for="FALCON A",
             background=False),
+        "SessionInfo": SessionInfo(session_id="WAOTrainingScenario/5", mode=SystemMode.MODE_TRAINING,
+                                   trainee_position="WAO6", scenario="WAOTrainingScenario", seed=5,
+                                   start_clock_s=32400.0, observation_model="RADAR_NET", schema_version="1",
+                                   config_json="{}", has_clock=True, moas=["MOA 10", "MOA 14"], test_areas=["R-26H"]),
+        "AerodromeState": AerodromeState(base_id="GANGNEUNG", icao="RKNN", active_runway="", manual=False,
+                                         wind_direction_deg=320.0, wind_speed_kt=10.0),
         "MoaState": MoaState(moa_id="MOA 10", active=True, occupant="FALCON A", expected_release_s=None,
                              reserved_by=["EAGLE B"]),
         "StcaAlert": StcaAlert(pair_id="FALCON A|KAL123", first="FALCON A", second="KAL123", first_track=17,

@@ -760,6 +760,8 @@ class Operations:
             manual=state.manual,
             wind=state.wind.label(),
         )
+        # on the bus at once (0-4d): an instructor's change shows while paused, too
+        self.flight_data.publish_aerodromes(self.coordination.bus)
 
     def set_wind(self, world: World, base_id: str, wind: SurfaceWind, source: str = "INSTRUCTOR") -> None:
         state = self.runways[base_id]
@@ -785,6 +787,7 @@ class Operations:
                     manual=False,
                     wind=wind.label(),
                 )
+        self.flight_data.publish_aerodromes(self.coordination.bus)
 
     def departure_geometry(self, base_id: str, moa: MOA):
         """
@@ -1142,7 +1145,7 @@ class Operations:
         )
 
     def publish_flight_data(self, world: World) -> None:
-        """End of tick: changed flight strips and MOA states on the engine bus."""
+        """End of tick: changed flight strips, MOA states and runways on the engine bus."""
         self.flight_data.publish(world, self.coordination.bus)
 
     def all_sorties_done(self) -> bool:

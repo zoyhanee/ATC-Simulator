@@ -65,6 +65,9 @@ class SessionInfo(idl.IdlStruct, typename="atc.v1.SessionInfo"):
     observation_model: types.bounded_str[16]
     schema_version: types.bounded_str[8]
     config_json: str
+    has_clock: bool
+    moas: types.sequence['atc.v1.MoaId']
+    test_areas: types.sequence['atc.v1.MoaId']
 
 @annotate.final
 class ClockMode(idl.IdlEnum, typename="atc.v1.ClockMode", default="CLOCK_LOCKSTEP"):
@@ -347,6 +350,20 @@ class FlightStrip(idl.IdlStruct, typename="atc.v1.FlightStrip"):
     cdcm_responsible: Optional['atc.v1.PositionId']
     commit_target: Optional['atc.v1.Callsign']
     fuel_minutes: Optional[types.float64]
+    identity_manual: bool
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class AerodromeState(idl.IdlStruct, typename="atc.v1.AerodromeState"):
+    base_id: 'atc.v1.BaseId'
+    annotate.key("base_id")
+    icao: types.bounded_str[8]
+    active_runway: types.bounded_str[8]
+    manual: bool
+    wind_direction_deg: 'atc.v1.DegTrue'
+    wind_speed_kt: 'atc.v1.Knots'
 
 
 @dataclass

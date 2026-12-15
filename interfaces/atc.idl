@@ -56,6 +56,10 @@ module v1 {
     string<16> observation_model;    // RADAR_NET / RADAR / IDEAL
     string<8>  schema_version;       // 세션 로그 스키마
     string     config_json;          // WAOSessionConfig 등 나머지 설정
+    // 0-4d: 콘솔이 정적 자료(공역·기지·차트·ADIZ)를 같은 자료 파일에서 만들 때 쓰는 값
+    boolean    has_clock;            // false: 시각 없는 시나리오 (T+만, start_clock_s 0은 자정이 아님)
+    sequence<MoaId> moas;            // MOA 현황판 구역 (build_airspace의 assignable)
+    sequence<MoaId> test_areas;      // 시험 비행 구역 (kind TEST)
   };
 
   enum ClockMode { CLOCK_LOCKSTEP, CLOCK_REALTIME, CLOCK_PAUSED };
@@ -298,6 +302,18 @@ module v1 {
     @optional PositionId cdcm_responsible;
     @optional ::atc::v1::Callsign commit_target;   // 멤버 callsign 뒤라 범위 지정 이름 사용
     @optional double     fuel_minutes;   // 조종사 보고값
+    boolean       identity_manual;   // 수동 식별 (자동 식별이 멈춤, 0-4d)
+  };
+
+  // 기지의 사용 활주로와 지상풍 (기지마다 한 인스턴스, 바뀔 때만, 0-4d).
+  // 활주로 방향의 모양은 콘솔이 같은 차트 자료에서 이름(active_runway)으로 찾는다.
+  @appendable struct AerodromeState {
+    @key BaseId base_id;
+    string<8>  icao;
+    string<8>  active_runway;        // "" 없음 (예: "33")
+    boolean    manual;               // 교관이 정함 (false: 바람에 따라 자동)
+    DegTrue    wind_direction_deg;
+    Knots      wind_speed_kt;
   };
 
   @appendable struct MoaState {

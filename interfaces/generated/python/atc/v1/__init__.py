@@ -5,8 +5,9 @@
 
 """
 
-from ._atc import AdsbBatch, AircraftType, AltitudeParams, BaseId, Callsign, Candidate, Category, ClearanceIssued, ClearedValues, ClockMode, Command, CommandBody, CommandKind, CommandOutcome, CommandState, CommandStatus, CommitParams, ControlInput, ControlResult, Coordination, CoordinationKind, Decision, DegTrue, DirectToParams, Event, EventCategory, Feet, FeetPerMin, FixRef, FlightKind, FlightStatus, FlightStrip, HeadingParams, Heartbeat, HoldParams, Id, IdentityCode, Knots, MoaId, MoaState, NavMode, Nm, NoParams, Objective, OfferHandoffParams, Origin, PLOT_MODE3A_VALID, PLOT_MODEC_VALID, PLOT_MODES_VALID, PlannedFlight, PlotBatch, PositionId, ProcessState, ReassignMoaParams, RoutePoint, Seconds, SensorStatus, SessionInfo, SetIdentityParams, SpeedParams, Stamp, StcaAlert, SystemMode, SystemTrackBatch, TickPhase, TimeSync, TrackSource, TurnDirection, VerticalSpeedParams
+from ._atc import AdsbBatch, AerodromeState, AircraftType, AltitudeParams, BaseId, Callsign, Candidate, Category, ClearanceIssued, ClearedValues, ClockMode, Command, CommandBody, CommandKind, CommandOutcome, CommandState, CommandStatus, CommitParams, ControlInput, ControlResult, Coordination, CoordinationKind, Decision, DegTrue, DirectToParams, Event, EventCategory, Feet, FeetPerMin, FixRef, FlightKind, FlightStatus, FlightStrip, HeadingParams, Heartbeat, HoldParams, Id, IdentityCode, Knots, MoaId, MoaState, NavMode, Nm, NoParams, Objective, OfferHandoffParams, Origin, PLOT_MODE3A_VALID, PLOT_MODEC_VALID, PLOT_MODES_VALID, PlannedFlight, PlotBatch, PositionId, ProcessState, ReassignMoaParams, RoutePoint, Seconds, SensorStatus, SessionInfo, SetIdentityParams, SpeedParams, Stamp, StcaAlert, SystemMode, SystemTrackBatch, TickPhase, TimeSync, TrackSource, TurnDirection, VerticalSpeedParams
 __all__ = [
+	"AerodromeState",
 	"AdsbBatch",
 	"AircraftType",
 	"AltitudeParams",

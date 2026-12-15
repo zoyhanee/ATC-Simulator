@@ -35,6 +35,7 @@ Selected aircraft (own): H heading  A altitude(FL)  S speed (M85 / 450)  D direc
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import sys
@@ -83,6 +84,7 @@ from ui.labels import LabelPlacer, place_text
 from console import control
 from console.control import ConsoleControl
 from console.flight import ConsoleFlight, console_flight, moa_free_at, moa_reserved_by_other
+from console.statics import ConsoleStatics
 from console.picture import ConsolePicture
 from ui.tracks import HistoryDot, PlotRef, TrackRenderer, flight_name
 from ui.display_settings import HISTORY_SECONDS, DisplaySettings
@@ -240,6 +242,8 @@ class ConsoleApp:
         # day flight plan of all wings (edited before the session)
         self.day_plan: DayPlan | None = self.session.day_plan
         self.bay = StripBay(self)
+        # static data from the data files, named by the session on the bus (console.statics, 0-4d)
+        self.statics = ConsoleStatics()
         self._load_scenario()
         self.setup = SetupScreen(self)
         self.plan_editor = PlanEditor(self)
@@ -266,8 +270,9 @@ class ConsoleApp:
 
     @property
     def position(self) -> str | None:
-        operations = self.operations
-        return operations.trainee_position if operations else None
+        """The trainee's position, from the session on the bus (SessionInfo)."""
+        picture = getattr(self, "picture", None)
+        return (picture.trainee_position or None) if picture is not None else None
 
     def _make_live_manager(self) -> LiveTrafficManager | None:
         if self.traffic_mode == "LIVE":
@@ -322,6 +327,7 @@ class ConsoleApp:
         # what the console draws: the core's bus messages only (phase 0-4b)
         self.picture = ConsolePicture(self.engine.bus)
         self.picture.update()
+        self.statics.update(self.picture.session)
         # what the console sends: ControlInput on the bus (phase 0-4c)
         self.control = ConsoleControl(self.engine.bus, self.picture, self.position)
         self.agent = None
@@ -329,10 +335,10 @@ class ConsoleApp:
             self.agent = RuleBasedWAO(self.operations.airspace, self.position)
             self.agent.enabled = self.ai_enabled
             self.engine.set_controllers([self.agent])
-        if self.operations is not None:
+        if self.airspace is not None:
             self.moa_shapes = {
                 moa_id: project_polygon(self.view, moa.polygon)
-                for moa_id, moa in self.operations.airspace.moas.items()
+                for moa_id, moa in self.airspace.moas.items()
             }
         else:
             self.moa_shapes = {}
@@ -378,10 +384,9 @@ class ConsoleApp:
         otherwise T+h:mm:ss.
         """
 
-        offset = getattr(self.operations, "clock_offset_s", None)
-        if offset is None:
+        if not self.picture.has_clock:
             return fmt_time(sim_time)
-        clock = int(offset + sim_time) % 86400
+        clock = int(self.picture.session.start_clock_s + sim_time) % 86400
         return f"{clock // 3600:02d}:{clock % 3600 // 60:02d}:{clock % 60:02d}"
 
     def fit_sector_view(self) -> None:
@@ -389,10 +394,10 @@ class ConsoleApp:
         Scope range / centre on the trainee WAO's bases and MOAs.
         """
 
-        operations = self.operations
-        if operations is None or operations.trainee_position not in operations.airspace.wao_positions:
+        airspace, position = self.airspace, self.position
+        if airspace is None or position not in airspace.wao_positions:
             return
-        lat, lon, width_nm, height_nm = wao_view(operations.airspace, operations.trainee_position)
+        lat, lon, width_nm, height_nm = wao_view(airspace, position)
         rect = self.view.rect
         aspect = rect.width / max(1, rect.height)
         self.view.set_range(max(width_nm, height_nm * aspect))
@@ -459,9 +464,13 @@ class ConsoleApp:
             return
         if self.replay is not None:
             self.replay.before_tick(self.engine)
-        result = self.engine.tick()
+        self.engine.tick()
         self.picture.update()
-        for event in result.events:
+        if self.statics.update(self.picture.session):
+            self.moa_shapes = {moa_id: project_polygon(self.view, moa.polygon)
+                               for moa_id, moa in self.airspace.moas.items()} if self.airspace is not None else {}
+        # the event line from the core's Event messages (0-4d), not the tick's own result
+        for event in self.picture.take_events():
             self._log_event(event)
         self._collect_history()
 
@@ -518,18 +527,11 @@ class ConsoleApp:
 
     @property
     def radar_sites(self) -> tuple:
-        """Radar sites of the picture (the default list without a radar network)."""
-        sites = getattr(self.engine.observation_model, "sites", None)
-        if sites:
-            return sites
-        if self._radar_sites is None:
-            from operations.radar_sites import load_radar_sites
-
-            try:
-                self._radar_sites = load_radar_sites()
-            except (OSError, ValueError, KeyError):
-                self._radar_sites = ()
-        return self._radar_sites
+        """Radar sites of the session's SensorStatus messages (the default list without a radar network)."""
+        key = tuple(self.picture.sensors.values())
+        if self._radar_sites is None or self._radar_sites[0] != key:
+            self._radar_sites = (key, self.statics.radar_sites(self.picture.sensors))
+        return self._radar_sites[1]
 
     def radar_site(self, code: str | None):
         return next((s for s in self.radar_sites if s.code == code), None) if code else None
@@ -555,20 +557,25 @@ class ConsoleApp:
 
     @property
     def airspace(self):
-        """Static airspace data (bases, MOAs): Operations.airspace now, a data file in 0-4d."""
-        return self.operations.airspace if self.operations is not None else None
+        """Static airspace data (bases, MOAs, chart, ADIZ) from the data files, as the session names it (0-4d)."""
+        return self.statics.airspace
+
+    def runways(self) -> dict:
+        """Each base's runway in use and wind, from the core's AerodromeState messages (console.statics)."""
+        return {base_id: self.statics.runway(state) for base_id, state in self.picture.aerodromes.items()}
 
     def _log(self, time: float, text: str, color) -> None:
         self.event_log.append((time, text, color))
 
-    def _log_event(self, event) -> None:
-        kind = getattr(event, "kind", None)
-        if kind is None or kind == EventKind.LIVE_TRAFFIC_SNAPSHOT:
+    def _log_event(self, event: v1.Event) -> None:
+        """One line of the event log from an Event message of the bus (0-4d)."""
+        kind = event.kind
+        if not kind or kind == EventKind.LIVE_TRAFFIC_SNAPSHOT:
             return
         if event.source == ADSB_SOURCE:
             return
-        d = event.data
-        t = event.sim_time
+        d = json.loads(event.data_json or "{}")
+        t = event.stamp.time_s
         if kind == EventKind.DECISION_MADE:
             if str(event.source or "").startswith("RuleBasedWAO"):
                 conf = d.get("confidence")
@@ -613,8 +620,7 @@ class ConsoleApp:
             rwy = f" RWY {d['runway']}" if d.get("runway") else ""
             self._log(t, f"{d.get('callsign')} airborne {d.get('base') or ''}{rwy}", theme.TEXT_DIM)
         elif kind == EventKind.TRACK_IDENTITY_CHANGED:
-            if d.get("identity") in ("I", "A") and self.operations is not None \
-                    and d.get("callsign") in self.operations.sorties:
+            if d.get("identity") in ("I", "A") and self._military(d.get("callsign")):
                 return      # shown as the CDCM event
             why = f" ({d['adiz'] or 'no ADIZ'})" if d.get("automatic") else ""
             self._log(t, f"ID {d.get('callsign')} {d.get('previous')} -> {d.get('identity')}{why}", identity(d.get('identity')).color)
@@ -833,8 +839,8 @@ class ConsoleApp:
                 # click a radar site: its coverage on / off
                 self.radar_site_selected = None if self.radar_site_selected == site.code else site.code
                 return
-        if best is None and self.operations is not None:
-            for base in self.operations.airspace.bases.values():
+        if best is None and self.airspace is not None:
+            for base in self.airspace.bases.values():
                 bx, by = self.view.to_screen(base.location.latitude, base.location.longitude)
                 if math.hypot(bx - px, by - py) < 14.0:
                     self.selected_base = base.identifier
@@ -960,6 +966,15 @@ class ConsoleApp:
         flight_id = self.flight_id(callsign)
         return self.engine.world.get_entity(flight_id) if flight_id is not None else None
 
+    def _military(self, callsign: str | None) -> bool:
+        """A military flight of the picture (its strip, or a sortie of the day plan)."""
+        if not callsign:
+            return False
+        strip, plan = self.picture.strip_of(callsign), self.picture.plan_of(callsign)
+        if strip is not None:
+            return strip.category == v1.Category.CAT_MILITARY
+        return plan is not None and plan.category == v1.Category.CAT_MILITARY
+
     def flight(self, callsign: str | None) -> ConsoleFlight | None:
         """A flight of the picture: its strip and system track (console.flight)."""
         return console_flight(self.picture, callsign)
@@ -1019,7 +1034,7 @@ class ConsoleApp:
                 "CLEARANCE", self.engine.time, callsign=aircraft.callsign, issuer=self._issuer(),
                 text=text, commands=[control.NAMES[c.body.discriminator] + "Command" for c in commands],
             )
-        self._log(self.engine.time, f"ME {text}", theme.OWN)
+        self._log(self.picture.time_s, f"ME {text}", theme.OWN)
         composer.clear()
 
     def _assigned_moa(self, flight):
@@ -1144,7 +1159,7 @@ class ConsoleApp:
         self.agent.enabled = self.ai_enabled
         if self.recorder:
             self.recorder.note("AI_TOGGLED", self.engine.time, enabled=self.ai_enabled)
-        self._log(self.engine.time, f"AI WAO {'ON' if self.ai_enabled else 'OFF'}", theme.OFFERED_OUT)
+        self._log(self.picture.time_s, f"AI WAO {'ON' if self.ai_enabled else 'OFF'}", theme.OFFERED_OUT)
 
     def toggle_live_traffic(self) -> None:
         """
@@ -1202,7 +1217,7 @@ class ConsoleApp:
             self._draw_coastline()
         self.layers.draw_background(self, placer)
         self._draw_airspace(placer)
-        self.layers.draw_runways(self, self.operations, placer)
+        self.layers.draw_runways(self, placer)
         if self.layers.enabled.get("RADAR"):
             highlight = self.plot_info[1].site if self.plot_info is not None else None
             self.layers.draw_radar_sites(self, placer, self.radar_sites, self.radar_site(self.radar_site_selected), highlight)
@@ -1270,10 +1285,9 @@ class ConsoleApp:
                 self._draw_polyline(polyline, theme.COAST)
 
     def _draw_airspace(self, placer: LabelPlacer) -> None:
-        operations = self.operations
-        if operations is None:
+        airspace = self.airspace
+        if airspace is None:
             return
-        airspace = operations.airspace
         bounds = self.view.visible_bounds(5.0)
         show_labels = self.layers.enabled["LABELS"] and self.view.range_nm <= 900
 
@@ -1449,7 +1463,7 @@ class ConsoleApp:
         x += 68
         self._button((x, 6, 56, 22), "RESET", self.reset)
         x += 60
-        if self.operations is not None and self.position in self.operations.airspace.wao_positions:
+        if self.airspace is not None and self.position in self.airspace.wao_positions:
             self._button((x, 6, 62, 22), "STRIPS", self.bay.toggle, active=self.bay.enabled)
             x += 66
         else:
@@ -1465,15 +1479,15 @@ class ConsoleApp:
         status = "PAUSED" if self.paused else "RUNNING"
         if self.engine.is_finished():
             status = "COMPLETE"
-        offset = getattr(self.operations, "clock_offset_s", None)
-        if offset is not None:
-            clock = offset + self.engine.time
+        now = self.picture.time_s
+        if self.picture.has_clock:
+            clock = self.picture.clock_s
             self._text(f"{fmt_clock(clock)}:{int(clock) % 60:02d}L", (x, 9), theme.TEXT_BRIGHT, self.font_big)
             x += 96
-            self._text(f"T+{fmt_time(self.engine.time)}", (x, 12), theme.TEXT_DIM, self.font)
+            self._text(f"T+{fmt_time(now)}", (x, 12), theme.TEXT_DIM, self.font)
             x += 82
         else:
-            self._text(f"T+{fmt_time(self.engine.time)}", (x, 9), theme.TEXT_BRIGHT, self.font_big)
+            self._text(f"T+{fmt_time(now)}", (x, 9), theme.TEXT_BRIGHT, self.font_big)
             x += 110
         self._button((x, 6, 70, 22), status, lambda: setattr(self, "paused", not self.paused), active=not self.paused)
         x += 76
@@ -1665,9 +1679,10 @@ class ConsoleApp:
             pygame.draw.line(self.screen, theme.PENDING, start, end, 1)
 
     def _draw_base(self, x, y) -> int:
-        operations = self.operations
-        base = operations.airspace.bases[self.selected_base]
-        state = operations.runways.get(base.identifier)
+        """Instructor panel of a base: its runway and wind from the bus (0-4d); the buttons act on the simulator (0-4d2)."""
+        base = self.airspace.bases[self.selected_base]
+        aerodrome_state = self.picture.aerodromes.get(base.identifier)
+        state = self.statics.runway(aerodrome_state) if aerodrome_state is not None else None
         y = self._section("BASE (instructor)", x, y)
         self._text(f"{base.identifier} {base.icao}  {base.wao_position}", (x, y), theme.TEXT_BRIGHT, self.font_big)
         y += 20
@@ -1679,7 +1694,7 @@ class ConsoleApp:
         mode = "MANUAL" if state.manual else "AUTO (wind)"
         self._text(f"WIND {state.wind.label()}   ACTIVE RWY {active}  {mode}", (x, y), theme.RUNWAY_ACTIVE)
         y += 20
-        aerodrome = operations.aerodrome_for(base.identifier)
+        aerodrome = self.statics.aerodrome_for(base.identifier)
         if aerodrome is None:
             return y
         from operations.runway import crosswind, headwind, runway_directions
@@ -1700,8 +1715,9 @@ class ConsoleApp:
         return y + 30
 
     def _set_runway(self, label) -> None:
-        # Instructor action (environment), recorded as an event.
+        # Instructor action (environment), recorded as an event; the bus shows it at once, also paused
         self.operations.set_active_runway(self.engine.world, self.selected_base, label)
+        self.picture.update()
 
     def _nudge_wind(self, ddir: float, dspd: float) -> None:
         from operations.runway import SurfaceWind
@@ -1712,6 +1728,7 @@ class ConsoleApp:
             max(0.0, state.wind.speed_kt + dspd),
         )
         self.operations.set_wind(self.engine.world, self.selected_base, wind)
+        self.picture.update()
 
     def _plot_site_screen(self):
         """(HistoryDot screen pos, site screen pos, site) of the Shift+clicked dot."""
@@ -1752,12 +1769,9 @@ class ConsoleApp:
         name = flight_name(track, self.picture.strip_of(track.callsign) if track.callsign else None)
         age = max(0.0, self.picture.time_s - dot.time)
         session = self.picture.session
-        # SessionInfo.start_clock_s is 0.0 both for "no clock" and midnight,
-        # so the clock question still goes to operations, as in sim_clock (0-4c).
-        offset = getattr(self.operations, "clock_offset_s", None)
         when = f"T+{fmt_time(dot.time)}"
-        if offset is not None:
-            clock = offset + dot.time
+        if self.picture.has_clock:
+            clock = session.start_clock_s + dot.time
             when = f"{fmt_clock(clock)}:{int(clock) % 60:02d}L"
         lines = [(f"{name}  RADAR PLOT", theme.TEXT_BRIGHT, self.font_small)]
         if site is not None:
@@ -1804,7 +1818,6 @@ class ConsoleApp:
         if track is None or layout is None:
             self.popup = None
             return
-        operations = self.operations
         strip = picture.strip_of(self.popup)
         code = strip.identity if strip is not None else "U"
         ident = identity(code)
@@ -1826,11 +1839,10 @@ class ConsoleApp:
                 lines.append((f"{strip.assigned_moa} (plan {strip.planned_moa})", theme.TEXT))
             if strip.origin or strip.destination:
                 lines.append((f"{strip.origin or '????'} > {strip.destination or '????'}", theme.TEXT))
-        flight_id = operations.flight_id_of(self.popup) if operations is not None else None
-        if operations is not None and civil:
-            adiz = adiz_name_at(operations.adiz_zones, Location(track.latitude, track.longitude)) or "outside ADIZ"
-            # manual / automatic identity is not on the bus yet (0-4c)
-            mode = "MANUAL ID" if flight_id in operations.manual_identities else "AUTO ID"
+        manual = strip is not None and strip.identity_manual
+        if self.airspace is not None and civil:
+            adiz = adiz_name_at(self.statics.adiz_zones, Location(track.latitude, track.longitude)) or "outside ADIZ"
+            mode = "MANUAL ID" if manual else "AUTO ID"
             lines.append((f"{adiz}  {mode}", theme.TEXT_DIM))
         if strip is not None and strip.fuel_minutes is not None:
             lines.append((f"FUEL {strip.fuel_minutes:.0f} min", theme.TEXT))
@@ -1869,13 +1881,13 @@ class ConsoleApp:
                 active=c == code,
                 enabled=bool(self.popup),
             )
-        if operations is not None and civil:
+        if self.airspace is not None and civil:
             index = len(codes)
             col, row = index % 7, index // 7
             self._button(
                 (box.x + 8 + col * bw, ty + row * 22, bw - 3, 19), "AUTO",
                 lambda cs=self.popup: self.send([control.set_identity(cs, "AUTO")], issuer=self._issuer() or "MCRC"),
-                active=flight_id not in operations.manual_identities,
+                active=not manual,
             )
 
     def _draw_layer_buttons(self) -> None:
@@ -1987,7 +1999,7 @@ class ConsoleApp:
 
     def _draw_pending(self, x, y) -> int:
         """Hand-offs offered to the trainee: strips offered to the position (console.picture)."""
-        if self.operations is None:
+        if self.position is None:
             return y
         y = self._section(f"HAND-OFFS TO {self.position}", x, y)
         now = self.picture.time_s
@@ -2013,11 +2025,11 @@ class ConsoleApp:
 
     def _draw_moa_board(self, x, y) -> int:
         """MOA board of the core (MoaState messages); MOA names and kinds are static airspace data."""
-        operations = self.operations
-        if operations is None:
+        airspace = self.airspace
+        if airspace is None:
             return y
         y = self._section("MOA BOARD", x, y)
-        moas = operations.airspace.moas
+        moas = airspace.moas
         for moa_id, status in sorted(self.picture.moas.items(), key=lambda item: _moa_order(moas, item[0])):
             if status.occupant:
                 release = status.expected_release_s

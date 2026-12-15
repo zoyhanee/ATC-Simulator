@@ -272,8 +272,9 @@ class SimulationEngine:
     def _publish_session(self) -> None:
         """
         The session on the bus (SessionInfo, phase 0-4): trainee position,
-        clock at T+0, observation model and the session config, for a
-        console that reads only the bus. Published again on reset: a
+        clock at T+0, observation model, the session config and the
+        airspace's MOAs and test areas (0-4d), for a console that reads
+        only the bus and builds its static data from the same files. Published again on reset: a
         reader takes it as the start of a session.
         """
 
@@ -294,7 +295,13 @@ class SimulationEngine:
             observation_model=str(getattr(self.observation_model, "name", "IDEAL"))[:16],
             schema_version=SCHEMA_VERSION,
             config_json=json.dumps(operations.session_config or {}, sort_keys=True, default=str),
+            # what a console needs to build the static airspace from the same data files (0-4d)
+            has_clock=operations.clock_offset_s is not None,
+            moas=[moa_id for moa_id, moa in operations.airspace.moas.items() if moa.kind != "TEST"],
+            test_areas=[moa_id for moa_id, moa in operations.airspace.moas.items() if moa.kind == "TEST"],
         ))
+        # the bases' runways and winds (0-4d), right after the session: a console draws them before the first tick
+        operations.flight_data.publish_aerodromes(self.bus)
         # the day plan (phase 0-4b3): the sorties not yet airborne have no strip
         self.day_plan.publish(self.bus, operations.sorties.values())
 
@@ -433,13 +440,16 @@ class SimulationEngine:
             operations.encounters.withdraw()     # its filed plans end with the session
         flight_data = getattr(operations, "flight_data", None)
         if flight_data is not None:
-            flight_data.withdraw(self.bus)       # the session's strips and MOA states end with it (phase 0-4)
+            # the session's strips and MOA states end with it (phase 0-4)
+            flight_data.withdraw(self.bus, keep=(topics.AERODROMES,))
         # undelivered messages of the old session go (a console must not apply them after the new
         # session's SessionInfo); the new session's readers start empty
         self.bus.clear()
         # its day plan too (phase 0-4b3), after the clear: a console keeps the plan across a
         # SessionInfo (it may come first on DDS), so the disposes must reach it
         self.day_plan.withdraw(self.bus)
+        if flight_data is not None:
+            flight_data.withdraw(self.bus)       # and the runways (0-4d), kept across a SessionInfo like the plan
         self.world.clear()
         self.world.operations = None
 

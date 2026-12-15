@@ -15,6 +15,7 @@ COORDINATION = "atc_v1_coordination"
 SYSTEM_TRACKS = "atc_v1_system_tracks"
 FLIGHT_STRIPS = "atc_v1_flight_strips"
 MOA_BOARD = "atc_v1_moa_board"
+AERODROMES = "atc_v1_aerodromes"
 STCA = "atc_v1_stca"
 EVENTS = "atc_v1_events"
 COMMAND_STATE = "atc_v1_command_state"
@@ -34,6 +35,7 @@ TYPES: dict[str, type] = {
     SYSTEM_TRACKS: v1.SystemTrackBatch,
     FLIGHT_STRIPS: v1.FlightStrip,
     MOA_BOARD: v1.MoaState,
+    AERODROMES: v1.AerodromeState,
     STCA: v1.StcaAlert,
     EVENTS: v1.Event,
     COMMAND_STATE: v1.CommandState,
@@ -50,4 +52,5 @@ LATCHED: dict = {
     SESSION: lambda message: message.session_id,
     SENSOR_STATUS: lambda message: (message.sac, message.sic),
     DAY_PLAN: lambda message: message.callsign,
+    AERODROMES: lambda message: message.base_id,
 }

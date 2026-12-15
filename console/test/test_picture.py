@@ -119,15 +119,19 @@ def test_a_reset_starts_the_picture_again() -> None:
 
 
 # static reference data and geometry the console uses like the core (a position, distances,
-# the type performance table), 0-4d
-STATIC = {"knowledge.location", "knowledge.geodesy", "knowledge.aircraft_performance"}
+# the type performance table), and the loaders of the data files both sides read (airspace,
+# chart, ADIZ, runways, radar sites: console.statics), 0-4d
+STATIC = {
+    "knowledge.location", "knowledge.geodesy", "knowledge.aircraft_performance",
+    "operations.data.korea_mcrc", "operations.adiz", "operations.runway", "operations.radar_sites",
+}
 
 
 def test_the_console_imports_nothing_but_the_bus() -> None:
     for path in (ROOT / "console").glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                allowed = node.module.split(".")[0] in {"bus", "__future__", "json", "collections", "dataclasses", "typing"}
+                allowed = node.module.split(".")[0] in {"bus", "__future__", "json", "collections", "dataclasses", "functools", "typing"}
                 assert allowed or node.module in STATIC, (path.name, node.module)
             elif isinstance(node, ast.Import):
                 assert all(a.name.split(".")[0] in {"json", "math"} for a in node.names), path.name

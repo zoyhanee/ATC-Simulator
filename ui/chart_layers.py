@@ -280,23 +280,24 @@ class ChartLayers:
 
     # ------------------------------------------------------------------
 
-    def draw_runways(self, app, operations, placer: LabelPlacer) -> None:
+    def draw_runways(self, app, placer: LabelPlacer) -> None:
+        """Runways of the chart; a base's runway in use and wind from the core's AerodromeState (app.runways, 0-4d)."""
         if not self.enabled["RWY"]:
             return
         screen = app.screen
         r = self.view.range_nm
         font = app.font_tiny
         labels = self.enabled["LABELS"]
-        bases_by_icao = {}
-        if operations is not None:
-            bases_by_icao = {b.icao: b for b in operations.airspace.bases.values() if b.icao}
+        airspace = app.airspace
+        bases_by_icao = {b.icao: b for b in airspace.bases.values() if b.icao} if airspace is not None else {}
+        runways = app.runways()
 
         for icao, aerodrome in self.chart.aerodromes.items():
             ax, ay = self.view.to_screen(aerodrome.location.latitude, aerodrome.location.longitude)
             if not self.view.contains_screen(ax, ay):
                 continue
             base = bases_by_icao.get(icao)
-            state = operations.runways.get(base.identifier) if base is not None else None
+            state = runways.get(base.identifier) if base is not None else None
             active = state.active if state is not None else None
             active_idents = set(active.idents) if active else set()
 
@@ -335,7 +336,7 @@ class ChartLayers:
                     rwy = " " + active.idents[0] + ("*" if state.manual else "")
                     if labels:
                         rwy += f" {state.wind.label()}"
-                mine = operations is not None and base.wao_position == operations.trainee_position
+                mine = base.wao_position == app.position
                 color = theme.RUNWAY_ACTIVE if mine else theme.BASE
                 for dx, dy, anchor in ((7, -5, "midleft"), (-7, -5, "midright"), (7, 6, "midleft"), (-7, 6, "midright")):
                     if place_text(app, placer, icao + rwy, (ax + dx, ay + dy), color, font, anchor):

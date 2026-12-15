@@ -32,6 +32,7 @@
 | `atc_v1_system_tracks` | SystemTrackBatch | 코어 → 화면·에이전트·녹화 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | — |
 | `atc_v1_flight_strips` | FlightStrip | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | callsign |
 | `atc_v1_moa_board` | MoaState | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | moa_id |
+| `atc_v1_aerodromes` | AerodromeState | 코어 → 화면 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | base_id |
 | `atc_v1_stca` | StcaAlert | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | pair_id |
 | `atc_v1_events` | Event | 코어 → 녹화·화면 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 200 | — |
 | `atc_v1_command_state` | CommandState | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | command_id |
@@ -72,6 +73,7 @@ DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 그래�
 | `Observation.aircraft_states` + `TrackQuality` | `SystemTrackBatch` |
 | `operations.TrackInfo` + `Sortie` + 허가값 | `FlightStrip` (`ClearedValues`는 코어 비행자료가 원천) |
 | `operations.moa_board.MOAStatus` | `MoaState` |
+| `operations.runway.RunwayState` | `AerodromeState` (활주로 방향은 차트 자료에서 이름으로) |
 | `conflict.prediction.PredictedConflict` | `StcaAlert` (UUID 대신 호출부호·항적 번호) |
 | `runtime.decision.Decision` | `Decision` (목표는 열거형) |
 | `commands.*Command` 14종 | `Command` = 호출부호 + `CommandBody` 공용체 (변환: `runtime/control_boundary.py` `CommandCodec`) |
