@@ -218,6 +218,7 @@ class Operations:
         self.picture = None
         # flights the core has ended (terminated, mission completed): their tracks go at once
         self.ended_flights: set[UUID] = set()
+        self.active_flights: set[UUID] = set()           # started (CO_FLIGHT_ACTIVATED), not ended yet
         for sortie in sorted(self.sorties.values(), key=lambda s: (s.takeoff_time, s.callsign)):
             self.ssr.assign(sortie.callsign, military=True)
         for flight in sorted(self.civil_flights, key=lambda f: (f.spawn_time, f.callsign)):
@@ -244,6 +245,14 @@ class Operations:
     def set_picture(self, observation) -> None:
         """The core's air picture of this tick (system tracks + flight data), for command validation."""
         self.picture = observation
+
+    def flight_known(self, aircraft_id) -> bool:
+        """
+        The core holds this flight as flying (phase 0-6b1): a flight it
+        started and has not ended, or live ADS-B traffic it still tracks.
+        Replaces asking the simulator whether the aircraft exists.
+        """
+        return aircraft_id in self.active_flights or self.adsb.get(aircraft_id) is not None
 
     def flight_ended(self, aircraft_id) -> bool:
         """The core has ended this flight (terminated, or its mission in the MOA completed)."""
@@ -463,10 +472,12 @@ class Operations:
         planned = self.aircraft_id_for(callsign)
         if self._callsigns.get(planned) == callsign:
             return planned
-        for aircraft_id, known in self._callsigns.items():
-            if known == callsign:
+        # a callsign can come back on another flight (live ADS-B): the one still flying first
+        named = [aircraft_id for aircraft_id, known in self._callsigns.items() if known == callsign]
+        for aircraft_id in named:
+            if self.flight_known(aircraft_id):
                 return aircraft_id
-        return planned
+        return named[0] if named else planned
 
     def apply_coordination(self, world: World, message) -> None:
         """
@@ -516,6 +527,7 @@ class Operations:
         callsign = message.callsign
         aircraft_id = self.aircraft_id_for(callsign)
         self.ended_flights.discard(aircraft_id)
+        self.active_flights.add(aircraft_id)
         sortie = self.sorties.get(callsign)
         if sortie is None:
             self._civil_activated(world, message, aircraft_id)
@@ -666,6 +678,7 @@ class Operations:
             sortie.status = SortieStatus.COMPLETE
             if sortie.aircraft_id is not None:
                 self.ended_flights.add(sortie.aircraft_id)
+                self.active_flights.discard(sortie.aircraft_id)
                 self.handoff.remove(sortie.aircraft_id)
         self.emit(
             world,
@@ -704,6 +717,7 @@ class Operations:
 
     def _flight_terminated(self, world: World, message) -> None:
         self.ended_flights.add(self._aircraft_of(message.callsign))
+        self.active_flights.discard(self._aircraft_of(message.callsign))
         self.flight_store.close(self._aircraft_of(message.callsign))
         self.handoff.remove(self._aircraft_of(message.callsign))
         sortie = self.sorties.get(message.callsign)
@@ -1007,7 +1021,7 @@ class Operations:
         for sortie in self.sorties.values():
             if sortie.cdcm_code is not None or sortie.airborne_time is None or sortie.aircraft_id is None:
                 continue
-            if sortie.status is SortieStatus.COMPLETE or not world.has_entity(sortie.aircraft_id):
+            if sortie.status is SortieStatus.COMPLETE or not self.flight_known(sortie.aircraft_id):
                 continue
             responsible = self.cdcm_responsible(sortie)
             elapsed = self.now - sortie.airborne_time
@@ -1019,7 +1033,7 @@ class Operations:
                 self.emit(world, EventKind.CDCM_OVERDUE, source=responsible, callsign=sortie.callsign,
                           expected=sortie.cdcm_expected, elapsed_s=round(elapsed, 1), responsible=responsible)
         for asset, target in list(self.commits.items()):
-            if not world.has_entity(asset) or not world.has_entity(target):
+            if not self.flight_known(asset) or not self.flight_known(target):
                 self.cancel_commit(world, asset, None, reason="TRACK_LOST")
 
     def commit(self, world: World, aircraft_id: UUID, target_id: UUID, source: str | None) -> None:

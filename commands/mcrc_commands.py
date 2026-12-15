@@ -130,7 +130,7 @@ class CommitCommand(BaseCommand):
         if operations.identity_of(self.aircraft_id) != "I":
             raise ValueError("Commit: only a divert-capable asset (CDCM I).")
         target = self._target()
-        if target == self.aircraft_id or not world.has_entity(target):
+        if target == self.aircraft_id or not operations.flight_known(target):
             raise ValueError("Commit: unknown target track.")
 
     def execute(self, world: World) -> None:

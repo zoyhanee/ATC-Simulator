@@ -127,7 +127,9 @@ module v1 {
     sequence<uint32> mode_s;          // 24비트 ICAO 주소, 비ICAO('~')는 NON_ICAO(0x1000000) 비트, 모의 표적은 0x2000000부터
     sequence<uint8>  valid;           // PLOT_*_VALID 비트
     // 단순화된 플롯 모델 (0-2 조각 A, docs/architecture/21 5장 T6·T7):
-    // Mode S 수직율 보고(T6). heading_deg·ground_speed_kt는 0-3d부터 0으로 보낸다
+    // vertical_rate_fpm은 Mode S EHS가 내려 보내는 기압 고도 변화율(BDS 6,0, CAT048 I048/250)이다.
+    // 실제 레이더도 받는 센서 값이라 실제값 다리가 아니다(0-6b1에서 정리, T6).
+    // heading_deg·ground_speed_kt는 0-3d부터 0으로 보낸다
     // (CAT048에는 없음, 코어 추적기가 플롯 위치로 추정). 형 호환을 위해 필드는 남긴다.
     sequence<double> heading_deg;
     sequence<double> ground_speed_kt;

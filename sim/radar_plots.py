@@ -11,8 +11,9 @@ only these plots (core.tracker).
   the target's bearing - if the target is within range, above the radar
   horizon (4/3 earth) and outside the cone of silence;
 * a plot carries the position with the range / azimuth noise of that
-  site, Mode C altitude (100 ft) and the Mode S vertical rate
-  (simplified plot model, T6). Like CAT048 it carries no heading or
+  site, Mode C altitude (100 ft) and the Mode S EHS altitude rate
+  (BDS 6,0 in CAT048 I048/250: a sensor value, not a truth bridge -
+  phase 0-6b1, T6). Like CAT048 it carries no heading or
   ground speed (phase 0-3d, T7: the PlotBatch columns are sent as 0;
   the core tracker estimates them from the positions);
 * a target is first plotted when a covering site's beam next passes it
@@ -195,7 +196,7 @@ class RadarPlotGenerator:
         cols.valid.append(v1.PLOT_MODEC_VALID | v1.PLOT_MODES_VALID | (v1.PLOT_MODE3A_VALID if code else 0))
         cols.heading_deg.append(0.0)          # not in a CAT048 plot (T7)
         cols.ground_speed_kt.append(0.0)
-        cols.vertical_rate_fpm.append(state.vertical_speed)
+        cols.vertical_rate_fpm.append(state.vertical_speed)   # Mode S EHS altitude rate (BDS 6,0), a sensor value
         self.last_plots.append((aircraft_id, plot))
 
     def generate(self, truth: dict, time: float, tick: int = 0) -> v1.PlotBatch:

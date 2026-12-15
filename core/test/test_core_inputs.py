@@ -41,11 +41,15 @@ def test_command_validation_reads_the_core_not_the_aircraft() -> None:
         raise AssertionError("resumed a navigation the core does not know")
     except ValueError:
         pass
-    # an aircraft without a flight plan is still validated from the simulation (T8)
+    # an aircraft the core does not manage does not exist for a command (phase 0-6b1, was T8)
     stranger = fighter(36.0, 127.0, 90.0)
     engine.world.add_entity(stranger)
     assert ops.flight_view(stranger.id) is None
-    SpeedCommand(aircraft_id=stranger.id, mach=0.8, issuer="WAO1").validate(engine.world)
+    try:
+        SpeedCommand(aircraft_id=stranger.id, mach=0.8, issuer="WAO1").validate(engine.world)
+        raise AssertionError("validated an aircraft the core does not know")
+    except ValueError as exc:
+        assert str(exc) == "Aircraft does not exist."
 
 
 def test_flight_view_without_a_track_checks_only_the_mach_range() -> None:

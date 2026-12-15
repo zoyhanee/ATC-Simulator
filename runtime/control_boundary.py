@@ -6,7 +6,7 @@ once cleared, on its way to the simulator:
 
     console / agent command
       -> ControlInput (bus)                     encode: callsign, issuer, agent, decision, parameters
-      -> core: decode, validate, authorize      (truth bridge T8: checks still read the simulated aircraft)
+      -> core: decode, validate, authorize      (on the core's own flight data, phase 0-3c / 0-6b1)
       -> flight clearance: ClearanceIssued (bus) -> sim.pilot.PseudoPilot flies it
          MCRC command (hand-off, MOA, identity, commit): applied to the operational state
       -> ControlResult (bus)
@@ -18,8 +18,9 @@ command object (SimulationEngine.last_command_results).
 
 Aircraft are named by callsign. An aircraft without one (legacy demo
 scenarios, tests) is named by the first 8 hex digits of its id - as the
-session log already names it (truth bridge T9). Command classes outside
-the contract go the legacy way, without messages (T10).
+session log already names it (truth bridge T9). A command the contract
+cannot carry (a class outside it, a value beyond its limits) is rejected
+without a message (phase 0-6b1; it used to bypass the contract, T10).
 
 Two kinds of input reach the core (phase 0-4c, docs/architecture/21
 section 14.5):
@@ -82,18 +83,28 @@ class AircraftLabels:
         return None
 
     def resolve(self, label: str) -> UUID:
+        """
+        The flight a callsign names, as the core knows it (phase 0-6b1:
+        the core's flights, not the simulated aircraft). Without an
+        operational core (engine unit tests) the simulated aircraft of
+        that label (T9).
+        """
+        operations = self.world.operations
+        if operations is not None:
+            return operations.flight_id_of(label)
         aircraft = self.find(label)
         if aircraft is not None:
             return aircraft.id
-        operations = self.world.operations
-        if operations is not None:
-            return operations.aircraft_id_for(label)
         return uuid5(NAMESPACE_URL, f"atc-sim/unknown/{label}")
 
 
 def _fix_ref(fix: Waypoint) -> v1.FixRef:
     loc = fix.location
     return v1.FixRef(identifier=fix.identifier, lat_deg=loc.latitude, lon_deg=loc.longitude, alt_ft=loc.altitude)
+
+
+class OutsideContract(Exception):
+    """A command class the message contract has no kind for."""
 
 
 class CommandCodec:
@@ -107,6 +118,8 @@ class CommandCodec:
     def body(self, command) -> v1.CommandBody:
         name = type(command).__name__
         if name == "HeadingCommand":
+            if command.turn_direction not in TURN_KINDS:
+                raise ValueError("Turn direction must be 'L', 'R' or None.")     # as the command's own check
             return v1.CommandBody(heading=v1.HeadingParams(
                 heading_deg=command.heading, turn_direction=TURN_KINDS[command.turn_direction]))
         if name == "AltitudeCommand":
@@ -134,7 +147,9 @@ class CommandCodec:
         kind = {
             "ResumeCruiseCommand": K.CMD_RESUME_CRUISE, "ResumeNavigationCommand": K.CMD_RESUME_NAV,
             "AcceptHandoffCommand": K.CMD_ACCEPT_HANDOFF, "CancelCommitCommand": K.CMD_CANCEL_COMMIT,
-        }[name]                                   # KeyError: outside the contract (T10)
+        }.get(name)
+        if kind is None:
+            raise OutsideContract(name)
         return v1.CommandBody(discriminator=kind, value=v1.NoParams(reserved=0))
 
     def command(self, command) -> v1.Command:
@@ -249,6 +264,7 @@ class ControlBoundary:
         # id(decoded command) -> (input id, message, the outside input it came in or None)
         self._messages: dict[int, tuple[str, v1.Command, ExternalInput | None]] = {}
         self._backlog: list[v1.ControlInput] = []               # outside inputs that came during a tick
+        self._refused: dict[int, str] = {}                       # id(command) -> why it could not be received
         self._own_ids: set[str] = set()                          # own inputs sent, not back yet
         self._seq = (-1, 0)
         self.stats: Counter = Counter()
@@ -262,6 +278,7 @@ class ControlBoundary:
         self._inputs.take()
         self._clearances.take()
         self._messages.clear()
+        self._refused.clear()
         self._backlog.clear()
         self._own_ids.clear()
         self._seq = (-1, 0)
@@ -321,12 +338,15 @@ class ControlBoundary:
             self.bus.publish(topics.CONTROL_INPUT, message)
             received = self._own(message.input_id)
             (decoded,) = self.codec.decode(received)
-        except KeyError:
-            self.stats["legacy"] += 1                            # T10: outside the contract
+        except OutsideContract:
+            self.stats["outside"] += 1                           # not a command of the contract
+            self._refused[id(command)] = "outside the command contract"
             return command
-        except Exception:  # noqa: BLE001 - e.g. a string longer than the contract allows
+        except Exception as exc:  # noqa: BLE001 - e.g. a string longer than the contract allows
             self._own(None)
-            self.stats["unencodable"] += 1                       # T10: never abort the tick
+            self.stats["unencodable"] += 1                       # never abort the tick
+            reason = str(exc) if isinstance(exc, ValueError) else f"not encodable: {exc}"
+            self._refused[id(command)] = reason[:REASON_MAX]
             return command
         self._messages[id(decoded)] = (received.input_id, received.commands[0], None)
         self.stats["messages"] += 1
@@ -361,10 +381,14 @@ class ControlBoundary:
 
     def process(self, command) -> CommandResult:
         """Validate and authorize (core); a flight clearance goes to the pseudo-pilot (simulator)."""
+        refused = self._refused.pop(id(command), None)
+        if refused is not None:
+            # a command the core cannot receive is rejected, never applied around the contract (phase 0-6b1, T10)
+            return CommandResult(success=False, command=command, error=refused)
         entry = self._messages.get(id(command))
         try:
             if entry is None:
-                return self.processor.process(command)              # T10: legacy path
+                raise LookupError("command did not come through the contract")
             message = entry[1]
             self.processor.check(command)
             if message.body.discriminator in FLIGHT_KINDS:

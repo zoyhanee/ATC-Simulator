@@ -83,8 +83,10 @@ class BaseCommand(ABC):
     def require_flight(self, world: World):
         """
         The flight as the core knows it (commands.flight_view): from the
-        core's data for a flight it manages, else from the simulated
-        aircraft (truth bridge T8).
+        core's data for a flight it manages. With no operational core
+        (engine unit tests) the simulated aircraft stands in (truth
+        bridge T8); with one, a flight the core does not manage does not
+        exist for a command (phase 0-6b1).
 
         :raises ValueError: when there is no such aircraft
         """
@@ -94,8 +96,9 @@ class BaseCommand(ABC):
         operations = world.operations
         if operations is not None:
             view = operations.flight_view(self.aircraft_id)
-            if view is not None:
-                return view
+            if view is None:
+                raise ValueError("Aircraft does not exist.")
+            return view
         return FlightView.of_aircraft(self.require_aircraft(world))
 
     @abstractmethod

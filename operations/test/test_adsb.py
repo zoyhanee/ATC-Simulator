@@ -92,6 +92,18 @@ def test_a_flight_without_reports_for_the_max_age_ends(ops) -> None:
     assert ops.adsb.flight_of(address_of_hex("71c011")) == flight
 
 
+def test_a_callsign_back_on_another_aircraft_names_the_one_flying(ops) -> None:
+    """Phase 0-6b1: a command's callsign is resolved by the core; an ended flight that used it does not win."""
+    ops, world = ops
+    report(ops, world, hex_id="71c011", callsign="KAL123")
+    ops.now += ops.adsb.max_age_s + 1.0
+    ops.adsb.update(world)                                   # the first one ends
+    assert not ops.flight_known(flight_id("71c011"))
+    report(ops, world, hex_id="71c044", callsign="KAL123")   # the callsign comes back on another aircraft
+    assert ops.flight_known(flight_id("71c044"))
+    assert ops.flight_id_of("KAL123") == flight_id("71c044")
+
+
 def test_non_icao_addresses_round_trip() -> None:
     for hex_id in ("71c011", "000001", "~1a2b3c"):
         assert hex_of_address(address_of_hex(hex_id)) == hex_id

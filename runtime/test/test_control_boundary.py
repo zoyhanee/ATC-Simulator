@@ -143,13 +143,29 @@ class LegacyNudge(BaseCommand):
         self.get_aircraft(world).state.target_altitude = 1234.0
 
 
-def test_commands_outside_the_contract_take_the_legacy_path() -> None:
+def test_commands_the_contract_cannot_carry_are_rejected() -> None:
+    """Phase 0-6b1 (T10): a command outside the contract never bypasses it to touch the aircraft."""
     engine, aircraft, readers = engine_with_aircraft()
+    before = (aircraft.state.target_altitude, aircraft.state.target_heading)
     engine.submit_command(LegacyNudge(aircraft_id=aircraft.id))
     engine.submit_command(HeadingCommand(aircraft_id=aircraft.id, heading=10.0, issuer="A-POSITION-NAME-LONGER-THAN-24"))
     result = engine.tick()
 
-    assert [r.success for r in result.command_results] == [True, True]
-    assert aircraft.state.target_altitude == 1234.0 and aircraft.state.target_heading == 10.0
-    assert engine.control.stats["legacy"] == 1 and engine.control.stats["unencodable"] == 1
+    assert [r.success for r in result.command_results] == [False, False]
+    assert result.command_results[0].error == "outside the command contract"
+    assert result.command_results[1].error.startswith("not encodable")
+    assert (aircraft.state.target_altitude, aircraft.state.target_heading) == before
+    assert engine.control.stats["outside"] == 1 and engine.control.stats["unencodable"] == 1
+    rejected = [e for e in result.events if str(getattr(e.kind, "name", e.kind)) == "COMMAND_REJECTED"]
+    assert len(rejected) == 2
     assert readers[topics.CONTROL_INPUT].take() == [] and readers[topics.CONTROL_RESULT].take() == []
+
+
+def test_a_turn_direction_outside_the_contract_keeps_the_commands_own_reason() -> None:
+    engine, aircraft, _readers = engine_with_aircraft()
+    engine.submit_command(HeadingCommand(aircraft_id=aircraft.id, heading=10.0, turn_direction="left"))
+    result = engine.tick()
+    assert [r.success for r in result.command_results] == [False]
+    assert result.command_results[0].error == "Turn direction must be 'L', 'R' or None."
+    assert engine.control.stats["outside"] == 0
+

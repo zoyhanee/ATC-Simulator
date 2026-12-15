@@ -17,6 +17,7 @@ from knowledge.aircraft import Aircraft
 from knowledge.aircraft_category import AircraftCategory
 from knowledge.aircraft_state import AircraftState
 from knowledge.location import Location
+from operations.operations import CivilFlight
 from ui.app import ConsoleApp
 from ui.labels import LabelPlacer
 
@@ -49,6 +50,9 @@ def add_dense_traffic(app, count=60, seed=1):
         # (phase 0-3e: a track with neither a plan nor an ADS-B identity is not shown)
         aircraft.metadata["transponder_3a"] = ops.ssr_code_for(callsign)
         app.host.engine.world.add_entity(aircraft)
+        # the core's flight plan of it: a command for a flight the core does not manage is rejected (phase 0-6b1)
+        ops.civil_flights.append(CivilFlight(callsign, "A320", 0.0, [], 30000.0, 450.0, spawned=True,
+                                             aircraft_id=aircraft.id))
         ops.handoff.assign(aircraft.id, "ACC")
         ops.register_callsign(aircraft.id, aircraft.callsign)
     for _ in range(13):         # the console shows the observation: let the radar plot them (one rotation)
