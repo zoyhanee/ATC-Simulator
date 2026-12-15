@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -99,6 +100,20 @@ class RuleBasedWAO(BaseController):
         self._memory.clear()
         self.rationale.clear()
         self.decisions.clear()
+
+    def remember(self, callsigns) -> dict:
+        """What the agent keeps of these flights, to put back with restore (0-5b: a decision not sent)."""
+        return {callsign: (deepcopy(self._memory.get(callsign)), self.rationale.get(callsign))
+                for callsign in callsigns}
+
+    def restore(self, saved: dict) -> None:
+        """Put back what remember kept: as if the agent had not decided on these flights."""
+        for callsign, (memory, rationale) in saved.items():
+            for store, value in ((self._memory, memory), (self.rationale, rationale)):
+                if value is None:
+                    store.pop(callsign, None)
+                else:
+                    store[callsign] = value
 
     # -- decision records -------------------------------------------------
 

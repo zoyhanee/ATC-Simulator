@@ -107,14 +107,14 @@ def test_one_input_per_decision_with_its_commands():
 
 
 def test_the_agent_loads_nothing_of_the_engine():
-    """The agent's modules bring in no engine, core, simulator host, scenario or traffic."""
+    """The agent's modules and its program bring in no engine, core, simulator host, scenario or traffic."""
     code = (
-        "import sys; import agent.runner; "
+        "import sys; import agent.runner; import agent.__main__; "
         "print('\\n'.join(sorted(sys.modules)))"
     )
     loaded = set(subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
                                 check=True).stdout.split())
     forbidden = ("runtime.simulation_engine", "runtime.core_engine", "runtime.control_boundary",
                  "operations.operations", "operations.flight_data", "core", "scenario", "traffic", "sim.host",
-                 "sim.engine", "recording", "replay", "ui")
+                 "sim.cli", "sim.engine", "recording", "replay", "ui")
     assert not [m for m in loaded if any(m == f or m.startswith(f + ".") for f in forbidden)]

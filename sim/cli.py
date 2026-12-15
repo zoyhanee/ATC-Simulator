@@ -10,16 +10,16 @@ same whether it runs inside the console (python -m ui.app) or as a process of it
 from __future__ import annotations
 
 import argparse
-import os
 
+from bus import LOCAL_PARTITION, use_dds
 from operations.day_plan import DayPlan
 from scenario.session_setup import SessionSetup
 from scenario.sortie_plan import DIFFICULTIES
 from scenario.wao_training_scenario import WAOSessionConfig
 from sim.host import SCENARIOS, WAO_IDS, SimulatorHost
 
-# the DDS partition of a simulator and the consoles that join it, when ATC_BUS_PARTITION is not set
-LOCAL_PARTITION = "atc-local"
+# the DDS partition and how processes meet on it are the bus's (an AI agent uses them too)
+__all__ = ["LOCAL_PARTITION", "add_session_arguments", "host_from_args", "use_dds"]
 
 
 def add_session_arguments(parser: argparse.ArgumentParser) -> None:
@@ -89,13 +89,3 @@ def host_from_args(args, parser: argparse.ArgumentParser, bus, paused: bool = Fa
     )
 
 
-def use_dds(parser: argparse.ArgumentParser, what: str) -> str:
-    """
-    A simulator and a console in two processes meet on DDS: ATC_BUS=dds (set here when unset)
-    and one partition (ATC_BUS_PARTITION, LOCAL_PARTITION when unset). The partition.
-    """
-    kind = os.environ.get("ATC_BUS", "").strip().lower()
-    if kind not in ("", "dds"):
-        parser.error(f"{what} needs the DDS bus (ATC_BUS=dds), not ATC_BUS={kind}")
-    os.environ["ATC_BUS"] = "dds"
-    return os.environ.setdefault("ATC_BUS_PARTITION", LOCAL_PARTITION)

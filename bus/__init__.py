@@ -17,6 +17,27 @@ from bus import topics
 from bus.inproc import Disposed, InProcessBus, Reader
 
 
+# the DDS partition of the processes of one local session (simulator, consoles, AI agent) when
+# ATC_BUS_PARTITION is not set
+LOCAL_PARTITION = "atc-local"
+
+
+def use_dds(parser, what: str) -> str:
+    """
+    Processes of one session meet on DDS: ATC_BUS=dds (set here when unset) and one partition
+    (ATC_BUS_PARTITION, LOCAL_PARTITION when unset). The partition. `parser`: an argparse parser
+    whose error() stops the program when another bus is asked for.
+    """
+
+    import os
+
+    kind = os.environ.get("ATC_BUS", "").strip().lower()
+    if kind not in ("", "dds"):
+        parser.error(f"{what} needs the DDS bus (ATC_BUS=dds), not ATC_BUS={kind}")
+    os.environ["ATC_BUS"] = "dds"
+    return os.environ.setdefault("ATC_BUS_PARTITION", LOCAL_PARTITION)
+
+
 def default_bus():
     """
     The bus an engine uses when it is given none: ATC_BUS=dds selects
@@ -36,4 +57,4 @@ def default_bus():
     raise ValueError(f"ATC_BUS={kind!r}: use inproc or dds")
 
 
-__all__ = ["Disposed", "InProcessBus", "Reader", "default_bus", "topics", "v1"]
+__all__ = ["LOCAL_PARTITION", "Disposed", "InProcessBus", "Reader", "default_bus", "topics", "use_dds", "v1"]

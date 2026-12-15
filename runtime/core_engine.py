@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
+from bus import v1
 from commands.authority import ControlAuthority
 from commands.base_command import BaseCommand
 from commands.command_processor import CommandProcessor
@@ -63,6 +64,11 @@ class CoreEngine:
         # who staffs which control position (CONTROLLER_STAFFED)
         self.operators: dict = {}
         self.auto_staffing = True
+        # who staffs a position from outside the core (0-5b): the agent of the last control input
+        # with that issuer ("RuleBasedWAO@WAO1" from an AI process, "HUMAN@WAO1" from a console);
+        # it holds the position while no controller inside the core does
+        self.external_staff: dict = {}
+        self._staffed_inside: set = set()
         self.scheduled_staffing: list = []
         # STCA input: "OBSERVED" (system tracks from the observation, like a
         # real STCA) or "TRUTH"; an alert is held for stca_hold_s after the
@@ -98,12 +104,31 @@ class CoreEngine:
         if not self.auto_staffing or operations is None or not operations.trainee_position:
             return
         position = operations.trainee_position
-        agent = f"HUMAN@{position}"
+        agent = self.external_staff.get(position, f"HUMAN@{position}")
+        self._staffed_inside.discard(position)
         for controller in controllers:
             if getattr(controller, "position", None) == position and getattr(controller, "enabled", True):
                 agent = f"{type(controller).__name__}@{position}"
+                self._staffed_inside.add(position)
                 break
         if self.operators.get(position) != agent:
+            self.staff(position, agent)
+
+    def _staff_from_outside(self, message) -> None:
+        """
+        A control input from outside the core names who sent it (0-5b): an AI
+        process staffs the trainee position as its agent, a console as HUMAN,
+        unless a controller inside the core holds it.
+        """
+
+        operations = self.world.operations
+        position = message.issuer
+        if not self.auto_staffing or operations is None or position != operations.trainee_position:
+            return
+        ai = message.origin == v1.Origin.ORIGIN_AI and message.agent
+        agent = f"{message.agent}@{position}" if ai else f"HUMAN@{position}"
+        self.external_staff[position] = agent
+        if position not in self._staffed_inside and self.operators.get(position) != agent:
             self.staff(position, agent)
 
     def staff(self, position: str, agent: str) -> None:
@@ -135,6 +160,8 @@ class CoreEngine:
 
         self._external_inputs = self.control.intake(observation_id)
         for external in self._external_inputs:
+            if external.error is None:                 # an input the core could not read names no one
+                self._staff_from_outside(external.message)
             if external.decision is not None:
                 self.pending_decisions.append(external.decision)
 
@@ -485,5 +512,7 @@ class CoreEngine:
         self._decision_objectives = {}
         self.command_log.reset()
         self.operators.clear()
+        self.external_staff.clear()
+        self._staffed_inside.clear()
         self.scheduled_staffing.clear()
         self.command_processor.authority.aircraft_ids.clear()

@@ -134,14 +134,14 @@ def control_inputs(decisions, commands, callsign_of, position: str, agent: str, 
     return inputs
 
 
-def send(bus, inputs: list[v1.ControlInput]) -> int:
-    """Publish the inputs; one the bus cannot carry (e.g. a string over its bound) is logged and the rest go. Returns how many went."""
-    sent = 0
+def send(bus, inputs: list[v1.ControlInput]) -> list[v1.ControlInput]:
+    """Publish the inputs; one the bus cannot carry (e.g. a string over its bound) is logged and the rest go. Returns those that went."""
+    sent = []
     for message in inputs:
         try:
             bus.publish(topics.CONTROL_INPUT, message)
         except Exception:
             log.warning("agent input %s not sent", message.input_id, exc_info=True)
             continue
-        sent += 1
+        sent.append(message)
     return sent

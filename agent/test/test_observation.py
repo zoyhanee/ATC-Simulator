@@ -71,7 +71,7 @@ def _run(position: str, ticks: int, encounters: bool = True):
     engine = _Shadowed(world=World(), scenario=scenario)
     operations = engine.world.operations
     engine.set_controllers([RuleBasedWAO(operations.airspace, operations.trainee_position)])
-    engine.setup_shadow(BusAgent(engine.bus, sending=False))
+    engine.setup_shadow(BusAgent(engine.bus, sending=False, whole_ticks=False))
     for _ in range(ticks):
         if engine.is_finished():
             break
