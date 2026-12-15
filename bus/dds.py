@@ -59,6 +59,9 @@ QOS_TABLE: dict[str, tuple[bool, bool, int, bool]] = {
     topics.CONTROL_INPUT: (True, False, 0, False),
     topics.CONTROL_RESULT: (True, False, 0, False),
     topics.CLEARANCE: (True, False, 0, False),
+    topics.SIM_CONTROL: (True, False, 0, False),
+    topics.SIM_STATUS: (True, True, 8, True),     # each request's outcome reaches the console (SimLink)
+    topics.INSTRUCTOR: (True, True, 1, False),
 }
 
 
@@ -73,14 +76,27 @@ def _qos(topic: str, side: str) -> Qos:
 
 
 class DdsReader:
-    def __init__(self, topic: str, reader: DataReader):
+    def __init__(self, topic: str, reader: DataReader, owner: list | None = None):
         self.topic = topic
         self._reader = reader
         self._last: dict[int, object] = {}       # instance handle -> last sample (keyed topics)
+        self._owner = owner                      # the bus's reader list of the topic
+
+    def close(self) -> None:
+        """Stop reading and delete the DataReader (a session that ended on a bus that outlives it, 0-4d2)."""
+        if self._owner is not None and self in self._owner:
+            self._owner.remove(self)
+        self._owner = None
+        if self._reader is not None:
+            self._reader.__del__()        # dds_delete (idempotent: the entity is unregistered)
+            self._reader = None
+        self._last.clear()
 
     def take(self) -> list:
         """All samples received since the last take (Disposed for ended instances)."""
         out: list = []
+        if self._reader is None:
+            return out
         while True:
             samples = self._reader.take(N=256)
             if not samples:
@@ -96,7 +112,7 @@ class DdsReader:
                         out.append(Disposed(last))
 
     def __len__(self) -> int:
-        return len(self._reader.read(N=1024))
+        return len(self._reader.read(N=1024)) if self._reader is not None else 0
 
 
 class DdsBus:
@@ -130,8 +146,9 @@ class DdsBus:
         return self._writers[topic]
 
     def reader(self, topic: str) -> DdsReader:
-        reader = DdsReader(topic, DataReader(self._subscriber, self._topic(topic), qos=_qos(topic, "reader")))
-        self._readers.setdefault(topic, []).append(reader)
+        readers = self._readers.setdefault(topic, [])
+        reader = DdsReader(topic, DataReader(self._subscriber, self._topic(topic), qos=_qos(topic, "reader")), readers)
+        readers.append(reader)
         return reader
 
     def _check(self, topic: str, message) -> None:
@@ -156,8 +173,10 @@ class DdsBus:
         self._writer(topic).dispose(message)
 
     def clear(self) -> None:
-        """Drop undelivered messages of this bus's readers (session reset)."""
-        for readers in self._readers.values():
+        """Drop undelivered messages of this bus's readers (session reset), not the simulator control channel's."""
+        for topic, readers in self._readers.items():
+            if topic in topics.SIM_CHANNEL:
+                continue
             for reader in readers:
                 reader.take()
 

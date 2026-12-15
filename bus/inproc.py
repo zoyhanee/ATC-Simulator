@@ -34,9 +34,17 @@ class Disposed:
 
 
 class Reader:
-    def __init__(self, topic: str):
+    def __init__(self, topic: str, owner: list | None = None):
         self.topic = topic
         self._queue: deque = deque()
+        self._owner = owner          # the bus's reader list of the topic
+
+    def close(self) -> None:
+        """Stop reading (a reader of a session that ended on a bus that outlives it, phase 0-4d2)."""
+        if self._owner is not None and self in self._owner:
+            self._owner.remove(self)
+        self._owner = None
+        self._queue.clear()
 
     def take(self) -> list:
         """All messages received since the last take, oldest first."""
@@ -65,8 +73,9 @@ class InProcessBus:
 
     def reader(self, topic: str) -> Reader:
         self._type_of(topic)
-        reader = Reader(topic)
-        self._readers.setdefault(topic, []).append(reader)
+        readers = self._readers.setdefault(topic, [])
+        reader = Reader(topic, readers)
+        readers.append(reader)
         for message in self._latched.get(topic, {}).values():
             reader._queue.append(self._copy(message))
         return reader
@@ -110,7 +119,9 @@ class InProcessBus:
             reader._queue.append(Disposed(expected.deserialize(data) if self.roundtrip else message))
 
     def clear(self) -> None:
-        """Drop undelivered messages (session reset)."""
-        for readers in self._readers.values():
+        """Drop undelivered messages (session reset), not those of the simulator control channel."""
+        for topic, readers in self._readers.items():
+            if topic in topics.SIM_CHANNEL:
+                continue
             for reader in readers:
                 reader._queue.clear()

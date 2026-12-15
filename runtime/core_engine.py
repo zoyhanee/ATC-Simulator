@@ -462,6 +462,15 @@ class CoreEngine:
         self.command_queue.push(command)
 
 
+    def close(self) -> None:
+        """
+        The engine ends on a bus that outlives it (phase 0-4d2): withdraw the STCA alerts as on
+        reset and stop reading the console's inputs.
+        """
+
+        self.stca.withdraw(self.bus)
+        self.control.close()
+
     def reset(self) -> None:
         self.scheduler.clear()
         self.command_queue.clear()

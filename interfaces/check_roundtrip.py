@@ -18,7 +18,8 @@ from atc.v1 import (  # noqa: E402  (generated)
     AltitudeParams, Candidate, ClearedValues, Command, CommandBody, CommandKind, ControlInput, Decision,
     Event, EventCategory, FixRef, FlightKind, FlightStatus, FlightStrip, Category, HeadingParams, HoldParams,
     AerodromeState, MoaState, NavMode, SessionInfo, SystemMode, NoParams, Objective, Origin, PlannedFlight, PlotBatch, ReassignMoaParams, RoutePoint, Stamp,
-    StcaAlert,
+    StcaAlert, AiNote, InstructorPicture, LiveLevel, SimControl, SimControlKind, SimRunState, SimStatus,
+    TruthPair, TruthRoute,
     SetIdentityParams, SystemTrackBatch, TurnDirection,
 )
 
@@ -108,6 +109,19 @@ def samples() -> dict:
                                      decision_ref=None),
         "Event": Event(stamp=S, event_id="1200.3", kind="COMMAND_EXECUTED", category=EventCategory.EC_COMMAND,
                        source="WAO6", target="FALCON A", cause="1200.1", data_json='{"command_id": "1200.c1"}'),
+        "SimControl": SimControl(request_id="console.7", kind=SimControlKind.SC_SET_WIND, speed=0,
+                                 base_id="GANGNEUNG", runway="", wind_direction_deg=330.0, wind_speed_kt=12.0,
+                                 enabled=False, traffic="", note_kind="", data_json=""),
+        "SimStatus": SimStatus(host="sim", state=SimRunState.SR_PAUSED, speed=4, speed_locked=False,
+                               scenario="WAO6", replay=False, traffic="LIVE", ai_available=True, ai_enabled=False,
+                               recording=True, scoring=False, live_level=LiveLevel.LIVE_STALE,
+                               live_status="ADS-B 41 ac 35s", last_request_id="console.7", last_request_ok=False,
+                               last_request_note="base NOWHERE", setup_json='{"scenario": "WAO6"}'),
+        "InstructorPicture": InstructorPicture(
+            stamp=S, los=[TruthPair(first="FALCON A", second="KAL123")],
+            routes=[TruthRoute(callsign="FALCON A", lat_deg=[37.1, 37.4], lon_deg=[128.2, 128.9], holding=True,
+                               hold_lat_deg=37.4, hold_lon_deg=128.9)],
+            score=None, ai_notes=[AiNote(callsign="FALCON A", rationale="hand-off accepted")]),
     }
 
 

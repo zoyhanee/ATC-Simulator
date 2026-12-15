@@ -92,6 +92,8 @@ class ConsolePicture:
         self._alerts = bus.reader(topics.STCA)
         self._events = bus.reader(topics.EVENTS)
         self.session: v1.SessionInfo | None = None
+        # SessionInfo arrivals: a reload can publish the same session id again (SimulatorHost)
+        self.sessions = 0
         self.config: dict = {}
         self.sensors: dict[tuple[int, int], v1.SensorStatus] = {}
         # the day plan, like the radar sites, outlives a SessionInfo: it is published once per
@@ -123,7 +125,10 @@ class ConsolePicture:
 
         changed = False
         for message in self._session.take():
+            if isinstance(message, Disposed):     # an ended session (its engine closed): the next one follows
+                continue
             self.session = message
+            self.sessions += 1
             self.config = json.loads(message.config_json or "{}")
             self._clear_session()
             changed = True

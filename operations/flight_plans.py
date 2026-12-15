@@ -26,6 +26,12 @@ class FlightPlanInbox:
     def attach(self, bus) -> None:
         self._reader = bus.reader(topics.DAY_PLAN)
 
+    def detach(self) -> None:
+        """Stop reading the bus (the session ended on a bus that outlives it, phase 0-4d2)."""
+        if self._reader is not None:
+            self._reader.close()
+            self._reader = None
+
     def reset(self) -> None:
         if self._reader is not None:
             self._reader.take()

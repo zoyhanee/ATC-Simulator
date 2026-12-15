@@ -174,13 +174,14 @@ class ReplaySession:
                                  observation=session.get("observation", "IDEAL"), radar_sites=session.get("radar_sites"))
         raise ValueError(f"scenario {name!r} cannot be replayed (the ARRIVAL / CONFLICT demos were retired, phase 0-3e)")
 
-    def build_engine(self) -> SimulationEngine:
+    def build_engine(self, bus=None) -> SimulationEngine:
+        """A fresh engine for the log (on `bus`: a simulator host's bus that outlives it, 0-4d2)."""
         live = None
         scenario = self.build_scenario()
         live = getattr(scenario, "live_traffic", None)
         if live is not None:
             live.reset()
-        self.engine = SimulationEngine(world=World(), scenario=scenario)
+        self.engine = SimulationEngine(world=World(), scenario=scenario, bus=bus)
         self.engine.auto_staffing = False     # recorded CONTROLLER_STAFFED
         # sessions recorded before scoring could be switched off were scored
         self.engine.scoring_enabled = bool((self.header.get("metadata") or {}).get("scoring", True))

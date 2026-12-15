@@ -35,34 +35,25 @@ Selected aircraft (own): H heading  A altitude(FL)  S speed (M85 / 450)  D direc
 from __future__ import annotations
 
 import argparse
+import copy
+import itertools
 import json
 import math
-import os
 import sys
 import time as wallclock
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Callable
 
 import pygame
 
-from bus import v1
-from controller.rule_based_wao import RuleBasedWAO
+from bus import default_bus, v1
 from knowledge.location import Location
 from knowledge.geodesy import distance_nm, initial_bearing_deg
-from knowledge.nav_mode import NavMode
-from knowledge.route_navigation import RouteNavigation
-from recording.session_recorder import SessionRecorder
 from runtime.sim_event import EventKind
-from runtime.simulation_engine import SimulationEngine
-from runtime.world import World
-from scenario.drill_scenario import DrillScenario
-from scenario.wao_scenario import WAOScenario
-from scenario.wao_training_scenario import WAOTrainingScenario
 from scenario.sortie_plan import DIFFICULTIES, WAOSessionConfig, fmt_clock
 from operations.adiz import adiz_name_at
-from operations.data.korea_mcrc import WAO_POSITIONS, wao_view
+from operations.data.korea_mcrc import wao_view
 from ui.setup_screen import SetupScreen
 from ui.plan_editor import PlanEditor
 from operations.day_plan import DayPlan
@@ -72,13 +63,10 @@ from ui.command_window import CommandWindow
 from knowledge.atmosphere import kt_to_mach
 from ui import theme
 from operations.data.korea_mcrc import transit_altitude
-from sim.live_traffic import LiveTrafficManager
-from traffic.feed import ScheduledFeed, ThreadedFeed
-from traffic.providers import ATTRIBUTION, AdsbLolProvider, open_replay_provider
+from traffic.providers import ATTRIBUTION
 from traffic.reports import ADSB_SOURCE
 from ui.chart_layers import LAYERS, ChartLayers
 from knowledge.identity import IDENTITIES, identity
-from traffic.routes import RouteLookup
 from ui.geodata import load_coastline, project_polygon
 from ui.labels import LabelPlacer, place_text
 from console import control
@@ -86,6 +74,9 @@ from console.control import ConsoleControl
 from console.flight import ConsoleFlight, console_flight, moa_free_at, moa_reserved_by_other
 from console.statics import ConsoleStatics
 from console.picture import ConsolePicture
+from console.sim_link import SimLink
+from scenario.session_setup import SessionSetup
+from sim.host import DRILL_IDS, SCENARIOS, SPEEDS, WAO_IDS, SimulatorHost
 from ui.tracks import HistoryDot, PlotRef, TrackRenderer, flight_name
 from ui.display_settings import HISTORY_SECONDS, DisplaySettings
 from ui.radar_view import RadarView
@@ -94,13 +85,9 @@ DEFAULT_SIZE = (1600, 900)
 TOP_BAR_H = 34
 PANEL_W = 400
 FPS = 30
-SPEEDS = [1, 2, 4, 8, 16, 32]
 TRAIL_SAMPLE_S = 4.0                       # history sampling without radar plots (IDEAL)
 HISTORY_KEEP_S = max(HISTORY_SECONDS) + 2.0
 DISPLAY_PANEL_W = 236
-WAO_IDS = [p.identifier for p in WAO_POSITIONS]
-DRILL_IDS = ["DRILL-TRANSIT", "DRILL-CONFLICT"]
-SCENARIOS = WAO_IDS + ["WAO1-SCRIPT", *DRILL_IDS]
 KOREAN_FONTS = "applesdgothicneo,malgungothic,nanumgothic,notosanscjkkr,notosanscjksc,unifont"
 
 
@@ -152,6 +139,7 @@ class ConsoleApp:
         show_setup: bool = False,
         replay_session: str | None = None,
         scoring: bool = False,
+        host: SimulatorHost | None = None,
     ) -> None:
         pygame.init()
         pygame.display.set_caption("MCRC WAO Training Console")
@@ -176,21 +164,31 @@ class ConsoleApp:
         self.popup = None
         self._right = None
 
-        self.scenario_name = scenario_name
-        self.seed = seed
-        self.session = session or WAOSessionConfig(seed=seed)
-        if scenario_name in WAO_IDS:
-            self.session.position = scenario_name
-        self.record = record
-        self.ai_enabled = ai_enabled
-        # score and penalties: off until the score rules are settled (--scoring)
-        self.scoring = scoring
-        # Civil traffic: SIM (scripted), LIVE (adsb.lol), REPLAY (session log)
-        self.traffic_mode = traffic_mode
-        self.replay_path = replay_path
-        self.live_interval_s = live_interval_s
-        self.live_url = live_url
-        self.live_manager: LiveTrafficManager | None = None
+        # the simulator side (engine, scenario, civil traffic, AI WAO, recorder, replay, pacing):
+        # the console steers it only with SimControl on the bus (sim.host, phase 0-4d2). In 0-4d2
+        # it runs in this process and the main loop pumps it (_drive); 0-4d3 gives it a process.
+        if host is None:
+            config = session or WAOSessionConfig(seed=seed)
+            if scenario_name in WAO_IDS:
+                config.position = scenario_name
+            # score and penalties: off until the score rules are settled (--scoring);
+            # civil traffic: SIM (scripted), LIVE (adsb.lol), REPLAY (session log)
+            host = SimulatorHost(
+                default_bus(), SessionSetup(scenario=scenario_name, config=config, traffic=traffic_mode,
+                                            ai=ai_enabled, seed=seed),
+                record=record, scoring=scoring, replay_session=replay_session, replay_path=replay_path,
+                live_interval_s=live_interval_s, live_url=live_url,
+            )
+        self.host = host
+        bus = host.bus
+        # what the console draws: the core's bus messages only (phase 0-4b)
+        self.picture = ConsolePicture(bus)
+        # what the console sends: ControlInput on the bus (phase 0-4c)
+        self.control = ConsoleControl(bus, self.picture, None)
+        # training control and the instructor's screen: SimControl / SimStatus (phase 0-4d2)
+        self.sim = SimLink(bus)
+        self._sessions_seen = 0
+        self._setup_cache: tuple[str, SessionSetup] | None = None
 
         self.view = RadarView(self._radar_rect(), range_nm=420.0)
         self.view.center_on(36.6, 126.0)
@@ -199,9 +197,6 @@ class ConsoleApp:
         self.selected_base: str | None = None
 
         self.running = True
-        self.paused = False
-        self.speed_index = 2
-        self._accumulator = 0.0
 
         # the selected flight: its callsign (the console's key, phase 0-4b)
         self.selected: str | None = None
@@ -230,21 +225,14 @@ class ConsoleApp:
         self._drag_last = (0, 0)
         self._last_click = None
 
-        self.recorder: SessionRecorder | None = None
-        # replay of a recorded session log (replay.replay_session)
-        self.replay = None
-        if replay_session:
-            from replay.replay_session import ReplaySession
-
-            self.replay = ReplaySession(replay_session)
-            self.record = False
-            self.ai_enabled = False
-        # day flight plan of all wings (edited before the session)
-        self.day_plan: DayPlan | None = self.session.day_plan
+        # day flight plan of all wings (edited before the session, the plan editor's)
+        # the plan editor's own copy: its edits reach the simulator only with a load (SC_LOAD)
+        self.day_plan: DayPlan | None = copy.deepcopy(host.setup.config.day_plan)
         self.bay = StripBay(self)
         # static data from the data files, named by the session on the bus (console.statics, 0-4d)
         self.statics = ConsoleStatics()
-        self._load_scenario()
+        self.moa_shapes: dict = {}
+        self._sync()
         self.setup = SetupScreen(self)
         self.plan_editor = PlanEditor(self)
         if show_setup:
@@ -265,83 +253,92 @@ class ConsoleApp:
         return pygame.Rect(0, height - BAY_H, width - PANEL_W, BAY_H)
 
     @property
-    def operations(self):
-        return self.engine.world.operations
-
-    @property
     def position(self) -> str | None:
         """The trainee's position, from the session on the bus (SessionInfo)."""
         picture = getattr(self, "picture", None)
         return (picture.trainee_position or None) if picture is not None else None
 
-    def _make_live_manager(self) -> LiveTrafficManager | None:
-        if self.traffic_mode == "LIVE":
-            provider = AdsbLolProvider(base_url=self.live_url) if self.live_url else AdsbLolProvider()
-            feed = ThreadedFeed(provider, interval_s=self.live_interval_s)
-            routes = RouteLookup(base_url=self.live_url) if self.live_url else RouteLookup()
-            return LiveTrafficManager(feed, routes=routes)
-        if self.traffic_mode == "REPLAY" and self.replay_path:
-            # record the replayed snapshots: the new log replays on its own
-            return LiveTrafficManager(ScheduledFeed(open_replay_provider(self.replay_path)), record=True)
-        return None
+    # -- the simulator's session, from its SimStatus (phase 0-4d2) --
 
-    def _stop_live(self) -> None:
-        if self.live_manager is not None:
-            self.live_manager.stop()
-            self.live_manager = None
+    @property
+    def scenario_name(self) -> str:
+        status = self.sim.status
+        return status.scenario if status is not None else ""
+
+    @property
+    def session_setup(self) -> SessionSetup:
+        """The running session's setup as the simulator reports it (the setup screen's first values)."""
+        text = self.sim.status.setup_json if self.sim.status is not None else ""
+        if self._setup_cache is None or self._setup_cache[0] != text:
+            self._setup_cache = (text, SessionSetup.from_json(text) if text else SessionSetup())
+        return self._setup_cache[1]
+
+    @property
+    def session(self) -> WAOSessionConfig:
+        return self.session_setup.config
+
+    @property
+    def traffic_mode(self) -> str:
+        status = self.sim.status
+        return status.traffic if status is not None else "SIM"
+
+    @property
+    def ai_enabled(self) -> bool:
+        return self.sim.ai_enabled
+
+    @property
+    def replay(self) -> bool:
+        """A recorded session is replayed: its commands come from the log."""
+        return self.sim.replay
+
+    @property
+    def paused(self) -> bool:
+        return self.sim.paused
 
     @property
     def speed_locked(self) -> bool:
-        """
-        Live traffic runs in real time only.
-        """
-
-        return self.traffic_mode == "LIVE"
+        """Live traffic runs in real time only."""
+        return self.sim.status is not None and self.sim.status.speed_locked
 
     @property
     def is_wao(self) -> bool:
         return self.scenario_name in WAO_IDS or self.scenario_name in ("WAO1-SCRIPT", *DRILL_IDS)
 
-    def _make_scenario(self):
-        if self.scenario_name in WAO_IDS:
-            self._stop_live()
-            self.live_manager = self._make_live_manager()
-            self.session.position = self.scenario_name
-            return WAOTrainingScenario(config=self.session, live_traffic=self.live_manager)
-        self._stop_live()
-        if self.scenario_name == "WAO1-SCRIPT":
-            self.live_manager = self._make_live_manager()
-            return WAOScenario(position="WAO1", seed=self.seed, live_traffic=self.live_manager)
-        self.live_manager = self._make_live_manager()
-        drill = self.scenario_name.removeprefix("DRILL-")
-        return DrillScenario(drill=drill, position="WAO1", seed=self.seed, live_traffic=self.live_manager)
+    @property
+    def _live_feed(self) -> bool:
+        """Civil traffic from an ADS-B feed (live or recorded)."""
+        return self.sim.status is not None and self.sim.status.live_level != v1.LiveLevel.LIVE_NONE
 
-    def _load_scenario(self) -> None:
-        self._close_recorder()
-        if self.replay is not None:
-            self.engine = self.replay.build_engine()
-            self.scenario_name = self.replay.scenario_name
-        else:
-            self.engine = SimulationEngine(world=World(), scenario=self._make_scenario())
-            self.engine.scoring_enabled = self.scoring
-        # what the console draws: the core's bus messages only (phase 0-4b)
-        self.picture = ConsolePicture(self.engine.bus)
+    # -- reading the bus --
+
+    def _sync(self) -> None:
+        """
+        Apply what arrived on the bus: the core's picture, the simulator's status and the
+        instructor's picture; a new session resets the console's view of the old one.
+        """
+
         self.picture.update()
+        self.sim.update()
+        if self.picture.sessions != self._sessions_seen:
+            self._sessions_seen = self.picture.sessions
+            self._on_session()
+        elif self.statics.update(self.picture.session):
+            self._project_moas()
+        # the event line from the core's Event messages (0-4d), not the tick's own result
+        for event in self.picture.take_events():
+            self._log_event(event)
+        for note in self.sim.take_refusals():
+            self.flash(f"SIM: {note}"[:60])
+
+    def _project_moas(self) -> None:
+        airspace = self.airspace
+        self.moa_shapes = ({moa_id: project_polygon(self.view, moa.polygon) for moa_id, moa in airspace.moas.items()}
+                           if airspace is not None else {})
+
+    def _on_session(self) -> None:
+        """A session started (its SessionInfo): the console starts over with its static data."""
         self.statics.update(self.picture.session)
-        # what the console sends: ControlInput on the bus (phase 0-4c)
-        self.control = ConsoleControl(self.engine.bus, self.picture, self.position)
-        self.agent = None
-        if self.operations is not None and self.replay is None:
-            self.agent = RuleBasedWAO(self.operations.airspace, self.position)
-            self.agent.enabled = self.ai_enabled
-            self.engine.set_controllers([self.agent])
-        if self.airspace is not None:
-            self.moa_shapes = {
-                moa_id: project_polygon(self.view, moa.polygon)
-                for moa_id, moa in self.airspace.moas.items()
-            }
-        else:
-            self.moa_shapes = {}
+        self._project_moas()
         self.selected_base = None
         self.tracks.reset()
         self.popup = None
@@ -355,28 +352,25 @@ class ConsoleApp:
         self._next_trail_prune = 0.0
         self.plot_info = None
         self._radar_sites = None
-        self._accumulator = 0.0
-        if self.speed_locked:
-            self.speed_index = 0
-        if self.live_manager is not None:
-            self.live_manager.start()
         self.bay.invalidate()
-        plan = getattr(self.operations, "day_plan", None)
-        if plan is not None:
-            self.day_plan = plan
         self.view.rect = self._radar_rect()
         self.fit_sector_view()
-        self._open_recorder()
+        self._log(0.0, self._session_line(), theme.TEXT_DIM)
+
+    def _session_line(self) -> str:
         traffic = "" if not self.is_wao else f", traffic {self.traffic_mode}"
+        setup = self.session_setup
         if self.scenario_name in WAO_IDS:
-            cfg = self.session
+            cfg = setup.config
             seed = cfg.seed
             detail = f"{cfg.difficulty}, {fmt_clock(cfg.start_clock_s)}L, {cfg.duration_s / 60:.0f} min"
-            own = [s for s in self.operations.sorties.values() if not s.initial_moa_occupant]
-            detail += f", {len(own)} formations / {sum(s.formation_size for s in own)} sorties planned"
+            # the trainee's sorties in the day plan on the bus (not the background ones)
+            own = [p for p in self.picture.plans.values()
+                   if p.category == v1.Category.CAT_MILITARY and not p.background]
+            detail += f", {len(own)} formations / {sum(p.formation_size for p in own)} sorties planned"
         else:
-            seed, detail = self.seed, ""
-        self._log(0.0, f"Scenario {self.scenario_name} loaded (seed {seed}{traffic}{', ' + detail if detail else ''})", theme.TEXT_DIM)
+            seed, detail = setup.seed, ""
+        return f"Scenario {self.scenario_name} loaded (seed {seed}{traffic}{', ' + detail if detail else ''})"
 
     def sim_clock(self, sim_time: float) -> str:
         """
@@ -408,39 +402,8 @@ class ConsoleApp:
         Start a session with the settings of the setup screen.
         """
 
-        self.scenario_name = scenario
-        self.session = config
-        self.seed = config.seed
-        self.traffic_mode = traffic_mode
-        self.ai_enabled = ai
-        self.paused = False
-        self._load_scenario()
-
-    def _open_recorder(self) -> None:
-        if not self.record:
-            return
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        path = os.path.join("logs", f"session_{self.scenario_name}_{stamp}.jsonl")
-        self.recorder = SessionRecorder(
-            path,
-            scenario=self.scenario_name,
-            seed=(self.session.seed if self.scenario_name in WAO_IDS else self.seed) if self.is_wao else None,
-            position=self.position,
-            controller="AI" if self.ai_enabled else "HUMAN",
-            metadata={
-                "civil_traffic": self.traffic_mode if self.is_wao else "SIM",
-                "session": getattr(self.operations, "session_config", None),
-                "traffic_source": ATTRIBUTION if self.traffic_mode != "SIM" else None,
-                "replay_of": self.replay_path if self.traffic_mode == "REPLAY" else None,
-                "scoring": self.engine.scoring_enabled,
-            },
-        )
-        self.engine.recorder = self.recorder
-
-    def _close_recorder(self) -> None:
-        if getattr(self, "recorder", None) is not None:
-            self.recorder.close(self.engine.result())
-            self.recorder = None
+        setup = SessionSetup(scenario=scenario, config=config, traffic=traffic_mode, ai=ai, seed=config.seed)
+        self.sim.load(setup.to_json())
 
     def send(self, commands, objective=None, rationale=None, issuer=None) -> bool:
         """
@@ -449,7 +412,7 @@ class ConsoleApp:
         core takes it at its next tick. False: nothing went (replay).
         """
 
-        if self.replay is not None:
+        if self.replay:
             self.flash("REPLAY: commands come from the log")
             return False
         self.control.position = self.position
@@ -459,19 +422,33 @@ class ConsoleApp:
             self.flash(f"not sent: {exc}"[:60])
             return False
 
+    # -- driving the in-process simulator (0-4d2; a process of its own in 0-4d3) --
+
     def step(self) -> None:
-        if self.engine.is_finished():
-            return
-        if self.replay is not None:
-            self.replay.before_tick(self.engine)
-        self.engine.tick()
-        self.picture.update()
-        if self.statics.update(self.picture.session):
-            self.moa_shapes = {moa_id: project_polygon(self.view, moa.polygon)
-                               for moa_id, moa in self.airspace.moas.items()} if self.airspace is not None else {}
-        # the event line from the core's Event messages (0-4d), not the tick's own result
-        for event in self.picture.take_events():
-            self._log_event(event)
+        """Headless and tests: one tick of the simulator, also while paused (the SimControls sent so far first)."""
+        self.sim.want_instructor(self.instructor or self.ai_enabled)
+        self.host.poll(self._after_tick)
+        if not self.host.step(self._after_tick):
+            self._sync()
+
+    def settle(self) -> None:
+        """
+        Headless and tests: carry out the SimControls sent so far, with no tick. In 0-4d2 the
+        simulator runs in this process, so its answer (SimStatus, a new SessionInfo) is here at once.
+        """
+        self.sim.want_instructor(self.instructor or self.ai_enabled)
+        self.host.pump(0.0, on_tick=self._after_tick, advance=False)
+        self._sync()
+
+    def _drive(self, dt: float) -> None:
+        """The main loop's frame: the simulator runs the ticks due (none while the setup screen is open)."""
+        self.sim.want_instructor(self.instructor or self.ai_enabled)
+        overlay = self.setup.visible or self.plan_editor.visible
+        self.host.pump(dt, on_tick=self._after_tick, advance=not overlay)
+        self._sync()
+
+    def _after_tick(self) -> None:
+        self._sync()
         self._collect_history()
 
     def _collect_history(self) -> None:
@@ -648,28 +625,23 @@ class ConsoleApp:
         while self.running:
             dt = self.clock.tick(FPS) / 1000.0
             self._handle_events()
-
-            if not self.paused and not self.setup.visible and not self.plan_editor.visible:
-                self._accumulator += dt * SPEEDS[self.speed_index]
-                steps = 0
-                while self._accumulator >= 1.0 and steps < 64:
-                    self.step()
-                    self._accumulator -= 1.0
-                    steps += 1
-
+            self._drive(dt)
             self._draw()
             pygame.display.flip()
 
-        self._close_recorder()
-        self._stop_live()
+        self.close()
         pygame.quit()
+
+    def close(self) -> None:
+        """Stop the simulator (its recorder and civil-traffic feed) when the console closes."""
+        self.host.close()
 
     def run_headless(self, sim_seconds: int, screenshot: str) -> None:
         for _ in range(sim_seconds):
             self.step()
         self._draw()
         pygame.image.save(self.screen, screenshot)
-        self._close_recorder()
+        self.close()
 
     # ------------------------------------------------------------------
     # Input
@@ -887,13 +859,13 @@ class ConsoleApp:
         key = event.key
         pan = self.view.rect.width * 0.1
         if key == pygame.K_SPACE:
-            self.paused = not self.paused
+            self.toggle_pause()
         elif key == pygame.K_n and self.paused:
-            self.step()
-        elif key == pygame.K_COMMA and not self.speed_locked:
-            self.speed_index = max(0, self.speed_index - 1)
-        elif key == pygame.K_PERIOD and not self.speed_locked:
-            self.speed_index = min(len(SPEEDS) - 1, self.speed_index + 1)
+            self.sim.step()
+        elif key == pygame.K_COMMA:
+            self.change_speed(-1)
+        elif key == pygame.K_PERIOD:
+            self.change_speed(1)
         elif key in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS):
             self.view.zoom_at(*self.view.rect.center, 1.25)
         elif key in (pygame.K_MINUS, pygame.K_KP_MINUS):
@@ -954,17 +926,19 @@ class ConsoleApp:
     # Commands
     # ------------------------------------------------------------------
 
-    def flight_id(self, callsign: str | None):
-        """Instructor only: the core's flight id of a callsign (commands name the callsign)."""
-
-        if not callsign or self.operations is None:
+    def truth_route(self, callsign: str | None) -> v1.TruthRoute | None:
+        """Instructor only: a flight's own route or holding fix in the simulator (InstructorPicture)."""
+        picture = self.sim.instructor
+        if not callsign or picture is None:
             return None
-        return self.operations.flight_id_of(callsign)
+        return next((route for route in picture.routes if route.callsign == callsign), None)
 
-    def flight_aircraft(self, callsign: str | None):
-        """Instructor only: the simulated aircraft of a flight (the core's flight id is the aircraft's id)."""
-        flight_id = self.flight_id(callsign)
-        return self.engine.world.get_entity(flight_id) if flight_id is not None else None
+    def ai_note(self, callsign: str | None) -> str | None:
+        """The AI WAO's last reason for a flight (the simulator's, while the AI is on)."""
+        picture = self.sim.instructor
+        if not callsign or picture is None or not self.ai_enabled:
+            return None
+        return next((note.rationale for note in picture.ai_notes if note.callsign == callsign), None)
 
     def _military(self, callsign: str | None) -> bool:
         """A military flight of the picture (its strip, or a sortie of the day plan)."""
@@ -1029,11 +1003,12 @@ class ConsoleApp:
         commands = composer.commands(aircraft)
         if not self.send(commands, objective=composer.intent, rationale=text):
             return
-        if self.recorder is not None:
-            self.recorder.note(
-                "CLEARANCE", self.engine.time, callsign=aircraft.callsign, issuer=self._issuer(),
-                text=text, commands=[control.NAMES[c.body.discriminator] + "Command" for c in commands],
-            )
+        if self.sim.status is not None and self.sim.status.recording:
+            # the R/T phraseology for the session log (the simulator's recorder)
+            self.sim.note("CLEARANCE", json.dumps({
+                "callsign": aircraft.callsign, "issuer": self._issuer(), "text": text,
+                "commands": [control.NAMES[c.body.discriminator] + "Command" for c in commands],
+            }))
         self._log(self.picture.time_s, f"ME {text}", theme.OWN)
         composer.clear()
 
@@ -1152,30 +1127,40 @@ class ConsoleApp:
         self.show_reassign = not self.show_reassign
         self.input_mode = None
 
-    def toggle_ai(self) -> None:
-        if self.agent is None:
+    def toggle_pause(self) -> None:
+        if self.paused:
+            self.sim.resume()
+        else:
+            self.sim.pause()
+
+    def change_speed(self, delta: int) -> None:
+        """One speed step up or down (live traffic: real time only)."""
+        if self.speed_locked:
             return
-        self.ai_enabled = not self.ai_enabled
-        self.agent.enabled = self.ai_enabled
-        if self.recorder:
-            self.recorder.note("AI_TOGGLED", self.engine.time, enabled=self.ai_enabled)
-        self._log(self.picture.time_s, f"AI WAO {'ON' if self.ai_enabled else 'OFF'}", theme.OFFERED_OUT)
+        index = SPEEDS.index(self.sim.speed) if self.sim.speed in SPEEDS else 0
+        speed = SPEEDS[max(0, min(len(SPEEDS) - 1, index + delta))]
+        if speed != self.sim.speed:
+            self.sim.set_speed(speed)
+
+    def toggle_ai(self) -> None:
+        status = self.sim.status
+        if status is None or not status.ai_available:
+            return
+        enabled = not self.sim.ai_enabled
+        self.sim.set_ai(enabled)
+        self._log(self.picture.time_s, f"AI WAO {'ON' if enabled else 'OFF'}", theme.OFFERED_OUT)
 
     def toggle_live_traffic(self) -> None:
         """
-        SIM <-> LIVE civil traffic (reloads the scenario).
+        SIM <-> LIVE civil traffic (the simulator loads the scenario again).
         """
 
-        self.traffic_mode = "SIM" if self.traffic_mode != "SIM" else "LIVE"
-        self._load_scenario()
-        self.flash(f"civil traffic: {self.traffic_mode}")
-
-    def set_scenario(self, name: str) -> None:
-        self.scenario_name = name
-        self._load_scenario()
+        traffic = "SIM" if self.traffic_mode != "SIM" else "LIVE"
+        self.sim.set_traffic(traffic)
+        self.flash(f"civil traffic: {traffic}")
 
     def reset(self) -> None:
-        self._load_scenario()
+        self.sim.reset()
 
     # ------------------------------------------------------------------
     # Drawing
@@ -1363,29 +1348,19 @@ class ConsoleApp:
 
     def truth_conflicts(self) -> list[tuple[str, str]]:
         """Instructor: pairs (callsigns) in loss of separation in the ground truth (T17)."""
-        operations = self.operations
-        if operations is None:
-            return []
-        return [(operations.callsign_for(c.first_aircraft_id), operations.callsign_for(c.second_aircraft_id))
-                for c in self.engine.last_conflicts]
+        picture = self.sim.instructor
+        return [(pair.first, pair.second) for pair in picture.los] if picture is not None else []
 
     def _draw_routes(self) -> None:
         """Instructor: the selected aircraft's own route or holding fix (the simulator's navigation)."""
-        aircraft = self.flight_aircraft(self.selected)
-        if aircraft is None:
+        route = self.truth_route(self.selected)
+        if route is None:
             return
-        location = aircraft.state.location
-        sx, sy = self.view.to_screen(location.latitude, location.longitude)
-        navigation = aircraft.navigation
-        if aircraft.nav_mode is NavMode.LNAV and isinstance(navigation, RouteNavigation):
-            previous = (sx, sy)
-            for leg in navigation.route.legs[navigation.current_leg_index:]:
-                end = self.view.to_screen(leg.end.location.latitude, leg.end.location.longitude)
-                pygame.draw.line(self.screen, theme.OFFERED_OUT, previous, end, 1)
-                previous = end
-        if aircraft.nav_mode is NavMode.HOLD and aircraft.holding is not None:
-            fix = aircraft.holding.fix
-            fx, fy = self.view.to_screen(fix.latitude, fix.longitude)
+        points = [self.view.to_screen(lat, lon) for lat, lon in zip(route.lat_deg, route.lon_deg)]
+        for previous, end in itertools.pairwise(points):
+            pygame.draw.line(self.screen, theme.OFFERED_OUT, previous, end, 1)
+        if route.holding:
+            fx, fy = self.view.to_screen(route.hold_lat_deg, route.hold_lon_deg)
             pygame.draw.circle(self.screen, theme.OFFERED_OUT, (int(fx), int(fy)), 5, 1)
 
     def _track_color(self, strip) -> tuple:
@@ -1405,7 +1380,7 @@ class ConsoleApp:
         return theme.CIVIL
 
     def _draw_scale(self) -> None:
-        if self.live_manager is not None:
+        if self._live_feed:
             self._text(ATTRIBUTION, (self.view.rect.x + 20, self.view.rect.bottom - 64), theme.TEXT_DIM, self.font_small)
         step = self.view.nice_scale_step()
         length = step * self.view.scale
@@ -1469,7 +1444,7 @@ class ConsoleApp:
         else:
             x += 2
         label = self.scenario_name
-        if self.replay is not None:
+        if self.replay:
             label = f"REPLAY {self.scenario_name}"
         elif self.scenario_name in WAO_IDS:
             label = f"{self.scenario_name} {DIFFICULTIES[self.session.difficulty].name_en}"
@@ -1477,7 +1452,7 @@ class ConsoleApp:
         x += self.font_big.size(label)[0] + 14
 
         status = "PAUSED" if self.paused else "RUNNING"
-        if self.engine.is_finished():
+        if self.sim.finished:
             status = "COMPLETE"
         now = self.picture.time_s
         if self.picture.has_clock:
@@ -1489,35 +1464,30 @@ class ConsoleApp:
         else:
             self._text(f"T+{fmt_time(now)}", (x, 9), theme.TEXT_BRIGHT, self.font_big)
             x += 110
-        self._button((x, 6, 70, 22), status, lambda: setattr(self, "paused", not self.paused), active=not self.paused)
+        self._button((x, 6, 70, 22), status, self.toggle_pause, active=not self.paused)
         x += 76
         unlocked = not self.speed_locked
-        self._button((x, 6, 22, 22), "-", lambda: setattr(self, "speed_index", max(0, self.speed_index - 1)), enabled=unlocked)
-        self._text(f"x{SPEEDS[self.speed_index]}", (x + 44, 17), theme.TEXT, self.font, "center")
-        self._button((x + 66, 6, 22, 22), "+", lambda: setattr(self, "speed_index", min(len(SPEEDS) - 1, self.speed_index + 1)), enabled=unlocked)
+        self._button((x, 6, 22, 22), "-", lambda: self.change_speed(-1), enabled=unlocked)
+        self._text(f"x{self.sim.speed}", (x + 44, 17), theme.TEXT, self.font, "center")
+        self._button((x + 66, 6, 22, 22), "+", lambda: self.change_speed(1), enabled=unlocked)
         x += 100
-        if self.agent is not None:
+        sim_status = self.sim.status
+        if sim_status is not None and sim_status.ai_available:
             self._button((x, 6, 104, 22), f"AI WAO {'ON' if self.ai_enabled else 'OFF'}", self.toggle_ai, active=self.ai_enabled)
             x += 110
             label = {"SIM": "TRAFFIC SIM", "LIVE": "TRAFFIC LIVE", "REPLAY": "TRAFFIC REPLAY"}[self.traffic_mode]
             self._button((x, 6, 116, 22), label, self.toggle_live_traffic, active=self.traffic_mode != "SIM")
             x += 122
-        if self.engine.scoring_enabled and self.instructor:     # the score is the instructor's
-            score = self.engine.scoring_engine.score
-            self._text(f"SCORE {score:.0f}", (x, 9), theme.TEXT, self.font_big)
+        instructor = self.sim.instructor
+        if self.instructor and instructor is not None and instructor.score is not None:   # the score is the instructor's
+            self._text(f"SCORE {instructor.score:.0f}", (x, 9), theme.TEXT, self.font_big)
             x += 128
-        if self.recorder is not None:
+        if sim_status is not None and sim_status.recording:
             self._text("REC", (x, 9), theme.LOS, self.font_big)
             x += 40
-        if self.live_manager is not None:
-            status = self.live_manager.status
-            if status.ok and status.last_fetch is not None:
-                age = wallclock.time() - status.last_fetch if self.live_manager.is_live else 0.0
-                text = f"ADS-B {len(self.live_manager.tracked)} ac" + (f" {age:.0f}s" if self.live_manager.is_live else "")
-                color = theme.OWN if age < 3 * self.live_interval_s else theme.ALERT
-            else:
-                text, color = f"ADS-B {status.message}", theme.ALERT if status.message == "starting" else theme.LOS
-            self._text(text[:40], (x, 11), color, self.font)
+        if self._live_feed:
+            color = {v1.LiveLevel.LIVE_OK: theme.OWN, v1.LiveLevel.LIVE_STALE: theme.ALERT}.get(sim_status.live_level, theme.LOS)
+            self._text(sim_status.live_status[:40], (x, 11), color, self.font)
         if self.message and wallclock.time() < self.message_until:
             self._text(self.message, (width - PANEL_W - 10, 9), theme.ALERT, self.font, "topright")
 
@@ -1595,8 +1565,9 @@ class ConsoleApp:
             cdcm = "CDCM PENDING" if pending_cdcm else f"CDCM {info.identity}"
             lines.append(f"{cdcm}  by {info.cdcm_responsible or '-'}{mission}"
                          + (f"  COMMIT > {info.commit_target}" if info.commit_target else ""))
-        if self.agent is not None and aircraft.callsign in self.agent.rationale:
-            lines.append(f"AI: {self.agent.rationale[aircraft.callsign]}")
+        note = self.ai_note(aircraft.callsign)
+        if note:
+            lines.append(f"AI: {note}")
         for line in lines:
             self._text(line, (x, y), theme.TEXT)
             y += 16
@@ -1716,19 +1687,14 @@ class ConsoleApp:
 
     def _set_runway(self, label) -> None:
         # Instructor action (environment), recorded as an event; the bus shows it at once, also paused
-        self.operations.set_active_runway(self.engine.world, self.selected_base, label)
-        self.picture.update()
+        self.sim.set_runway(self.selected_base, label)
 
     def _nudge_wind(self, ddir: float, dspd: float) -> None:
-        from operations.runway import SurfaceWind
-
-        state = self.operations.runways[self.selected_base]
-        wind = SurfaceWind(
-            (state.wind.direction_deg + ddir) % 360.0,
-            max(0.0, state.wind.speed_kt + dspd),
-        )
-        self.operations.set_wind(self.engine.world, self.selected_base, wind)
-        self.picture.update()
+        state = self.picture.aerodromes.get(self.selected_base)
+        if state is None:
+            return
+        self.sim.set_wind(self.selected_base, (state.wind_direction_deg + ddir) % 360.0,
+                          max(0.0, state.wind_speed_kt + dspd))
 
     def _plot_site_screen(self):
         """(HistoryDot screen pos, site screen pos, site) of the Shift+clicked dot."""
@@ -2166,10 +2132,7 @@ def main(argv=None) -> None:
         app.view.center_on(lat, lon)
 
     if args.screenshot:
-        if app.live_manager is not None and app.live_manager.is_live:
-            deadline = wallclock.time() + 10.0
-            while app.live_manager.status.polls == 0 and wallclock.time() < deadline:
-                wallclock.sleep(0.1)
+        app.host.wait_for_live(10.0)
         for _ in range(args.sim_seconds):
             app.step()
         if args.select:
@@ -2186,6 +2149,7 @@ def main(argv=None) -> None:
             wanted = set(args.layers.split(","))
             for key in app.layers.enabled:
                 app.layers.enabled[key] = key in wanted
+        app.settle()                       # the instructor's picture, also with no sim second
         app._draw()
         if args.popup:
             app._draw()  # popup needs the track layout of the first frame
@@ -2197,8 +2161,7 @@ def main(argv=None) -> None:
                 app.show_plot_info_at((x, y))
                 app._draw()
         pygame.image.save(app.screen, args.screenshot)
-        app._close_recorder()
-        app._stop_live()
+        app.close()
         pygame.quit()
         return
 

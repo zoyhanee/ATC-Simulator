@@ -491,5 +491,76 @@ module v1 {
     Command command;
   };
 
+  // ------------------------------------------------------------------ 시뮬레이터 제어 (콘솔·교관 → 시뮬레이터, 0-4d2)
+  // 훈련 진행(정지·배속·재시작·시나리오 적재)과 교관 조작(활주로·바람·AI·교통)은 관제 입력(ControlInput)이
+  // 아니라 시뮬레이터에 보내는 요청이다. 운용에는 없는 통로. 결과는 SimStatus의 last_request_*.
+
+  enum SimControlKind {
+    SC_PAUSE, SC_RESUME, SC_STEP, SC_SET_SPEED, SC_RESET, SC_LOAD,
+    SC_SET_RUNWAY, SC_SET_WIND, SC_SET_AI, SC_SET_TRAFFIC, SC_NOTE
+  };
+
+  @appendable struct SimControl {
+    Id             request_id;
+    SimControlKind kind;
+    uint8          speed;               // SC_SET_SPEED: 배속
+    BaseId         base_id;             // SC_SET_RUNWAY·SC_SET_WIND
+    string<8>      runway;              // SC_SET_RUNWAY: "" 바람에 따라 자동
+    DegTrue        wind_direction_deg;  // SC_SET_WIND
+    Knots          wind_speed_kt;
+    boolean        enabled;             // SC_SET_AI
+    string<8>      traffic;             // SC_SET_TRAFFIC: SIM / LIVE
+    string<24>     note_kind;           // SC_NOTE: 세션 기록 메모 종류 (CLEARANCE)
+    string         data_json;           // SC_LOAD: 세션 설정, SC_NOTE: 메모 내용
+  };
+
+  enum SimRunState { SR_RUNNING, SR_PAUSED, SR_COMPLETE };
+  // 실시간·기록 교통 피드: 없음, 정상, 시작 중·늦음, 실패
+  enum LiveLevel { LIVE_NONE, LIVE_OK, LIVE_STALE, LIVE_FAILED };
+
+  // 시뮬레이터 상태 (시뮬레이터마다 한 인스턴스, 바뀔 때, TRANSIENT_LOCAL)
+  @appendable struct SimStatus {
+    @key string<24> host;
+    SimRunState state;
+    uint8       speed;
+    boolean     speed_locked;           // 실시간 교통: 1배속만
+    string<32>  scenario;               // WAO1 / WAO1-SCRIPT / DRILL-TRANSIT ...
+    boolean     replay;                 // 세션 로그 재생 (명령은 로그에서)
+    string<8>   traffic;                // SIM / LIVE / REPLAY
+    boolean     ai_available;
+    boolean     ai_enabled;
+    boolean     recording;
+    boolean     scoring;
+    LiveLevel   live_level;
+    string<48>  live_status;            // ADS-B 상태 한 줄 ("" 피드 없음)
+    Id          last_request_id;        // 마지막으로 처리한 SimControl
+    boolean     last_request_ok;
+    string<64>  last_request_note;      // 거절 이유
+    string      setup_json;             // 지금 세션의 설정 (설정 화면의 처음 값)
+  };
+
+  @appendable struct TruthPair { Callsign first; Callsign second; };
+
+  @appendable struct TruthRoute {
+    Callsign         callsign;
+    sequence<double> lat_deg;           // 지금 위치와 남은 경로점
+    sequence<double> lon_deg;
+    boolean          holding;
+    double           hold_lat_deg;      // holding일 때 대기 지점
+    double           hold_lon_deg;
+  };
+
+  @appendable struct AiNote { Callsign callsign; string<256> rationale; };
+
+  // 교관 화면: 시뮬레이터의 실제값과 AI WAO의 판단 이유 (틱마다, 읽는 쪽이 있을 때만).
+  // 교육생 콘솔의 공중상황이 아니다.
+  @appendable struct InstructorPicture {
+    Stamp                stamp;
+    sequence<TruthPair>  los;           // 실제 분리 상실 쌍 (T17)
+    sequence<TruthRoute> routes;        // 경로 비행·대기 중인 항공기의 실제 경로
+    @optional double     score;         // 점수 (점수를 매길 때만)
+    sequence<AiNote>     ai_notes;      // AI WAO가 켜져 있을 때
+  };
+
 };  // module v1
 };  // module atc

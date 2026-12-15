@@ -664,3 +664,109 @@ class ClearanceIssued(idl.IdlStruct, typename="atc.v1.ClearanceIssued"):
     command: 'atc.v1.Command'
 
 
+
+@annotate.final
+class SimControlKind(idl.IdlEnum, typename="atc.v1.SimControlKind", default="SC_PAUSE"):
+    SC_PAUSE = auto()
+    SC_RESUME = auto()
+    SC_STEP = auto()
+    SC_SET_SPEED = auto()
+    SC_RESET = auto()
+    SC_LOAD = auto()
+    SC_SET_RUNWAY = auto()
+    SC_SET_WIND = auto()
+    SC_SET_AI = auto()
+    SC_SET_TRAFFIC = auto()
+    SC_NOTE = auto()
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class SimControl(idl.IdlStruct, typename="atc.v1.SimControl"):
+    request_id: 'atc.v1.Id'
+    kind: 'atc.v1.SimControlKind'
+    speed: types.uint8
+    base_id: 'atc.v1.BaseId'
+    runway: types.bounded_str[8]
+    wind_direction_deg: 'atc.v1.DegTrue'
+    wind_speed_kt: 'atc.v1.Knots'
+    enabled: bool
+    traffic: types.bounded_str[8]
+    note_kind: types.bounded_str[24]
+    data_json: str
+
+@annotate.final
+class SimRunState(idl.IdlEnum, typename="atc.v1.SimRunState", default="SR_RUNNING"):
+    SR_RUNNING = auto()
+    SR_PAUSED = auto()
+    SR_COMPLETE = auto()
+
+@annotate.final
+class LiveLevel(idl.IdlEnum, typename="atc.v1.LiveLevel", default="LIVE_NONE"):
+    LIVE_NONE = auto()
+    LIVE_OK = auto()
+    LIVE_STALE = auto()
+    LIVE_FAILED = auto()
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class SimStatus(idl.IdlStruct, typename="atc.v1.SimStatus"):
+    host: types.bounded_str[24]
+    annotate.key("host")
+    state: 'atc.v1.SimRunState'
+    speed: types.uint8
+    speed_locked: bool
+    scenario: types.bounded_str[32]
+    replay: bool
+    traffic: types.bounded_str[8]
+    ai_available: bool
+    ai_enabled: bool
+    recording: bool
+    scoring: bool
+    live_level: 'atc.v1.LiveLevel'
+    live_status: types.bounded_str[48]
+    last_request_id: 'atc.v1.Id'
+    last_request_ok: bool
+    last_request_note: types.bounded_str[64]
+    setup_json: str
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class TruthPair(idl.IdlStruct, typename="atc.v1.TruthPair"):
+    first: 'atc.v1.Callsign'
+    second: 'atc.v1.Callsign'
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class TruthRoute(idl.IdlStruct, typename="atc.v1.TruthRoute"):
+    callsign: 'atc.v1.Callsign'
+    lat_deg: types.sequence[types.float64]
+    lon_deg: types.sequence[types.float64]
+    holding: bool
+    hold_lat_deg: types.float64
+    hold_lon_deg: types.float64
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class AiNote(idl.IdlStruct, typename="atc.v1.AiNote"):
+    callsign: 'atc.v1.Callsign'
+    rationale: types.bounded_str[256]
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class InstructorPicture(idl.IdlStruct, typename="atc.v1.InstructorPicture"):
+    stamp: 'atc.v1.Stamp'
+    los: types.sequence['atc.v1.TruthPair']
+    routes: types.sequence['atc.v1.TruthRoute']
+    score: Optional[types.float64]
+    ai_notes: types.sequence['atc.v1.AiNote']
+

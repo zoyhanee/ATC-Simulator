@@ -109,6 +109,7 @@ class SimulationEngine:
 
     # track numbers of the observed flights (pictures without the core's tracker, phase 0-4)
     _observed_track_numbers: dict = field(default_factory=dict, init=False, repr=False)
+    _session_info: Any = field(default=None, init=False, repr=False)   # withdrawn when the engine closes
 
     # earlier engine attributes, now owned by one side
     scheduler = _delegate("core", "scheduler")
@@ -146,8 +147,16 @@ class SimulationEngine:
         self.events = EventStream(self.bus)
         self.day_plan = DayPlanPublisher()
 
-        self._initialize_scenario()
-        self._initialize_controller()
+        try:
+            self._initialize_scenario()
+            self._initialize_controller()
+        except Exception:
+            # a scenario that does not start: what it opened on a bus that outlives it is closed
+            try:
+                self.close()
+            except Exception:  # noqa: BLE001, S110 - the scenario's own error is the one to raise
+                pass
+            raise
 
     @property
     def time(self) -> float:
@@ -285,7 +294,7 @@ class SimulationEngine:
             return
         seed = getattr(operations, "seed", None)
         scenario = type(self.scenario).__name__[:32]
-        self.bus.publish(topics.SESSION, v1.SessionInfo(
+        self._session_info = v1.SessionInfo(
             session_id=f"{scenario}/{seed}"[:40],
             mode=v1.SystemMode.MODE_TRAINING,
             trainee_position=(operations.trainee_position or "")[:24],
@@ -299,7 +308,8 @@ class SimulationEngine:
             has_clock=operations.clock_offset_s is not None,
             moas=[moa_id for moa_id, moa in operations.airspace.moas.items() if moa.kind != "TEST"],
             test_areas=[moa_id for moa_id, moa in operations.airspace.moas.items() if moa.kind == "TEST"],
-        ))
+        )
+        self.bus.publish(topics.SESSION, self._session_info)
         # the bases' runways and winds (0-4d), right after the session: a console draws them before the first tick
         operations.flight_data.publish_aerodromes(self.bus)
         # the day plan (phase 0-4b3): the sorties not yet airborne have no strip
@@ -423,6 +433,48 @@ class SimulationEngine:
     def is_finished(self) -> bool:
         return self.result().completed
 
+    def _end_session(self) -> None:
+        """
+        Withdraw the session's messages from the bus: its strips, MOA states, day plan and runways
+        (a console keeps the plan and the runways across a SessionInfo), and drop what was not
+        delivered yet (a console must not apply it after the next session's SessionInfo).
+        """
+
+        operations = self.world.operations
+        if operations is not None and getattr(operations, "encounters", None) is not None:
+            operations.encounters.withdraw()     # its filed plans end with the session
+        flight_data = getattr(operations, "flight_data", None)
+        if flight_data is not None:
+            # the session's strips and MOA states end with it (phase 0-4)
+            flight_data.withdraw(self.bus, keep=(topics.AERODROMES,))
+        # undelivered messages of the old session go; the new session's readers start empty
+        self.bus.clear()
+        # its day plan too (phase 0-4b3), after the clear: a console keeps the plan across a
+        # SessionInfo (it may come first on DDS), so the disposes must reach it
+        self.day_plan.withdraw(self.bus)
+        if flight_data is not None:
+            flight_data.withdraw(self.bus)       # and the runways (0-4d), kept across a SessionInfo like the plan
+
+    def close(self) -> None:
+        """
+        End the engine on a bus that outlives it (a simulator host that loads another scenario,
+        phase 0-4d2): the session's messages as on reset, the radar sites, and the readers of the
+        core, the observation and the session's operations, so they no longer collect messages.
+        """
+
+        self._end_session()
+        if self._session_info is not None:
+            # a console that joins later must not take it for the running session
+            self.bus.dispose(topics.SESSION, self._session_info)
+            self._session_info = None
+        detach = getattr(self.observation_model, "detach_bus", None)
+        if callable(detach):
+            detach()
+        operations = self.world.operations
+        if operations is not None:
+            operations.close_readers()
+        self.core.close()
+
     def reset(self) -> None:
         """
         Reset the runtime and re-initialise the scenario.
@@ -435,21 +487,7 @@ class SimulationEngine:
         self.last_observation = None
         self._observed_track_numbers.clear()
 
-        operations = self.world.operations
-        if operations is not None and getattr(operations, "encounters", None) is not None:
-            operations.encounters.withdraw()     # its filed plans end with the session
-        flight_data = getattr(operations, "flight_data", None)
-        if flight_data is not None:
-            # the session's strips and MOA states end with it (phase 0-4)
-            flight_data.withdraw(self.bus, keep=(topics.AERODROMES,))
-        # undelivered messages of the old session go (a console must not apply them after the new
-        # session's SessionInfo); the new session's readers start empty
-        self.bus.clear()
-        # its day plan too (phase 0-4b3), after the clear: a console keeps the plan across a
-        # SessionInfo (it may come first on DDS), so the disposes must reach it
-        self.day_plan.withdraw(self.bus)
-        if flight_data is not None:
-            flight_data.withdraw(self.bus)       # and the runways (0-4d), kept across a SessionInfo like the plan
+        self._end_session()
         self.world.clear()
         self.world.operations = None
 

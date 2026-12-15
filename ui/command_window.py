@@ -108,7 +108,7 @@ class CommandWindow:
 
     def can_command(self, flight) -> bool:
         """The trainee's position owns the flight (its strip) and the flight has a radar track."""
-        if self.app.replay is not None or flight.state is None:
+        if self.app.replay or flight.state is None:
             return False
         return flight.info.owner == self.app.position
 
@@ -402,7 +402,7 @@ class CommandWindow:
         self._button_row(procedures, x + 8, ty)
         ty += 28
         sortie_track = info is not None and bool(info.sortie_status)
-        cdcm_ok = sortie_track and app.position in (info.cdcm_responsible, info.owner) and app.replay is None
+        cdcm_ok = sortie_track and app.position in (info.cdcm_responsible, info.owner) and not app.replay
         committed = info is not None and bool(info.commit_target)
         mission = [
             ("CDCM I", lambda: app.cmd_cdcm("I"), cdcm_ok, info is not None and info.identity == "I"),
@@ -486,9 +486,9 @@ class CommandWindow:
         radar = app.radar_line(aircraft.track)
         if radar:
             lines.append((radar.replace("±", "+-"), theme.TEXT_DIM))
-        agent = app.agent
-        if agent is not None and agent.enabled and aircraft.callsign in agent.rationale:
-            lines.append((f"AI: {agent.rationale[aircraft.callsign]}"[:66], theme.OFFERED_OUT))
+        note = app.ai_note(aircraft.callsign)
+        if note:
+            lines.append((f"AI: {note}"[:66], theme.OFFERED_OUT))
         return lines
 
     @staticmethod

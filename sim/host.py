@@ -1,0 +1,473 @@
+"""
+The simulator side of a training session (phase 0-4d2,
+docs/architecture/21_phase0_engine_split.md §14.7).
+
+SimulatorHost owns what a console must not touch: the engine (the simulator's and the core's
+halves of a tick), the scenario with its live or recorded civil traffic, the AI WAO, the
+session recorder, the replay of a session log and the pacing (pause, speed). A console steers
+it only with SimControl messages and reads SimStatus and, for the instructor, the
+InstructorPicture, all on one bus that outlives the scenarios the host loads (each load ends
+the old engine on it). In 0-4d2 the console still pumps the host in its own process each frame;
+0-4d3 gives the host a process of its own.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time as wallclock
+from dataclasses import replace
+
+from bus import topics, v1
+from controller.rule_based_wao import RuleBasedWAO
+from knowledge.nav_mode import NavMode
+from knowledge.route_navigation import RouteNavigation
+from operations.data.korea_mcrc import WAO_POSITIONS
+from recording.session_recorder import SessionRecorder
+from runtime.simulation_engine import SimulationEngine
+from runtime.world import World
+from scenario.drill_scenario import DrillScenario
+from scenario.session_setup import SessionSetup
+from scenario.sortie_plan import DIFFICULTIES
+from scenario.wao_scenario import WAOScenario
+from scenario.wao_training_scenario import WAOTrainingScenario
+from sim.live_traffic import LiveTrafficManager
+from traffic.feed import ScheduledFeed, ThreadedFeed
+from traffic.providers import ATTRIBUTION, AdsbLolProvider, open_replay_provider
+from traffic.routes import RouteLookup
+
+SPEEDS = (1, 2, 4, 8, 16, 32)
+MAX_STEPS = 64                                  # ticks per pump at most (a slow frame does not run away)
+WAO_IDS = [p.identifier for p in WAO_POSITIONS]
+DRILL_IDS = ["DRILL-TRANSIT", "DRILL-CONFLICT"]
+SCENARIOS = WAO_IDS + ["WAO1-SCRIPT", *DRILL_IDS]
+NOTE_KINDS = {"CLEARANCE"}                      # session-log notes a console may add (SC_NOTE)
+
+K = v1.SimControlKind
+
+
+class Rejected(Exception):
+    """A SimControl the host does not carry out (its reason goes to SimStatus.last_request_note)."""
+
+
+class SimulatorHost:
+    def __init__(
+        self,
+        bus,
+        setup: SessionSetup | None = None,
+        *,
+        record: bool = True,
+        scoring: bool = False,
+        replay_session: str | None = None,
+        replay_path: str | None = None,
+        live_interval_s: float = 10.0,
+        live_url: str | None = None,
+        log_dir: str = "logs",
+        host_id: str = "sim",
+    ) -> None:
+        self.bus = bus
+        self.setup = setup or SessionSetup()
+        self.record = record
+        self.scoring = scoring
+        self.replay_path = replay_path           # civil traffic recorded in a session log (traffic REPLAY)
+        self.live_interval_s = live_interval_s
+        self.live_url = live_url
+        self.log_dir = log_dir
+        self.host_id = host_id
+        self.engine: SimulationEngine | None = None
+        self.agent: RuleBasedWAO | None = None
+        self.recorder: SessionRecorder | None = None
+        self.live_manager: LiveTrafficManager | None = None
+        # replay of a recorded session log (replay.replay_session): its commands come from the log
+        self.replay = None
+        if replay_session:
+            from replay.replay_session import ReplaySession
+
+            self.replay = ReplaySession(replay_session)
+            self.record = False
+            self.setup.ai = False
+        self.paused = False
+        self.halted = False
+        self.speed_index = 2
+        self._accumulator = 0.0
+        self._controls = bus.reader(topics.SIM_CONTROL)
+        self._request = ("", True, "")
+        self._status_sent = None
+        self._setup_json = ""
+        self._instructor_sent = None
+        self.load()
+
+    # -- the session ------------------------------------------------------
+
+    @property
+    def scenario_name(self) -> str:
+        return self.replay.scenario_name if self.replay is not None else self.setup.scenario
+
+    @property
+    def operations(self):
+        return self.engine.world.operations if self.engine is not None else None
+
+    @property
+    def speed_locked(self) -> bool:
+        """Live traffic runs in real time only."""
+        return self.setup.traffic == "LIVE"
+
+    @property
+    def speed(self) -> int:
+        return SPEEDS[self.speed_index]
+
+    def load(self, setup: SessionSetup | None = None, resume: bool | None = None) -> None:
+        """
+        Start a session (a new scenario, or the same one again): the old engine ends on the bus
+        (its session's messages are withdrawn, its readers closed), a new one starts on it.
+        `resume`: also run (True) or pause (False); None keeps the pause.
+        """
+
+        previous = self.setup
+        if setup is not None:
+            self.setup = setup
+            if self.replay is not None:
+                self.setup.ai = False
+        self._close_recorder()
+        if self.engine is not None:
+            self.engine.close()
+        try:
+            self._start_engine()
+        except Exception:
+            if previous is not self.setup:
+                # a setup that does not start: the previous one starts again (from its start)
+                self.setup = previous
+                try:
+                    self._start_engine()
+                except Exception:
+                    self._halt()
+                    raise
+                self._started(resume)
+                raise
+            self._halt()
+            raise
+        self._started(resume)
+
+    def _halt(self) -> None:
+        """No session runs (its engine is closed): nothing ticks until a load succeeds."""
+        self.halted = True
+        self.agent = None
+        self._stop_live()
+        if self.engine is not None:
+            self.publish_status(force=True)
+
+    def _start_engine(self) -> None:
+        if self.replay is not None:
+            self.engine = self.replay.build_engine(bus=self.bus)
+        else:
+            self.engine = SimulationEngine(world=World(), scenario=self._make_scenario(), bus=self.bus)
+            self.engine.scoring_enabled = self.scoring
+
+    def _started(self, resume: bool | None) -> None:
+        self.halted = False
+        self.agent = None
+        operations = self.operations
+        if operations is not None and self.replay is None:
+            self.agent = RuleBasedWAO(operations.airspace, operations.trainee_position or None)
+            self.agent.enabled = self.setup.ai
+            self.engine.set_controllers([self.agent])
+        self._accumulator = 0.0
+        if self.speed_locked:
+            self.speed_index = 0
+        if resume is not None:
+            self.paused = not resume
+        if self.live_manager is not None:
+            self.live_manager.start()
+        self._open_recorder()
+        self._setup_json = self.setup.to_json()
+        self._instructor_sent = None
+        self.publish_status(force=True)       # the old engine's close dropped what was not delivered
+        self.publish_instructor()
+
+    def _make_live_manager(self) -> LiveTrafficManager | None:
+        if self.setup.traffic == "LIVE":
+            provider = AdsbLolProvider(base_url=self.live_url) if self.live_url else AdsbLolProvider()
+            feed = ThreadedFeed(provider, interval_s=self.live_interval_s)
+            routes = RouteLookup(base_url=self.live_url) if self.live_url else RouteLookup()
+            return LiveTrafficManager(feed, routes=routes)
+        if self.setup.traffic == "REPLAY" and self.replay_path:
+            # record the replayed snapshots: the new log replays on its own
+            return LiveTrafficManager(ScheduledFeed(open_replay_provider(self.replay_path)), record=True)
+        return None
+
+    def _stop_live(self) -> None:
+        if self.live_manager is not None:
+            self.live_manager.stop()
+            self.live_manager = None
+
+    def _make_scenario(self):
+        self._stop_live()
+        self.live_manager = self._make_live_manager()
+        name = self.setup.scenario
+        if name in WAO_IDS:
+            self.setup.config.position = name
+            return WAOTrainingScenario(config=self.setup.config, live_traffic=self.live_manager)
+        if name == "WAO1-SCRIPT":
+            return WAOScenario(position="WAO1", seed=self.setup.seed, live_traffic=self.live_manager)
+        drill = name.removeprefix("DRILL-")
+        return DrillScenario(drill=drill, position="WAO1", seed=self.setup.seed, live_traffic=self.live_manager)
+
+    def _open_recorder(self) -> None:
+        if not self.record:
+            return
+        name = self.scenario_name
+        stamp = wallclock.strftime("%Y%m%d_%H%M%S")
+        path = os.path.join(self.log_dir, f"session_{name}_{stamp}.jsonl")
+        operations = self.operations
+        self.recorder = SessionRecorder(
+            path,
+            scenario=name,
+            seed=self.setup.config.seed if name in WAO_IDS else self.setup.seed,
+            position=(operations.trainee_position or None) if operations is not None else None,
+            controller="AI" if self.setup.ai else "HUMAN",
+            metadata={
+                "civil_traffic": self.setup.traffic,
+                "session": getattr(operations, "session_config", None),
+                "traffic_source": ATTRIBUTION if self.setup.traffic != "SIM" else None,
+                "replay_of": self.replay_path if self.setup.traffic == "REPLAY" else None,
+                "scoring": self.engine.scoring_enabled,
+            },
+        )
+        self.engine.recorder = self.recorder
+
+    def _close_recorder(self) -> None:
+        if self.recorder is not None:
+            self.recorder.close(self.engine.result())
+            self.recorder = None
+
+    def close(self) -> None:
+        """End the session (the log is closed, the live feed stopped)."""
+        self._close_recorder()
+        self._stop_live()
+
+    def wait_for_live(self, timeout_s: float = 10.0) -> None:
+        """Headless: wait for the live feed's first poll."""
+        if self.live_manager is not None and self.live_manager.is_live:
+            deadline = wallclock.time() + timeout_s
+            while self.live_manager.status.polls == 0 and wallclock.time() < deadline:
+                wallclock.sleep(0.1)
+
+    # -- running ----------------------------------------------------------
+
+    def is_finished(self) -> bool:
+        return self.halted or self.engine.is_finished()
+
+    def step(self, on_tick=None) -> bool:
+        """One tick (none once the session is complete); `on_tick()` after it, e.g. the in-process console."""
+        if self.halted or self.engine.is_finished():
+            return False
+        if self.replay is not None:
+            self.replay.before_tick(self.engine)
+        self.engine.tick()
+        self.publish()
+        if on_tick is not None:
+            on_tick()
+        return True
+
+    def pump(self, dt: float, on_tick=None, advance: bool = True) -> int:
+        """
+        Carry out the SimControls that arrived, then run the ticks due after `dt` wall seconds
+        at the speed (none while paused, or with `advance` False: the console's setup screen is
+        open). The number of ticks run.
+        """
+
+        steps = self.poll(on_tick)
+        if advance and not self.paused:
+            self._accumulator += dt * self.speed
+            while self._accumulator >= 1.0 and steps < MAX_STEPS and self.step(on_tick):
+                self._accumulator -= 1.0
+                steps += 1
+        self.publish()
+        return steps
+
+    # -- control ------------------------------------------------------------
+
+    def poll(self, on_tick=None) -> int:
+        """Carry out the SimControls that arrived, in order; the ticks they ran (SC_STEP)."""
+        steps = 0
+        for message in self._controls.take():     # all of them first: a load clears the bus's queues
+            try:
+                steps += self._apply(message, on_tick)
+                self._request = (message.request_id, True, "")
+            except Rejected as reason:
+                self._request = (message.request_id, False, str(reason)[:64])
+            except Exception as exc:  # noqa: BLE001 - a value outside the contract: refuse it, keep running
+                self._request = (message.request_id, False, f"{type(exc).__name__}: {exc}"[:64])
+            self.publish_status()                 # each request's outcome (its id), also in one batch
+        return steps
+
+    def _apply(self, message: v1.SimControl, on_tick) -> int:
+        kind = message.kind
+        if kind == K.SC_PAUSE:
+            self.paused = True
+        elif kind == K.SC_RESUME:
+            self.paused = False
+        elif kind == K.SC_STEP:
+            if not self.paused:
+                raise Rejected("step: not paused")
+            return int(self.step(on_tick))
+        elif kind == K.SC_SET_SPEED:
+            if self.speed_locked:
+                raise Rejected("live traffic runs in real time")
+            if message.speed not in SPEEDS:
+                raise Rejected(f"speed x{message.speed}")
+            self.speed_index = SPEEDS.index(message.speed)
+        elif kind == K.SC_RESET:
+            self.load()
+        elif kind == K.SC_LOAD:
+            setup = SessionSetup.from_json(message.data_json)
+            if self.replay is None and setup.scenario not in SCENARIOS:
+                raise Rejected(f"scenario {setup.scenario}")
+            if setup.config.difficulty not in DIFFICULTIES:
+                raise Rejected(f"difficulty {setup.config.difficulty}")
+            if setup.traffic == "REPLAY" and not self.replay_path:
+                raise Rejected("traffic REPLAY: no recording")
+            self.load(setup, resume=True)
+        elif kind == K.SC_SET_TRAFFIC:
+            if self.replay is not None:
+                raise Rejected("replay: traffic from the log")
+            if message.traffic not in ("SIM", "LIVE"):
+                raise Rejected(f"traffic {message.traffic}")
+            self.load(replace(self.setup, traffic=message.traffic))
+        elif kind == K.SC_SET_AI:
+            if self.agent is None:
+                raise Rejected("no AI WAO in this session")
+            self.setup.ai = bool(message.enabled)
+            self._setup_json = self.setup.to_json()
+            self.agent.enabled = self.setup.ai
+            self._instructor_sent = None          # its notes change: the picture again, also paused
+            if self.recorder is not None:
+                self.recorder.note("AI_TOGGLED", self.engine.time, enabled=self.setup.ai)
+        elif kind in (K.SC_SET_RUNWAY, K.SC_SET_WIND):
+            self._instructor_aerodrome(message)
+        elif kind == K.SC_NOTE:
+            if message.note_kind not in NOTE_KINDS:
+                raise Rejected(f"note {message.note_kind}")
+            if self.recorder is not None:
+                self.recorder.note(message.note_kind, self.engine.time, **json.loads(message.data_json or "{}"))
+        else:
+            raise Rejected(f"kind {kind}")
+        return 0
+
+    def _instructor_aerodrome(self, message: v1.SimControl) -> None:
+        """The instructor sets a base's runway or wind (the environment, recorded as an event)."""
+        from operations.runway import SurfaceWind
+
+        operations = self.operations
+        if operations is None or message.base_id not in operations.runways:
+            raise Rejected(f"base {message.base_id}")
+        if message.kind == K.SC_SET_RUNWAY:
+            operations.set_active_runway(self.engine.world, message.base_id, message.runway or None)
+        else:
+            wind = SurfaceWind(message.wind_direction_deg % 360.0, max(0.0, message.wind_speed_kt))
+            operations.set_wind(self.engine.world, message.base_id, wind)
+
+    # -- what the host publishes ----------------------------------------------
+
+    def publish(self) -> None:
+        self.publish_status()
+        self.publish_instructor()
+
+    def _status_values(self) -> dict:
+        if self.is_finished():
+            state = v1.SimRunState.SR_COMPLETE
+        else:
+            state = v1.SimRunState.SR_PAUSED if self.paused else v1.SimRunState.SR_RUNNING
+        level, text = self._live_status()
+        request_id, ok, note = self._request
+        return {
+            "host": self.host_id[:24], "state": state, "speed": self.speed, "speed_locked": self.speed_locked,
+            "scenario": self.scenario_name[:32], "replay": self.replay is not None,
+            "traffic": ("REPLAY" if self.replay is not None else self.setup.traffic)[:8],
+            "ai_available": self.agent is not None, "ai_enabled": self.agent is not None and self.setup.ai,
+            "recording": self.recorder is not None, "scoring": bool(self.engine.scoring_enabled),
+            "live_level": level, "live_status": text[:48],
+            "last_request_id": request_id[:32], "last_request_ok": ok, "last_request_note": note[:64],
+            "setup_json": self._setup_json,
+        }
+
+    def status(self) -> v1.SimStatus:
+        return v1.SimStatus(**self._status_values())
+
+    def _live_status(self) -> tuple[v1.LiveLevel, str]:
+        """The ADS-B feed's state as the console shows it (its age in wall seconds)."""
+        live = self.live_manager
+        if live is None:
+            return v1.LiveLevel.LIVE_NONE, ""
+        status = live.status
+        if status.ok and status.last_fetch is not None:
+            age = wallclock.time() - status.last_fetch if live.is_live else 0.0
+            text = f"ADS-B {len(live.tracked)} ac" + (f" {age:.0f}s" if live.is_live else "")
+            return (v1.LiveLevel.LIVE_OK if age < 3 * self.live_interval_s else v1.LiveLevel.LIVE_STALE), text
+        level = v1.LiveLevel.LIVE_STALE if status.message == "starting" else v1.LiveLevel.LIVE_FAILED
+        return level, f"ADS-B {status.message}"
+
+    def publish_status(self, force: bool = False) -> None:
+        """SimStatus when it changed (a console reads it like a latched topic)."""
+        values = self._status_values()
+        if force or values != self._status_sent:     # the setup's JSON is one string, compared by identity first
+            self.bus.publish(topics.SIM_STATUS, v1.SimStatus(**values))
+            self._status_sent = values
+
+    def publish_instructor(self) -> None:
+        """The instructor's picture of the tick, once, and only when someone reads it."""
+        stamp = (id(self.engine), self.engine.clock.tick)
+        if self.halted or stamp == self._instructor_sent or not self.bus.has_readers(topics.INSTRUCTOR):
+            return
+        self.bus.publish(topics.INSTRUCTOR, self.instructor_picture())
+        self._instructor_sent = stamp
+
+    def instructor_picture(self) -> v1.InstructorPicture:
+        """
+        The simulator's ground truth for the instructor (not the trainee's picture): the pairs in
+        loss of separation (T17), the own route or holding fix of the flights the core names, the
+        score, and the AI WAO's last reason per flight.
+        """
+
+        engine, operations = self.engine, self.operations
+        pairs, routes = [], []
+        if operations is not None:
+            pairs = [v1.TruthPair(operations.callsign_for(c.first_aircraft_id)[:16],
+                                  operations.callsign_for(c.second_aircraft_id)[:16])
+                     for c in engine.last_conflicts]
+            for aircraft in engine.world.aircraft():
+                route = self._truth_route(operations, aircraft)
+                if route is not None:
+                    routes.append(route)
+        notes = []
+        if self.agent is not None and self.agent.enabled:
+            notes = [v1.AiNote(callsign[:16], text[:256]) for callsign, text in self.agent.rationale.items()]
+        return v1.InstructorPicture(
+            stamp=v1.Stamp(engine.clock.tick, engine.time), los=pairs, routes=routes,
+            score=float(engine.scoring_engine.score) if engine.scoring_enabled else None, ai_notes=notes,
+        )
+
+    @staticmethod
+    def _truth_route(operations, aircraft) -> v1.TruthRoute | None:
+        if operations.knows_callsign(aircraft.id):
+            callsign = operations.callsign_for(aircraft.id)
+        else:
+            sortie = operations.sortie_for(aircraft.id)
+            if sortie is None:
+                return None
+            callsign = sortie.callsign
+        location = aircraft.state.location
+        lats, lons = [location.latitude], [location.longitude]
+        navigation = aircraft.navigation
+        if aircraft.nav_mode is NavMode.LNAV and isinstance(navigation, RouteNavigation):
+            for leg in navigation.route.legs[navigation.current_leg_index:]:
+                lats.append(leg.end.location.latitude)
+                lons.append(leg.end.location.longitude)
+        holding = aircraft.nav_mode is NavMode.HOLD and aircraft.holding is not None
+        if len(lats) == 1 and not holding:
+            return None
+        fix = aircraft.holding.fix if holding else None
+        return v1.TruthRoute(
+            callsign=callsign[:16], lat_deg=lats, lon_deg=lons, holding=holding,
+            hold_lat_deg=fix.latitude if fix is not None else 0.0, hold_lon_deg=fix.longitude if fix is not None else 0.0,
+        )

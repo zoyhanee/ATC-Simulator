@@ -270,6 +270,14 @@ class RadarNetworkObservationModel:
         for status in self.generator.sensor_status():     # the radar sites, for the console (phase 0-4)
             bus.publish(topics.SENSOR_STATUS, status)
 
+    def detach_bus(self) -> None:
+        """The engine ends on a bus that outlives it (phase 0-4d2): its radar sites go, plots no longer read."""
+        from bus import topics
+
+        for status in self.generator.sensor_status():
+            self.bus.dispose(topics.SENSOR_STATUS, status)
+        self._plots.close()
+
     @property
     def last_plots(self) -> list:
         """Plots of the last observe(): (aircraft id, RadarPlot), the console's track history."""

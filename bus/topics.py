@@ -22,6 +22,10 @@ COMMAND_STATE = "atc_v1_command_state"
 CONTROL_INPUT = "atc_v1_control_input"
 CONTROL_RESULT = "atc_v1_control_result"
 CLEARANCE = "atc_v1_clearance"
+# the simulator side (phase 0-4d2): training control and the instructor's screen, not in operation
+SIM_CONTROL = "atc_v1_sim_control"
+SIM_STATUS = "atc_v1_sim_status"
+INSTRUCTOR = "atc_v1_instructor"
 
 TYPES: dict[str, type] = {
     SESSION: v1.SessionInfo,
@@ -42,6 +46,9 @@ TYPES: dict[str, type] = {
     CONTROL_INPUT: v1.ControlInput,
     CONTROL_RESULT: v1.ControlResult,
     CLEARANCE: v1.ClearanceIssued,
+    SIM_CONTROL: v1.SimControl,
+    SIM_STATUS: v1.SimStatus,
+    INSTRUCTOR: v1.InstructorPicture,
 }
 
 # Session-scoped topics a reader created later still gets (DDS
@@ -53,4 +60,10 @@ LATCHED: dict = {
     SENSOR_STATUS: lambda message: (message.sac, message.sic),
     DAY_PLAN: lambda message: message.callsign,
     AERODROMES: lambda message: message.base_id,
+    SIM_STATUS: lambda message: message.host,
+    INSTRUCTOR: lambda message: "",       # the last one, as DDS TRANSIENT_LOCAL KEEP_LAST 1
 }
+
+# the simulator control channel (0-4d2) outlives the sessions on a bus: a session's end
+# (bus.clear) does not drop its undelivered requests and outcomes
+SIM_CHANNEL = frozenset({SIM_CONTROL, SIM_STATUS, INSTRUCTOR})

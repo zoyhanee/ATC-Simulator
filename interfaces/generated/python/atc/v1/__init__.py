@@ -5,10 +5,11 @@
 
 """
 
-from ._atc import AdsbBatch, AerodromeState, AircraftType, AltitudeParams, BaseId, Callsign, Candidate, Category, ClearanceIssued, ClearedValues, ClockMode, Command, CommandBody, CommandKind, CommandOutcome, CommandState, CommandStatus, CommitParams, ControlInput, ControlResult, Coordination, CoordinationKind, Decision, DegTrue, DirectToParams, Event, EventCategory, Feet, FeetPerMin, FixRef, FlightKind, FlightStatus, FlightStrip, HeadingParams, Heartbeat, HoldParams, Id, IdentityCode, Knots, MoaId, MoaState, NavMode, Nm, NoParams, Objective, OfferHandoffParams, Origin, PLOT_MODE3A_VALID, PLOT_MODEC_VALID, PLOT_MODES_VALID, PlannedFlight, PlotBatch, PositionId, ProcessState, ReassignMoaParams, RoutePoint, Seconds, SensorStatus, SessionInfo, SetIdentityParams, SpeedParams, Stamp, StcaAlert, SystemMode, SystemTrackBatch, TickPhase, TimeSync, TrackSource, TurnDirection, VerticalSpeedParams
+from ._atc import AdsbBatch, AerodromeState, AiNote, AircraftType, AltitudeParams, BaseId, Callsign, Candidate, Category, ClearanceIssued, ClearedValues, ClockMode, Command, CommandBody, CommandKind, CommandOutcome, CommandState, CommandStatus, CommitParams, ControlInput, ControlResult, Coordination, CoordinationKind, Decision, DegTrue, DirectToParams, Event, EventCategory, Feet, FeetPerMin, FixRef, FlightKind, FlightStatus, FlightStrip, HeadingParams, Heartbeat, HoldParams, Id, IdentityCode, InstructorPicture, Knots, LiveLevel, MoaId, MoaState, NavMode, Nm, NoParams, Objective, OfferHandoffParams, Origin, PLOT_MODE3A_VALID, PLOT_MODEC_VALID, PLOT_MODES_VALID, PlannedFlight, PlotBatch, PositionId, ProcessState, ReassignMoaParams, RoutePoint, Seconds, SensorStatus, SessionInfo, SetIdentityParams, SimControl, SimControlKind, SimRunState, SimStatus, SpeedParams, Stamp, StcaAlert, SystemMode, SystemTrackBatch, TickPhase, TimeSync, TrackSource, TruthPair, TruthRoute, TurnDirection, VerticalSpeedParams
 __all__ = [
-	"AerodromeState",
 	"AdsbBatch",
+	"AerodromeState",
+	"AiNote",
 	"AircraftType",
 	"AltitudeParams",
 	"BaseId",
@@ -45,7 +46,9 @@ __all__ = [
 	"HoldParams",
 	"Id",
 	"IdentityCode",
+	"InstructorPicture",
 	"Knots",
+	"LiveLevel",
 	"MoaId",
 	"MoaState",
 	"NavMode",
@@ -67,6 +70,10 @@ __all__ = [
 	"SensorStatus",
 	"SessionInfo",
 	"SetIdentityParams",
+	"SimControl",
+	"SimControlKind",
+	"SimRunState",
+	"SimStatus",
 	"SpeedParams",
 	"Stamp",
 	"StcaAlert",
@@ -75,6 +82,8 @@ __all__ = [
 	"TickPhase",
 	"TimeSync",
 	"TrackSource",
+	"TruthPair",
+	"TruthRoute",
 	"TurnDirection",
 	"VerticalSpeedParams",
 ]

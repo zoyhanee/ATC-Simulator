@@ -134,7 +134,7 @@ def test_the_console_imports_nothing_but_the_bus() -> None:
                 allowed = node.module.split(".")[0] in {"bus", "__future__", "json", "collections", "dataclasses", "functools", "typing"}
                 assert allowed or node.module in STATIC, (path.name, node.module)
             elif isinstance(node, ast.Import):
-                assert all(a.name.split(".")[0] in {"json", "math"} for a in node.names), path.name
+                assert all(a.name.split(".")[0] in {"json", "math", "secrets"} for a in node.names), path.name
 
 
 def test_the_strip_of_an_ended_flight_leaves_the_picture() -> None:

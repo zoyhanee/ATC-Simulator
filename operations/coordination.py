@@ -39,6 +39,12 @@ class CoordinationLink:
         self.bus = bus
         self._reader = bus.reader(topics.COORDINATION)
 
+    def detach(self) -> None:
+        """Stop reading the bus (the session ended on a bus that outlives it, phase 0-4d2)."""
+        if self._reader is not None:
+            self._reader.close()
+            self._reader = None
+
     def send(
         self,
         world,

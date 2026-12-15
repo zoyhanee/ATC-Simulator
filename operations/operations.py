@@ -437,6 +437,12 @@ class Operations:
         self.adsb.attach(bus)
         self.flight_plans.attach(bus)
 
+    def close_readers(self) -> None:
+        """The session ended on a bus that outlives it (phase 0-4d2): stop reading its messages."""
+        self.coordination.detach()
+        self.adsb.detach()
+        self.flight_plans.detach()
+
     def engine_bus(self):
         """The engine's bus (an own InProcessBus when no engine attached one)."""
         if self.coordination.bus is None:

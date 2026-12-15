@@ -253,6 +253,11 @@ class ControlBoundary:
         self._seq = (-1, 0)
         self.stats: Counter = Counter()
 
+    def close(self) -> None:
+        """Stop reading the bus (the engine ended on a bus that outlives it, phase 0-4d2)."""
+        self._inputs.close()
+        self._clearances.close()
+
     def reset(self) -> None:
         self._inputs.take()
         self._clearances.take()

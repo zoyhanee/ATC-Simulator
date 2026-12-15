@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def app():
     console = ConsoleApp(record=False, scenario_name="DRILL-CONFLICT", ai_enabled=True)   # the AI takes the hand-off; the encounter follows
     yield console
-    console._stop_live()
+    console.close()
     pygame.quit()
 
 
@@ -132,7 +132,7 @@ def test_the_selected_flight_is_its_track_and_strip_not_the_aircraft(app, monkey
     flight = app._selected()
     assert flight.state.location.altitude == track.altitude_ft and flight.track is track
     # the simulated aircraft moves away; the panels keep showing the system track
-    aircraft = app.flight_aircraft(track.callsign)
+    aircraft = app.host.engine.world.get_entity(app.host.operations.flight_id_of(track.callsign))   # the simulator's own
     location = aircraft.state.location
     aircraft.state.location = Location(location.latitude, location.longitude, 77_700.0)
     texts = _texts(app, monkeypatch)

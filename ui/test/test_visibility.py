@@ -25,13 +25,13 @@ from ui.labels import LabelPlacer
 def app():
     console = ConsoleApp(record=False)
     yield console
-    console._stop_live()
+    console.close()
     pygame.quit()
 
 
 def add_dense_traffic(app, count=60, seed=1):
     rng = random.Random(seed)
-    ops = app.operations
+    ops = app.host.operations
     for i in range(count):
         callsign = f"TST{i:03d}"
         aircraft = Aircraft(
@@ -48,7 +48,7 @@ def add_dense_traffic(app, count=60, seed=1):
         # a civil flight with a plan: the core correlates its radar track by the SSR code
         # (phase 0-3e: a track with neither a plan nor an ADS-B identity is not shown)
         aircraft.metadata["transponder_3a"] = ops.ssr_code_for(callsign)
-        app.engine.world.add_entity(aircraft)
+        app.host.engine.world.add_entity(aircraft)
         ops.handoff.assign(aircraft.id, "ACC")
         ops.register_callsign(aircraft.id, aircraft.callsign)
     for _ in range(13):         # the console shows the observation: let the radar plot them (one rotation)
@@ -116,7 +116,7 @@ def test_right_click_symbol_opens_details_and_sets_identity(app) -> None:
     button = next(b for b in app.buttons if b.label == "H")
     app._mouse_down(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=button.rect.center))
     app.step()
-    assert app.operations.identity_of(app.operations.flight_id_of(layout.callsign)) == "H"
+    assert app.host.operations.identity_of(app.host.operations.flight_id_of(layout.callsign)) == "H"
     app._draw()
     assert app.tracks.layouts[layout.track_number].symbol == "H"
 
@@ -159,7 +159,8 @@ def test_setup_screen_starts_a_wao_session(app) -> None:
     assert len(editor.entries()) == count
     editor.confirm_and_start()
     assert not editor.visible
-    ops = app.operations
+    app.settle()                 # the simulator loads the session (SimControl SC_LOAD)
+    ops = app.host.operations
     assert ops.trainee_position == "WAO3"
     assert ops.session_config["difficulty"] == "HARD"
     # the plan was generated with the setup's per-wing target
@@ -173,12 +174,15 @@ def test_setup_screen_starts_a_wao_session(app) -> None:
     app._draw()
     app.setup.set_scenario("WAO1")
     app.apply_setup("WAO1", WAOSessionConfig(position="WAO1"), "SIM", False)
+    app.settle()
 
 
 def test_strip_bay_docks_under_the_scope_and_selects(app) -> None:
     from scenario.sortie_plan import WAOSessionConfig
 
     app.apply_setup("WAO1", WAOSessionConfig(position="WAO1", difficulty="SURGE", seed=4), "SIM", True)
+
+    app.settle()
     for _ in range(1500):
         app.step()
     app.bay.enabled = True
@@ -207,12 +211,14 @@ def test_command_window_sends_heading_altitude_speed_in_one_go(app) -> None:
     from scenario.sortie_plan import WAOSessionConfig
 
     app.apply_setup("WAO1", WAOSessionConfig(position="WAO1", start_clock_s=10 * 3600, seed=3), "SIM", False)
-    ops = app.operations
+
+    app.settle()
+    ops = app.host.operations
     target = None
     for _ in range(1500):
         app.step()
         target = next((
-            a for a in app.engine.world.aircraft()
+            a for a in app.host.engine.world.aircraft()
             if ops.handoff.offered_to(a.id) == "WAO1" and app.picture.track_of(a.callsign) is not None
         ), None)
         if target:
@@ -275,13 +281,15 @@ def test_console_draws_the_radar_picture_not_the_truth(app) -> None:
     from scenario.sortie_plan import WAOSessionConfig
 
     app.apply_setup("WAO1", WAOSessionConfig(position="WAO1", start_clock_s=10 * 3600, seed=3), "SIM", False)
+
+    app.settle()
     for _ in range(200):
         app.step()
     app.view.set_range(400)
     app._draw()
-    observation = app.engine.last_observation
+    observation = app.host.engine.last_observation
     assert observation.model == "RADAR_NET"
-    tracks = app.engine.observation_model.tracker.tracks
+    tracks = app.host.engine.observation_model.tracker.tracks
     by_number = {t.track_number: t for t in tracks.values()}
     shown = 0
     for number, layout in app.tracks.layouts.items():
@@ -295,12 +303,14 @@ def test_console_commands_are_recorded_as_human_decisions(app) -> None:
     from scenario.sortie_plan import WAOSessionConfig
 
     app.apply_setup("WAO1", WAOSessionConfig(position="WAO1", start_clock_s=10 * 3600, seed=3), "SIM", False)
-    ops = app.operations
+
+    app.settle()
+    ops = app.host.operations
     target = None
     for _ in range(1500):
         app.step()
         target = next((
-            a for a in app.engine.world.aircraft()
+            a for a in app.host.engine.world.aircraft()
             if ops.handoff.offered_to(a.id) == "WAO1" and app.picture.track_of(a.callsign) is not None
         ), None)
         if target:
@@ -308,8 +318,8 @@ def test_console_commands_are_recorded_as_human_decisions(app) -> None:
     app.selected = target.callsign
     app.cmd_accept()
     result_events = []
-    app.engine.recorder = None
-    result = app.engine.tick()
+    app.host.engine.recorder = None
+    result = app.host.engine.tick()
     result_events += result.events
     decision = next(e for e in result_events if getattr(e, "kind", "") == "DECISION_MADE")
     assert decision.data["objective"] == "ACCEPT_HANDOFF" and decision.source == "HUMAN@WAO1"
@@ -324,7 +334,7 @@ def test_console_commands_are_recorded_as_human_decisions(app) -> None:
     composer.nudge_altitude(flight, 4000)
     composer.intent = "SEPARATION"
     app.send_clearance()
-    result = app.engine.tick()
+    result = app.host.engine.tick()
     decisions = [e for e in result.events if getattr(e, "kind", "") == "DECISION_MADE"]
     commands = [e for e in result.events if getattr(e, "kind", "") == "COMMAND_EXECUTED"]
     assert len(decisions) == 1 and len(commands) == 2
@@ -337,7 +347,9 @@ def test_cdcm_buttons_and_commit_pick(app) -> None:
     from scenario.sortie_plan import WAOSessionConfig
 
     app.apply_setup("WAO1", WAOSessionConfig(position="WAO1", start_clock_s=10 * 3600, seed=3), "SIM", False)
-    ops = app.operations
+
+    app.settle()
+    ops = app.host.operations
     sortie = None
     for _ in range(1500):
         app.step()
@@ -359,7 +371,7 @@ def test_cdcm_buttons_and_commit_pick(app) -> None:
     assert buttons["COMMIT"].enabled
     buttons["COMMIT"].action()
     assert app.commit_pick
-    target = next(a for a in app.engine.world.aircraft()
+    target = next(a for a in app.host.engine.world.aircraft()
                   if a.id != sortie.aircraft_id and app.picture.track_of(a.callsign) is not None)
     app.cmd_commit(target.callsign)
     app.step()

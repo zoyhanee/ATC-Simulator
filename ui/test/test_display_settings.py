@@ -90,13 +90,13 @@ def test_history_window_is_time_based_without_the_current_plot() -> None:
 def app():
     console = ConsoleApp(record=False)
     yield console
-    console._stop_live()
+    console.close()
     pygame.quit()
 
 
 def add_track(app, callsign="DSP001", heading=90.0, speed=480.0, lat=36.6, lon=126.3):
     aircraft = Aircraft(
-        id=app.operations.aircraft_id_for(callsign),
+        id=app.host.operations.aircraft_id_for(callsign),
         callsign=callsign,
         aircraft_type="A320",
         category=AircraftCategory.CIVIL,
@@ -104,10 +104,10 @@ def add_track(app, callsign="DSP001", heading=90.0, speed=480.0, lat=36.6, lon=1
     )
     # a civil flight with a plan: the core correlates its radar track by the SSR code
     # (phase 0-3e: a track with neither a plan nor an ADS-B identity is not shown)
-    aircraft.metadata["transponder_3a"] = app.operations.ssr_code_for(callsign)
-    app.engine.world.add_entity(aircraft)
-    app.operations.handoff.assign(aircraft.id, "ACC")
-    app.operations.register_callsign(aircraft.id, aircraft.callsign)
+    aircraft.metadata["transponder_3a"] = app.host.operations.ssr_code_for(callsign)
+    app.host.engine.world.add_entity(aircraft)
+    app.host.operations.handoff.assign(aircraft.id, "ACC")
+    app.host.operations.register_callsign(aircraft.id, aircraft.callsign)
     return aircraft
 
 
@@ -131,7 +131,7 @@ def test_vector_length_follows_the_setting(app) -> None:
         speed = app.picture.track_of(aircraft.callsign).ground_speed_kt
         assert length_px == pytest.approx(speed * seconds / 3600.0 * app.view.scale, abs=1.0)
     app.display.vector_s = 30
-    app.engine.world.remove_entity(aircraft.id)
+    app.host.engine.world.remove_entity(aircraft.id)
 
 
 def test_v_key_cycles_the_vector_and_saves(app) -> None:
@@ -159,7 +159,7 @@ def test_history_shows_the_last_40_s_in_the_track_colour(app) -> None:
     for _ in range(70):
         app.step()
     focus(app, aircraft)
-    now = app.engine.time
+    now = app.host.engine.time
     number = track_number(app, aircraft)
     dots = [d for x, y, n, d in app.tracks.drawn_dots if n == number]
     assert len(dots) >= 5
@@ -179,16 +179,16 @@ def test_history_shows_the_last_40_s_in_the_track_colour(app) -> None:
     short = [d for x, y, n, d in app.tracks.drawn_dots if n == number]
     assert 0 < len(short) < len(dots) and all(now - d.time <= 12.0 + 1e-6 for d in short)
     app.display.history_s = 40
-    app.engine.world.remove_entity(aircraft.id)
+    app.host.engine.world.remove_entity(aircraft.id)
 
 
 def test_shift_click_on_a_history_dot_names_the_radar_site(app) -> None:
     # radar network picture: every plot comes from a long-range site
     model = make_observation_model("RADAR_NET", seed=5)
     model.reset()
-    model.attach_bus(app.engine.bus)          # its system tracks reach the console's picture
-    app.engine.observation_model = model
-    app.engine._bind_observation()
+    model.attach_bus(app.host.engine.bus)          # its system tracks reach the console's picture
+    app.host.engine.observation_model = model
+    app.host.engine._bind_observation()
     aircraft = add_track(app, "DSPSITE", heading=45.0, speed=450.0, lat=36.4, lon=127.4)
     for _ in range(45):
         app.step()
@@ -207,13 +207,13 @@ def test_shift_click_on_a_history_dot_names_the_radar_site(app) -> None:
     site = app.radar_site(app.plot_info[1].site)
     assert site is not None and app.plot_info[1].plot.range_nm > 0
     # quality of the track names the site of its last plot
-    quality = app.engine.last_observation.quality[aircraft.id]
+    quality = app.host.engine.last_observation.quality[aircraft.id]
     assert quality.site in sites
     # Esc closes it; a click far from any dot finds nothing
     app._key(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0, unicode=""))
     assert app.plot_info is None
     assert not app.show_plot_info_at((app.view.rect.x + 3, app.view.rect.y + 3))
-    app.engine.world.remove_entity(aircraft.id)
+    app.host.engine.world.remove_entity(aircraft.id)
 
 
 def test_radar_sites_layer_and_site_coverage(app) -> None:
@@ -283,5 +283,5 @@ def test_data_block_keeps_clear_of_its_own_history_and_vector(app) -> None:
         assert layout.history_end is not None
         assert layout.block_rect is not None
         assert not layout.covers_own_lines(layout.block_rect)
-        app.engine.world.remove_entity(aircraft.id)
+        app.host.engine.world.remove_entity(aircraft.id)
     app.display.vector_s = 30
