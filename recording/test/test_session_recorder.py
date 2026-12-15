@@ -18,11 +18,11 @@ class LiveScheduledFeed(ScheduledFeed):
     live = True
 
 
-def record_live_session(path, ticks=30):
+def record_live_session(path, ticks=30, parts=False):
     manager = LiveTrafficManager(LiveScheduledFeed(FakeProvider([SAMPLE]), interval_s=10.0), clock=lambda: 1000.0)
     engine = SimulationEngine(world=World(), scenario=WAOScenario(live_traffic=manager))
     recorder = SessionRecorder(str(path), scenario="WAO1", seed=7, position="WAO1", controller="HUMAN",
-                               metadata={"civil_traffic": "LIVE"})
+                               metadata={"civil_traffic": "LIVE"}, parts=parts)
     engine.recorder = recorder
     for _ in range(ticks):
         engine.tick()

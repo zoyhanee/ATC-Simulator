@@ -102,7 +102,7 @@ class StateEventTracker:
         if previous is not None:
             previous.set_status("CANCELLED", event.tick)
             world.emit(SimEvent(
-                tick=event.tick, kind=EventKind.COMMAND_SUPERSEDED, sim_time=event.sim_time,
+                tick=event.tick, kind=EventKind.COMMAND_SUPERSEDED, sim_time=event.sim_time, origin="sim",
                 source=event.source, target=event.target, cause=previous.event_id,
                 data={"callsign": event.data.get("callsign"), "command": previous.command,
                       "command_id": previous.command_id, "status": "CANCELLED",
@@ -126,7 +126,7 @@ class StateEventTracker:
             return
         active.set_status("COMPLETED", tick)
         world.emit(SimEvent(
-            tick=tick, kind=EventKind.COMMAND_COMPLETED, sim_time=time, target=aircraft.callsign,
+            tick=tick, kind=EventKind.COMMAND_COMPLETED, sim_time=time, target=aircraft.callsign, origin="sim",
             cause=active.event_id, data={"callsign": aircraft.callsign, "command": active.command,
                                          "command_id": active.command_id, "status": "COMPLETED", **data},
         ))
@@ -152,7 +152,7 @@ class StateEventTracker:
             self.active.pop(key).set_status("CANCELLED", tick)
 
     def _emit(self, world, kind, tick, time, aircraft, cause=None, **data) -> None:
-        world.emit(SimEvent(tick=tick, kind=kind, sim_time=time, target=aircraft.callsign,
+        world.emit(SimEvent(tick=tick, kind=kind, sim_time=time, target=aircraft.callsign, origin="sim",
                             cause=cause, data={"callsign": aircraft.callsign, **data}))
 
     def _lateral(self, world, operations, tick, time, aircraft: Aircraft, motion: _Motion) -> None:

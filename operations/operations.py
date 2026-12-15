@@ -415,6 +415,8 @@ class Operations:
         world: World,
         kind: str,
         source: str | None = None,
+        *,
+        origin: str = "core",
         **data,
     ) -> None:
         world.emit(
@@ -424,6 +426,7 @@ class Operations:
                 sim_time=self.now,
                 source=source,
                 data=data,
+                origin=origin,
             )
         )
 

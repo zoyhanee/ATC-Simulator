@@ -75,6 +75,12 @@ class SimEvent(BaseEvent):
     # id of the event that caused this one (e.g. the command)
     cause: str | None = None
 
+    # who produced it: "core" (operations, commands, decisions, STCA)
+    # or "sim" (simulated truth: aircraft motion, separation evaluation,
+    # the ADS-B feed). Not written to the log; the recording split
+    # (recording.parts, phase 0-6a) files the event in that part.
+    origin: str = "core"
+
     def to_record(self) -> dict[str, Any]:
         record = {
             "type": "event",

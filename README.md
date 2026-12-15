@@ -457,6 +457,12 @@ python -m tools.run_headless --position WAO1 --plan plans/x.json --start 13:00  
 python -m tools.run_headless --script --seeds 1-50     # 고정 WAO1 시나리오
 ```
 
+`--parts`를 주면 로그 옆에 코어 기록(`.core.ndjson`, 실제값 없음)과 시뮬레이터 실제값 기록(`.truth.ndjson`)도 쓴다. 둘을 합치면 같은 세션 로그가 된다:
+
+```bash
+python -m recording.merge s.core.ndjson s.truth.ndjson -o s_merged.jsonl   # --check s.jsonl: 로그와 비교
+```
+
 ### 데이터셋 내보내기 (ML)
 
 세션 로그를 학습용 테이블로 바꾼다(`ml/dataset`, 설계: `docs/runtime/20_dataset_generation_engine.md`). 테이블마다 세션당 파일 하나와 `manifest.json`을 만든다.
@@ -1010,6 +1016,7 @@ operations/              # MCRC 운영 맥락
 controller/rule_based_wao.py   # 규칙 기반 WAO (기준선 에이전트)
 conflict/prediction.py         # STCA (단기 충돌 예측)
 recording/session_recorder.py  # JSONL 세션 기록
+recording/parts.py, merge.py   # 코어 기록·실제값 기록과 병합 도구
 tools/run_headless.py          # 헤드리스 실행·데이터셋 생성
 tools/build_airspace_data.py   # eAIP → kr_airspace.json
 tools/live_traffic_check.py    # 실시간 ADS-B 수신 점검

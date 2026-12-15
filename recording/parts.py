@@ -1,0 +1,408 @@
+"""
+The session record in two parts (phase 0-6a; docs/architecture/20
+5.4): what the operational core knows, and the simulator's ground truth.
+
+* CoreRecorder: the core's events (operations, commands, decisions,
+  STCA), what each track looked like to the controller ("seen"), the
+  core's flight data on it (owner, hand-off offer, MOA, identity), the
+  MOA board and the STCA alerts, the static catalog, the operational
+  part of each checkpoint and the console's notes.
+* TruthRecorder: the simulator's events (aircraft motion, separation
+  evaluation, the ADS-B feed), the true state of each aircraft and its
+  simulated data (callsign, type, nav mode, ADS-B report age), the
+  score, the aircraft of each checkpoint and the final result.
+
+recording.merge joins the two parts tick by tick into the session log
+(schema 1.5) that SessionRecorder writes; SessionRecorder itself is the
+two recorders joined live, so the merged parts and the log are the
+same, record for record (tools.golden_check checks it).
+
+A part file is JSON lines: the first line names the part and holds its
+header ({"part", "format", "header"}), every other line is a batch
+{"phase", "tick", "records"}: phase "step" (one engine tick: events,
+radar), "checkpoint" (catalog, checkpoint), "note" (a console note after
+that tick) or "footer". Part files end in .core.ndjson / .truth.ndjson,
+so the tools that read *.jsonl session logs pass them by.
+
+What still reads across the line (one process for now): the radar
+record's simulated data and the core's flight data both come from the
+engine's step.track_info (built per simulated aircraft); the core's
+checkpoint lists hand-offs per simulated aircraft; event ids
+("<tick>.<n>") come from the one World counter. Event origin is set
+where the event is made (runtime.sim_event.SimEvent.origin).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any, TextIO
+
+PART_FORMAT = 1
+CORE, TRUTH = "core", "truth"
+TRUTH_ORIGIN = "sim"          # SimEvent.origin of the simulator's events
+
+# track fields of each part (session schema 1.5)
+KINEMATICS = ("lat", "lon", "alt_ft", "hdg", "gs_kt", "vs_fpm", "cfl_ft", "sel_hdg", "fuel_min")
+CORE_TRACK = ("owner", "offered_to", "assigned_moa", "identity", "planned_moa")
+
+
+def part_paths(path: str) -> tuple[str, str]:
+    """The core and truth part files beside the session log `path`."""
+    stem = path.removesuffix(".jsonl")
+    return f"{stem}.core.ndjson", f"{stem}.truth.ndjson"
+
+
+def step_time(step) -> float:
+    observation = step.observation
+    return observation.time if observation is not None else float(step.tick)
+
+
+def _track_info(step) -> dict:
+    observation = step.observation
+    return getattr(step, "track_info", None) or (observation.tracks if observation is not None else {})
+
+
+def event_origin(event) -> str:
+    """TRUTH for the simulator's events (SimEvent.origin "sim"), CORE for every other event."""
+    return TRUTH if getattr(event, "origin", CORE) == TRUTH_ORIGIN else CORE
+
+
+# ----------------------------------------------------------------------
+# radar sweep
+# ----------------------------------------------------------------------
+
+def core_radar(step, time: float) -> dict[str, Any]:
+    """The core's half of a radar record: seen tracks, flight data, MOA board, STCA alerts."""
+    observation = step.observation
+    info_by_id = _track_info(step)
+    seen_states = observation.aircraft_states if observation is not None else {}
+    quality = observation.quality if observation is not None else {}
+    tracks = []
+    for aircraft_id in [*seen_states, *(i for i in info_by_id if i not in seen_states)]:
+        seen = seen_states.get(aircraft_id)
+        info = info_by_id.get(aircraft_id)
+        q = quality.get(aircraft_id)
+        flight_data = {key: getattr(info, key, None) for key in CORE_TRACK} if info is not None else {}
+        if seen is None and not any(value is not None for value in flight_data.values()):
+            continue                  # neither seen nor known to the core
+        track: dict[str, Any] = {"id": str(aircraft_id)}
+        if seen is not None:
+            track["seen"] = {
+                "lat": round(seen.location.latitude, 5),
+                "lon": round(seen.location.longitude, 5),
+                "alt_ft": round(seen.location.altitude),
+                "hdg": round(seen.heading, 1),
+                "gs_kt": round(seen.ground_speed, 1),
+                "vs_fpm": round(seen.vertical_speed),
+                "age_s": round(getattr(q, "age_s", 0.0), 1),
+                **({"site": q.site} if getattr(q, "site", None) else {}),
+            }
+        track.update(flight_data)
+        tracks.append(track)
+
+    moas = []
+    alerts = []
+    if observation is not None:
+        for status in observation.moa_status.values():
+            moas.append({
+                "moa": status.moa_id,
+                "active": status.active,
+                "occupant": status.occupant,
+                "release_time": status.expected_release_time,
+                "reserved_by": status.reserved_by,
+            })
+        for alert in observation.alerts:
+            alerts.append({
+                "ids": [str(alert.first_aircraft_id), str(alert.second_aircraft_id)],
+                "time_to_los_s": round(alert.time_to_los_s),
+                "cpa_nm": round(alert.cpa_distance_nm, 2),
+            })
+    return {"type": "radar", "tick": step.tick, "time": round(time, 3), "tracks": tracks,
+            "moas": moas, "alerts": alerts}
+
+
+def truth_radar(step, time: float) -> dict[str, Any]:
+    """The simulator's half of a radar record: every aircraft's true state and simulated data, the score."""
+    info_by_id = _track_info(step)
+    tracks = []
+    for aircraft_id, state in step.aircraft_states.items():
+        info = info_by_id.get(aircraft_id)
+        track: dict[str, Any] = {"id": str(aircraft_id)}
+        source = getattr(info, "track_source", "SIM")
+        if info is not None:
+            track.update({
+                "src": source,
+                "callsign": getattr(info, "callsign", str(aircraft_id)[:8]),
+                "category": getattr(info, "category", None),
+                "type": getattr(info, "aircraft_type", None),
+                "nav_mode": getattr(info, "nav_mode", None),
+                "destination": getattr(info, "destination", None),
+            })
+        track.update({
+            "lat": round(state.location.latitude, 5),
+            "lon": round(state.location.longitude, 5),
+            "alt_ft": round(state.location.altitude),
+            "hdg": round(state.heading, 1),
+            "gs_kt": round(state.ground_speed, 1),
+            "vs_fpm": round(state.vertical_speed),
+            "cfl_ft": state.target_altitude,
+            "sel_hdg": state.target_heading,
+            "fuel_min": round(state.fuel_minutes, 1) if state.fuel_minutes is not None else None,
+        })
+        if source == "ADSB":
+            # the truth above is dead reckoning for rpt_age_s seconds
+            # since the last real report (labels: LIVE_TRAFFIC_SNAPSHOT)
+            report_time = getattr(info, "report_time", None)
+            track["hex"] = getattr(info, "adsb_hex", None)
+            track["rpt_age_s"] = None if report_time is None else round(max(0.0, time - report_time), 1)
+        tracks.append(track)
+    score = step.score_result.current_score if step.score_result else None
+    record = {"type": "radar", "tick": step.tick, "time": round(time, 3), "score": score, "tracks": tracks}
+    # simulated callsigns of info without an aircraft (an STCA alert may still name it)
+    others = {str(i): getattr(info, "callsign", None) for i, info in info_by_id.items()
+              if i not in step.aircraft_states}
+    if others:
+        record["callsigns"] = others
+    return record
+
+
+# ----------------------------------------------------------------------
+# checkpoint and catalog
+# ----------------------------------------------------------------------
+
+def truth_checkpoint(engine) -> dict[str, Any]:
+    """The aircraft of a checkpoint (true state, targets, modes)."""
+    aircraft = []
+    for a in engine.world.aircraft():
+        s = a.state
+        navigation = getattr(a, "navigation", None)
+        fix = None
+        if navigation is not None and hasattr(navigation, "current_leg") and not navigation.completed():
+            leg = navigation.current_leg()
+            fix = getattr(getattr(leg, "end", None), "identifier", None) if leg is not None else None
+        aircraft.append({
+            "id": str(a.id),
+            "callsign": a.callsign,
+            "type": a.aircraft_type,
+            "category": a.category.value,
+            "formation": a.formation_size,
+            "lat": round(s.location.latitude, 6),
+            "lon": round(s.location.longitude, 6),
+            "alt_ft": round(s.location.altitude, 1),
+            "hdg": round(s.heading, 2),
+            "gs_kt": round(s.ground_speed, 2),
+            "vs_fpm": round(s.vertical_speed, 1),
+            "target_hdg": s.target_heading,
+            "target_alt": s.target_altitude,
+            "target_spd": None if s.target_speed is None else round(s.target_speed, 2),
+            "target_mach": s.target_mach,
+            "cruise_speed": s.cruise_speed,
+            "turn_direction": s.turn_direction,
+            "nav_mode": a.nav_mode.value,
+            "nav_fix": fix,
+            "hold_fix": a.holding.fix_id if getattr(a, "holding", None) else None,
+            "fuel_min": None if s.fuel_minutes is None else round(s.fuel_minutes, 2),
+        })
+    return {"type": "checkpoint", "tick": engine.clock.tick, "time": round(engine.time, 3), "aircraft": aircraft}
+
+
+def core_checkpoint(engine) -> dict[str, Any]:
+    """The operational state of a checkpoint (hand-offs, sorties, MOA board ...), flights, relationships."""
+    world = engine.world
+    operations = world.operations
+    ops = None
+    if operations is not None:
+        ops = {
+            "trainee_position": operations.trainee_position,
+            "handoff": {
+                operations.callsign_for(a.id): {
+                    "owner": operations.handoff.owner(a.id),
+                    "offered_to": operations.handoff.offered_to(a.id),
+                }
+                for a in world.aircraft()
+            },
+            "sorties": {
+                c: {"status": s.status.value, "assigned_moa": s.assigned_moa, "cdcm": s.cdcm_code}
+                for c, s in operations.sorties.items()
+            },
+            "commits": {
+                operations.callsign_for(a): operations.callsign_for(t) for a, t in operations.commits.items()
+            },
+            "moa_board": {
+                m: {"occupant": st.occupant, "release_time": st.expected_release_time,
+                    "reserved_by": st.reserved_by, "active": st.active}
+                for m, st in operations.board.snapshot().items()
+            },
+            "identities": {operations.callsign_for(i): c for i, c in operations.identities.items()},
+            "runways": {
+                b: {"active": r.active.label if r.active else None, "manual": r.manual, "wind": r.wind.label()}
+                for b, r in operations.runways.items()
+            },
+        }
+    graph = world.relationships
+    if operations is not None:
+        graph.update(engine)
+    return {
+        "type": "checkpoint",
+        "tick": engine.clock.tick,
+        "time": round(engine.time, 3),
+        "operations": ops,
+        "flights": world.catalog.flight_records(),
+        "relationships": graph.records(static=False),
+    }
+
+
+def catalog_record(engine) -> dict[str, Any]:
+    """Static entities and structural relationships (written once)."""
+    world = engine.world
+    return {
+        "type": "catalog",
+        "tick": engine.clock.tick,
+        "time": round(engine.time, 3),
+        "entities": world.catalog.static_records(),
+        "relationships": world.relationships.records(static=True),
+    }
+
+
+# ----------------------------------------------------------------------
+# the recorders
+# ----------------------------------------------------------------------
+
+class _PartRecorder:
+    """Cadence and the part file (optional: without a path, it only returns its records)."""
+
+    part = ""
+
+    def __init__(self, path: str | None, *, header: dict[str, Any], radar_interval_s: float,
+                 checkpoint_interval_s: float) -> None:
+        self.path = path
+        self.radar_interval_s = radar_interval_s
+        self.checkpoint_interval_s = checkpoint_interval_s
+        self._next_radar = 0.0
+        self._next_checkpoint = 0.0
+        self.tick = -1                    # last engine tick recorded
+        self._file: TextIO | None = None
+        if path is not None:
+            directory = os.path.dirname(path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            self._file = open(path, "w", encoding="utf-8")  # noqa: SIM115 - open for the session, closed in close()
+            self._line({"part": self.part, "format": PART_FORMAT, "header": header})
+
+    def _line(self, value: dict[str, Any]) -> None:
+        if self._file is not None:
+            self._file.write(json.dumps(value, ensure_ascii=False, default=str))
+            self._file.write("\n")
+
+    def _batch(self, phase: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if records:
+            self._line({"phase": phase, "tick": self.tick, "records": records})
+            if phase != "step" and self._file is not None:
+                self._file.flush()        # a killed session still merges up to here (merge --partial)
+        return records
+
+    def _events(self, step) -> list[dict[str, Any]]:
+        records = []
+        for event in step.events:
+            to_record = getattr(event, "to_record", None)
+            if callable(to_record) and event_origin(event) == self.part:
+                records.append(to_record())
+        return records
+
+    def _radar_due(self, time: float) -> bool:
+        if time + 1e-9 < self._next_radar:
+            return False
+        self._next_radar = time + self.radar_interval_s
+        return True
+
+    def _checkpoint_due(self, engine) -> bool:
+        if engine.time + 1e-9 < self._next_checkpoint:
+            return False
+        self._next_checkpoint = engine.time + self.checkpoint_interval_s
+        return True
+
+    def _close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+
+
+class CoreRecorder(_PartRecorder):
+    """What the operational core knows and did (no ground truth)."""
+
+    part = CORE
+
+    def __init__(self, path: str | None, *, header: dict[str, Any], radar_interval_s: float = 4.0,
+                 checkpoint_interval_s: float = 300.0) -> None:
+        super().__init__(path, header=header, radar_interval_s=radar_interval_s,
+                         checkpoint_interval_s=checkpoint_interval_s)
+        self._catalog_written = False
+
+    def __call__(self, step) -> list[dict[str, Any]]:
+        self.tick = step.tick
+        records = self._events(step)
+        time = step_time(step)
+        if self._radar_due(time):
+            records.append(core_radar(step, time))
+        return self._batch("step", records)
+
+    def maybe_checkpoint(self, engine) -> list[dict[str, Any]]:
+        if not self._checkpoint_due(engine):
+            return []
+        records = []
+        if not self._catalog_written and engine.world.catalog.built:
+            self._catalog_written = True
+            records.append(catalog_record(engine))
+        records.append(core_checkpoint(engine))
+        return self._batch("checkpoint", records)
+
+    def note(self, kind: str, time: float, **data: Any) -> list[dict[str, Any]]:
+        """A console / session annotation (e.g. AI toggled), after the last recorded tick."""
+        return self._batch("note", [{"type": "note", "time": round(time, 3), "kind": kind, "data": data}])
+
+    def close(self, result: Any | None = None) -> list[dict[str, Any]]:
+        self._close()
+        return []
+
+
+class TruthRecorder(_PartRecorder):
+    """The simulator's ground truth and the session result."""
+
+    part = TRUTH
+
+    def __init__(self, path: str | None, *, header: dict[str, Any], radar_interval_s: float = 4.0,
+                 checkpoint_interval_s: float = 300.0) -> None:
+        super().__init__(path, header=header, radar_interval_s=radar_interval_s,
+                         checkpoint_interval_s=checkpoint_interval_s)
+
+    def __call__(self, step) -> list[dict[str, Any]]:
+        self.tick = step.tick
+        records = self._events(step)
+        time = step_time(step)
+        if self._radar_due(time):
+            records.append(truth_radar(step, time))
+        return self._batch("step", records)
+
+    def maybe_checkpoint(self, engine) -> list[dict[str, Any]]:
+        if not self._checkpoint_due(engine):
+            return []
+        return self._batch("checkpoint", [truth_checkpoint(engine)])
+
+    def close(self, result: Any | None = None) -> list[dict[str, Any]]:
+        records = []
+        if result is not None:
+            records = self._batch("footer", [{
+                "type": "footer",
+                "final_score": getattr(result, "final_score", None),
+                "completed": getattr(result, "completed", None),
+                "success": getattr(result, "success", None),
+                "reason": getattr(result, "reason", None),
+            }])
+        self._close()
+        return records
+
+
+def truth_header(header: dict[str, Any]) -> dict[str, Any]:
+    """The truth part's header: enough to pair it with its core part."""
+    return {key: header.get(key) for key in ("schema_version", "scenario", "seed", "created_utc")}

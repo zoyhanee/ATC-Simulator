@@ -59,6 +59,7 @@ class SeparationEvaluation:
                     tick=tick,
                     kind=EventKind.LOSS_OF_SEPARATION,
                     sim_time=time,
+                    origin="sim",
                     data={
                         "callsigns": pair_callsigns(world, pair),
                         "horizontal_nm": round(
@@ -77,6 +78,7 @@ class SeparationEvaluation:
                     tick=tick,
                     kind=EventKind.SEPARATION_RESTORED,
                     sim_time=time,
+                    origin="sim",
                     data={"callsigns": pair_callsigns(world, pair)},
                 )
             )

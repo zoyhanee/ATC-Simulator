@@ -137,6 +137,7 @@ class LiveTrafficManager:
                 world,
                 EventKind.LIVE_TRAFFIC_SNAPSHOT,
                 source=ADSB_SOURCE,
+                origin="sim",
                 provider=snapshot.source,
                 fetched_at=round(snapshot.fetched_at, 3),
                 delay_s=delay,
@@ -184,6 +185,7 @@ class LiveTrafficManager:
                 world,
                 EventKind.AIRCRAFT_SPAWNED,
                 source=ADSB_SOURCE,
+                origin="sim",
                 callsign=callsign,
                 category="CIVIL",
                 aircraft_type=report.aircraft_type,
@@ -227,6 +229,7 @@ class LiveTrafficManager:
                 world,
                 EventKind.AIRCRAFT_REMOVED,
                 source=ADSB_SOURCE,
+                origin="sim",
                 callsign=getattr(aircraft, "callsign", hex_id),
                 reason="ADS-B track lost",
             )

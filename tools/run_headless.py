@@ -63,7 +63,7 @@ def make_scenario(args, seed: int):
 
 def run(args, seed: int, out: str | None, verbose: bool = True):
     for option, default in (("civil", None), ("civil_start", 0.0), ("no_separation", False),
-                            ("encounters", False), ("scoring", False)):
+                            ("encounters", False), ("scoring", False), ("parts", False)):
         if not hasattr(args, option):     # callers built before these options
             setattr(args, option, default)
     scenario, name = make_scenario(args, seed)
@@ -89,6 +89,7 @@ def run(args, seed: int, out: str | None, verbose: bool = True):
                 "agent": {"name": "RuleBasedWAO", "resolve_conflicts": not args.no_separation},
                 "scoring": args.scoring,
             },
+            parts=args.parts,
         )
         engine.recorder = recorder
 
@@ -123,6 +124,8 @@ def main() -> None:
     parser.add_argument("--encounters", action="store_true",
                         help="a converging civil flight for each trainee sortie in transit (sim.encounters)")
     parser.add_argument("--scoring", action="store_true", help="keep the score (off by default)")
+    parser.add_argument("--parts", action="store_true",
+                        help="also write the core and truth parts of the log (recording.merge joins them)")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--seeds", type=str, default=None, help="range, e.g. 1-20")
     parser.add_argument("--out", type=str, default=None)

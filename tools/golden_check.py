@@ -72,7 +72,7 @@ def _replay_case(log: str, out: str) -> dict:
     header = session.header
     engine.recorder = SessionRecorder(
         out, scenario=session.scenario_name, seed=header.get("seed"), position=header.get("position"),
-        controller=f"REPLAY:{header.get('controller')}", metadata=header.get("metadata"),
+        controller=f"REPLAY:{header.get('controller')}", metadata=header.get("metadata"), parts=True,
     )
     while not engine.is_finished():
         session.step()
@@ -91,7 +91,7 @@ def _headless_case(case: dict, out: str) -> dict:
         start=case.get("start", "09:00"),
         duration=case.get("duration", 60.0), script=case.get("script", False), plan=None, observation="RADAR_NET",
         civil=civil, civil_start=0.0, no_separation=case.get("no_separation", False),
-        encounters=case.get("encounters", False), scoring=False,
+        encounters=case.get("encounters", False), scoring=False, parts=True,
     )
     result = run(args, case["seed"], out, verbose=False)
     return {"success": result.success}
@@ -114,13 +114,45 @@ def _run_case(case: dict, out_dir: str) -> dict:
     start = time.perf_counter()
     try:
         info = _replay_case(case["log"], part) if "log" in case else _headless_case(case, part)
+        info["parts"] = _check_parts(part, out)
         os.replace(part, out)
         status = {"status": "ok", **info}
     except Exception as exc:  # recorded, compared like any other outcome
         status = {"status": "error", "error": f"{type(exc).__name__}: {exc}",
                   "trace": traceback.format_exc(limit=3)}
+        _remove_parts(part)
     status["seconds"] = round(time.perf_counter() - start, 1)
     return {"name": case["name"], **status}
+
+
+def _check_parts(log: str, out: str) -> str:
+    """
+    The core and truth parts (phase 0-6a) merged back: the same log,
+    record for record? Identical parts are removed; others are kept
+    beside the case's log (`out`) to look at.
+    """
+    from recording.merge import MergeError, first_difference
+    from recording.parts import part_paths
+
+    paths = part_paths(log)
+    try:
+        diff = first_difference(*paths, log)
+    except MergeError as exc:
+        diff = f"merge error: {exc}"
+    for path, kept in zip(paths, part_paths(out), strict=True):
+        if diff is None:
+            os.remove(path)
+        else:
+            os.replace(path, kept)
+    return "identical" if diff is None else f"different: {diff}"
+
+
+def _remove_parts(log: str) -> None:
+    from recording.parts import part_paths
+
+    for path in part_paths(log):
+        if os.path.exists(path):
+            os.remove(path)
 
 
 def cases(logs_dir: str) -> list[dict]:
@@ -160,11 +192,13 @@ def record(out_dir: str, logs_dir: str, workers: int) -> None:
             r = future.result()
             log.write(json.dumps(r) + "\n")
             log.flush()
-            print(f"{r['status']:5s} {r['seconds']:7.1f}s {r['name']}" + (f"  {r['error']}" if r.get("error") else ""),
-                  flush=True)
+            print(f"{r['status']:5s} {r['seconds']:7.1f}s {r['name']}" + (f"  {r['error']}" if r.get("error") else "")
+                  + (f"  parts {r['parts']}" if r.get("parts", "identical") != "identical" else ""), flush=True)
     results = manifest(out_dir)
     ok = sum(r["status"] == "ok" for r in results.values())
-    print(f"{ok}/{len(results)} cases ran ({len(cases(logs_dir))} defined), logs in {out_dir}")
+    parts = sum(r.get("parts") == "identical" for r in results.values())
+    print(f"{ok}/{len(results)} cases ran ({len(cases(logs_dir))} defined), logs in {out_dir}; "
+          f"core + truth parts merged to the same log: {parts}/{ok}")
 
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -245,6 +279,8 @@ def compare(dir_a: str, dir_b: str) -> int:
             same += 1
             continue
         diff = _first_difference(Path(dir_a, name + ".jsonl"), Path(dir_b, name + ".jsonl"))
+        if diff is None and b.get("parts", "identical") != "identical":
+            diff = f"core + truth parts merged: {b['parts']}"      # phase 0-6a (B's own logs)
         if diff is None:
             same += 1
         else:
