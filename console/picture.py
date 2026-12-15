@@ -21,8 +21,8 @@ again). Radar sites, the day plan and the bases' runways are kept until
 withdrawn (disposed) or replaced: they are published once per session. Session, radar sites and day plan reach a console started later
 too (TRANSIENT_LOCAL on DDS, `topics.LATCHED` in process).
 
-Kept from the messages (phase 0-4b3): the flights whose strip ended this
-session (`ended`: no longer managed, e.g. landed), and the start of each
+Kept from the messages: the flights that ended (`ended`, FlightEnded, 0-4d3: no longer
+managed, e.g. landed; kept like the day plan until withdrawn), and the start of each
 MOA occupant's reported extension (`moa_delays`, from the core's
 MOA_DELAY_REPORTED events: the planned release before the first delay).
 """
@@ -34,6 +34,18 @@ from collections import deque
 from dataclasses import dataclass
 
 from bus import Disposed, topics, v1
+
+
+def sent_ns(message) -> int | None:
+    """
+    When a DDS sample was written (its source timestamp, ns); None on the in-process bus.
+    All of a session's writers live in the simulator's process, so their times compare.
+    """
+
+    info = getattr(message, "sample_info", None)
+    return info.source_timestamp if info is not None else None
+
+MAX_BATCHES = 256               # track batches kept for take_batches (a console that does not take them)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +99,7 @@ class ConsolePicture:
         self._time = bus.reader(topics.TIME)
         self._tracks = bus.reader(topics.SYSTEM_TRACKS)
         self._strips = bus.reader(topics.FLIGHT_STRIPS)
+        self._ended = bus.reader(topics.FLIGHT_ENDED)
         self._moas = bus.reader(topics.MOA_BOARD)
         self._aerodromes = bus.reader(topics.AERODROMES)
         self._alerts = bus.reader(topics.STCA)
@@ -94,6 +107,7 @@ class ConsolePicture:
         self.session: v1.SessionInfo | None = None
         # SessionInfo arrivals: a reload can publish the same session id again (SimulatorHost)
         self.sessions = 0
+        self.session_ns: int | None = None      # when the session's SessionInfo was written (DDS)
         self.config: dict = {}
         self.sensors: dict[tuple[int, int], v1.SensorStatus] = {}
         # the day plan, like the radar sites, outlives a SessionInfo: it is published once per
@@ -101,6 +115,9 @@ class ConsolePicture:
         self.plans: dict[str, v1.PlannedFlight] = {}
         # the bases' runways (0-4d) too: every session publishes all of them again
         self.aerodromes: dict[str, v1.AerodromeState] = {}
+        # the flights that ended (FlightEnded, 0-4d3): kept like the plan, withdrawn with the session
+        # (a strip ends with its flight, so a console that joins later learns of the end only so)
+        self.ended: set[str] = set()
         self.event_limit = event_limit
         self._clear_session()
 
@@ -110,13 +127,20 @@ class ConsolePicture:
         self.tracks: dict[int, ConsoleTrack] = {}
         self._by_callsign: dict[str, ConsoleTrack] = {}
         self.strips: dict[str, v1.FlightStrip] = {}
-        self.ended: set[str] = set()
+        # the track batches since the last take_batches (one per tick: the track history, 0-4d3)
+        self._batches: list[tuple[float, list[ConsoleTrack]]] = []
         self.moa_delays: dict[str, float] = {}
         self.moas: dict[str, v1.MoaState] = {}
         self.alerts: dict[str, v1.StcaAlert] = {}
         self.events: deque[v1.Event] = deque(maxlen=self.event_limit)
         # events not yet taken by the console's event line (take_events)
         self._arrived: deque[v1.Event] = deque(maxlen=self.event_limit)
+
+    def close(self) -> None:
+        """Stop reading (a console that closes on a bus that others go on using)."""
+        for reader in (self._session, self._sensors, self._plans, self._time, self._tracks, self._strips,
+                       self._ended, self._moas, self._aerodromes, self._alerts, self._events):
+            reader.close()
 
     # -- reading -------------------------------------------------------------
 
@@ -129,6 +153,9 @@ class ConsolePicture:
                 continue
             self.session = message
             self.sessions += 1
+            # on DDS the console's queues (and a late reader's history) may still hold the old
+            # session's tracks, time and events: those written before this SessionInfo are dropped
+            self.session_ns = sent_ns(message)
             self.config = json.loads(message.config_json or "{}")
             self._clear_session()
             changed = True
@@ -143,24 +170,34 @@ class ConsolePicture:
         for message in strips:
             if isinstance(message, Disposed):
                 self.strips.pop(message.message.callsign, None)
-                self.ended.add(message.message.callsign)
             else:
                 self.strips[message.callsign] = message
-                self.ended.discard(message.callsign)
         changed |= bool(strips)
+        for message in self._ended.take():
+            if isinstance(message, Disposed):
+                self.ended.discard(message.message.callsign)
+            else:
+                self.ended.add(message.callsign)
+            changed = True
         changed |= self._keyed(self._moas, self.moas, lambda m: m.moa_id)
         changed |= self._keyed(self._alerts, self.alerts, lambda m: m.pair_id)
         changed |= self._keyed(self._aerodromes, self.aerodromes, lambda m: m.base_id)
-        batches = self._tracks.take()
+        batches = self._current(self._tracks.take())
         if batches:
-            # each batch holds every system track of its tick
-            self.tracks = {track.track_number: track for track in tracks_of(batches[-1])}
+            # each batch holds every system track of its tick; a console in another process may get
+            # several at once, all kept for the track history (take_batches)
+            rows = [tracks_of(batch) for batch in batches]
+            self._batches.extend((batch.stamp.time_s, tracks) for batch, tracks in zip(batches, rows, strict=True))
+            del self._batches[:-MAX_BATCHES]
+            self.tracks = {track.track_number: track for track in rows[-1]}
+            # the time of the tracks: a console that joins later (TimeSync is not kept) has it at once
+            self._advance(batches[-1].stamp)
             self._by_callsign = {track.callsign: track for track in self.tracks.values() if track.callsign}
             changed = True
-        for message in self._time.take():
-            self.tick, self.time_s = message.stamp.tick, message.stamp.time_s
+        for message in self._current(self._time.take()):
+            self._advance(message.stamp)
             changed = True
-        events = self._events.take()
+        events = self._current(self._events.take())
         self.events.extend(events)
         self._arrived.extend(events)
         for event in events:
@@ -170,6 +207,19 @@ class ConsolePicture:
                 if occupant and isinstance(previous, (int, float)):
                     self.moa_delays.setdefault(occupant, float(previous))
         return changed or bool(events)
+
+    def _current(self, messages: list) -> list:
+        """
+        The samples of the current session (the old session's leftovers dropped, DDS only). These
+        topics have no key: an instance DDS calls ended (its writer gone) carries nothing new.
+        """
+        since = self.session_ns
+        return [message for message in messages if not isinstance(message, Disposed)
+                and (since is None or (sent_ns(message) or since) >= since)]
+
+    def _advance(self, stamp: v1.Stamp) -> None:
+        if stamp.tick >= self.tick:
+            self.tick, self.time_s = stamp.tick, stamp.time_s
 
     @staticmethod
     def _keyed(reader, store: dict, key) -> bool:
@@ -203,6 +253,11 @@ class ConsolePicture:
         events = list(self._arrived)
         self._arrived.clear()
         return events
+
+    def take_batches(self) -> list[tuple[float, list[ConsoleTrack]]]:
+        """The track batches that arrived since the last call, in order: (session time, tracks)."""
+        batches, self._batches = self._batches, []
+        return batches
 
     def track_of(self, callsign: str) -> ConsoleTrack | None:
         return self._by_callsign.get(callsign)

@@ -19,6 +19,7 @@ from atc.v1 import (  # noqa: E402  (generated)
     Event, EventCategory, FixRef, FlightKind, FlightStatus, FlightStrip, Category, HeadingParams, HoldParams,
     AerodromeState, MoaState, NavMode, SessionInfo, SystemMode, NoParams, Objective, Origin, PlannedFlight, PlotBatch, ReassignMoaParams, RoutePoint, Stamp,
     StcaAlert, AiNote, InstructorPicture, LiveLevel, SimControl, SimControlKind, SimRunState, SimStatus,
+    SimSetup, FlightEnded,
     TruthPair, TruthRoute,
     SetIdentityParams, SystemTrackBatch, TurnDirection,
 )
@@ -116,7 +117,9 @@ def samples() -> dict:
                                scenario="WAO6", replay=False, traffic="LIVE", ai_available=True, ai_enabled=False,
                                recording=True, scoring=False, live_level=LiveLevel.LIVE_STALE,
                                live_status="ADS-B 41 ac 35s", last_request_id="console.7", last_request_ok=False,
-                               last_request_note="base NOWHERE", setup_json='{"scenario": "WAO6"}'),
+                               last_request_note="base NOWHERE"),
+        "SimSetup": SimSetup(host="sim", setup_json='{"scenario": "WAO6"}'),
+        "FlightEnded": FlightEnded(callsign="FALCON A", time_s=5400.0),
         "InstructorPicture": InstructorPicture(
             stamp=S, los=[TruthPair(first="FALCON A", second="KAL123")],
             routes=[TruthRoute(callsign="FALCON A", lat_deg=[37.1, 37.4], lon_deg=[128.2, 128.9], holding=True,

@@ -4,10 +4,13 @@ core's own state tick by tick.
 """
 
 import ast
+from dataclasses import fields, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from bus import topics, v1
 from console.picture import ConsolePicture
 from controller.rule_based_wao import RuleBasedWAO
 from operations.flight_data import moa_state, strip_for
@@ -131,10 +134,10 @@ def test_the_console_imports_nothing_but_the_bus() -> None:
     for path in (ROOT / "console").glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                allowed = node.module.split(".")[0] in {"bus", "__future__", "json", "collections", "dataclasses", "functools", "typing"}
+                allowed = node.module.split(".")[0] in {"bus", "console", "__future__", "json", "collections", "dataclasses", "functools", "typing"}
                 assert allowed or node.module in STATIC, (path.name, node.module)
             elif isinstance(node, ast.Import):
-                assert all(a.name.split(".")[0] in {"json", "math", "secrets"} for a in node.names), path.name
+                assert all(a.name.split(".")[0] in {"json", "math", "secrets", "time"} for a in node.names), path.name
 
 
 def test_the_strip_of_an_ended_flight_leaves_the_picture() -> None:
@@ -151,6 +154,15 @@ def test_the_strip_of_an_ended_flight_leaves_the_picture() -> None:
 
     assert "FALCON01" not in picture.strips
     assert ops.flight_data.disposed == 1
+    # its end stays for a console that joins later (FlightEnded, 0-4d3): no strip, yet not to come
+    assert "FALCON01" in picture.ended
+    late = ConsolePicture(engine.bus)
+    late.update()
+    assert "FALCON01" in late.ended and "FALCON01" not in late.strips
+    # the session's end withdraws it
+    engine.close()
+    picture.update()
+    assert "FALCON01" not in picture.ended
 
 
 def test_an_ideal_picture_publishes_system_tracks_too() -> None:
@@ -173,3 +185,47 @@ def test_an_ideal_picture_publishes_system_tracks_too() -> None:
     engine.tick()
     picture.update()
     assert all(numbers[t.callsign] == t.track_number for t in picture.tracks.values() if t.callsign in numbers)
+
+
+class _Queue:
+    """A reader holding given samples (as a DDS reader's queue would)."""
+
+    def __init__(self, samples: list) -> None:
+        self.samples = samples
+
+    def take(self) -> list:
+        samples, self.samples = self.samples, []
+        return samples
+
+    def close(self) -> None:
+        self.samples = []
+
+
+def _written(message, ns: int):
+    message.sample_info = SimpleNamespace(source_timestamp=ns)    # as DDS gives it
+    return message
+
+
+def test_the_old_sessions_leftovers_are_dropped() -> None:
+    # 0-4d3, DDS: a load while the console's queues still hold the old session's tracks, time and
+    # events (or a late console reading their history): what was written before the new
+    # SessionInfo is not the new session's
+    engine = drill_engine()
+    readers = {topic: engine.bus.reader(topic) for topic in (topics.SYSTEM_TRACKS, topics.TIME, topics.EVENTS)}
+    session = engine.bus.reader(topics.SESSION).take()[-1]
+    for _ in range(70):
+        engine.tick()
+    batch, sync, events = (readers[topics.SYSTEM_TRACKS].take()[-1], readers[topics.TIME].take()[-1],
+                           readers[topics.EVENTS].take())
+    assert batch.stamp.tick == 70 and batch.track_number and events
+    engine.close()
+    picture = ConsolePicture(engine.bus)
+    new_batch = replace(batch, stamp=v1.Stamp(tick=1, time_s=1.0),
+                        **{f.name: [] for f in fields(batch) if f.name != "stamp"})   # no tracks yet
+    picture._session = _Queue([_written(session, 200)])
+    picture._tracks = _Queue([_written(batch, 100), _written(new_batch, 300)])
+    picture._time = _Queue([_written(sync, 150)])
+    picture._events = _Queue([_written(event, 120) for event in events])
+    picture.update()
+    assert picture.tick == 1 and not picture.tracks and not picture.events
+    assert [time_s for time_s, _tracks in picture.take_batches()] == [1.0]

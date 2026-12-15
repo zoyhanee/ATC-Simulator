@@ -305,6 +305,13 @@ module v1 {
     boolean       identity_manual;   // 수동 식별 (자동 식별이 멈춤, 0-4d)
   };
 
+  // 끝난 비행 (0-4d3). 스트립은 비행이 끝나면 사라지므로, 늦게 붙은 콘솔이 끝난 출격과
+  // 아직 시작하지 않은 출격을 가르도록 끝난 비행마다 한 인스턴스를 세션 끝까지 남긴다.
+  @appendable struct FlightEnded {
+    @key Callsign callsign;
+    Seconds       time_s;            // 코어가 끝을 발행한 세션 시각
+  };
+
   // 기지의 사용 활주로와 지상풍 (기지마다 한 인스턴스, 바뀔 때만, 0-4d).
   // 활주로 방향의 모양은 콘솔이 같은 차트 자료에서 이름(active_runway)으로 찾는다.
   @appendable struct AerodromeState {
@@ -536,7 +543,13 @@ module v1 {
     Id          last_request_id;        // 마지막으로 처리한 SimControl
     boolean     last_request_ok;
     string<64>  last_request_note;      // 거절 이유
-    string      setup_json;             // 지금 세션의 설정 (설정 화면의 처음 값)
+  };
+
+  // 지금 세션의 설정: 설정 화면의 처음 값 (시뮬레이터마다 한 인스턴스, 적재·AI 전환 때만,
+  // TRANSIENT_LOCAL, 0-4d3). 하루 계획 전체를 담아 커서 SimStatus와 따로 보낸다.
+  @appendable struct SimSetup {
+    @key string<24> host;
+    string      setup_json;
   };
 
   @appendable struct TruthPair { Callsign first; Callsign second; };

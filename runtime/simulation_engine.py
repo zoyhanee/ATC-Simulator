@@ -446,14 +446,15 @@ class SimulationEngine:
         flight_data = getattr(operations, "flight_data", None)
         if flight_data is not None:
             # the session's strips and MOA states end with it (phase 0-4)
-            flight_data.withdraw(self.bus, keep=(topics.AERODROMES,))
+            flight_data.withdraw(self.bus, keep=(topics.AERODROMES, topics.FLIGHT_ENDED))
         # undelivered messages of the old session go; the new session's readers start empty
         self.bus.clear()
         # its day plan too (phase 0-4b3), after the clear: a console keeps the plan across a
         # SessionInfo (it may come first on DDS), so the disposes must reach it
         self.day_plan.withdraw(self.bus)
         if flight_data is not None:
-            flight_data.withdraw(self.bus)       # and the runways (0-4d), kept across a SessionInfo like the plan
+            # and the runways (0-4d) and the ended flights (0-4d3), kept across a SessionInfo like the plan
+            flight_data.withdraw(self.bus)
 
     def close(self) -> None:
         """

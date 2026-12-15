@@ -33,6 +33,7 @@
 | `atc_v1_flight_strips` | FlightStrip | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | callsign |
 | `atc_v1_moa_board` | MoaState | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | moa_id |
 | `atc_v1_aerodromes` | AerodromeState | 코어 → 화면 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | base_id |
+| `atc_v1_flight_ended` | FlightEnded | 코어 → 화면 (끝난 편조, 늦게 붙은 콘솔용) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | callsign |
 | `atc_v1_stca` | StcaAlert | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | pair_id |
 | `atc_v1_events` | Event | 코어 → 녹화·화면 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 200 | — |
 | `atc_v1_command_state` | CommandState | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | command_id |
@@ -41,6 +42,7 @@
 | `atc_v1_clearance` | ClearanceIssued | 코어 → 시뮬레이터 (훈련 전용) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_sim_control` | SimControl | 콘솔(교관·훈련 진행) → 시뮬레이터 (훈련 전용) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_sim_status` | SimStatus | 시뮬레이터 → 콘솔 (훈련 전용) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 8 | host |
+| `atc_v1_sim_setup` | SimSetup | 시뮬레이터 → 콘솔 (세션 설정 JSON, 훈련 전용) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | host |
 | `atc_v1_instructor` | InstructorPicture | 시뮬레이터 → 교관 화면 (훈련 전용, 읽는 쪽이 있을 때만) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | — |
 
 * **TRANSIENT_LOCAL**: 화면이 나중에 접속하거나 재시작해도 현재 스트립·MOA·경보·최근 이벤트 200건을 바로 받는다. 비교 시험에서 MOA 40개를 별도 요청 없이 24 ms 만에 받았다.
@@ -83,7 +85,7 @@ DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 그래�
 | 명령의 `origin`·`decision_id` | `ControlInput.agent`·`ControlInput.decision_ref` |
 | `runtime.command_registry.CommandRecord` | `CommandState`, `ControlResult` |
 | `runtime.sim_event.SimEvent` | `Event` (`data`는 JSON 문자열 그대로) |
-| 콘솔의 정지·배속·재시작·시나리오 적재, 교관의 활주로·바람·AI·민항 전환, 녹화 메모 | `SimControl` → `SimStatus` (요청 번호와 결과, 0-4d2) |
+| 콘솔의 정지·배속·재시작·시나리오 적재, 교관의 활주로·바람·AI·민항 전환, 녹화 메모 | `SimControl` → `SimStatus` (요청 번호와 결과, 0-4d2), 세션 설정은 `SimSetup` (0-4d3) |
 | 교관 화면의 실제 LOS 쌍·항공기 자체 경로·점수·AI 판단 이유 | `InstructorPicture` (시뮬레이터의 실제값, 훈련생 화면에는 없음) |
 | `operations.day_plan` 편조 | `PlannedFlight` |
 | 상대 포지션 모의(출발관제·항공통제사·ACC), 지연 보고 | `Coordination` |

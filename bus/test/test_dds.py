@@ -61,6 +61,25 @@ def test_keyed_instances_keep_the_latest_and_end_with_disposed() -> None:
     assert late.take() == []
 
 
+def test_a_writer_that_goes_ends_nothing_on_a_topic_with_no_key() -> None:
+    # 0-4d3: a console that closes deletes its SimControl writer; the simulator reads on
+    import time
+
+    simulator = DdsBus()
+    reader = simulator.reader(topics.COORDINATION)
+    console = DdsBus(partition=simulator.partition)
+    console.publish(topics.COORDINATION, offer(1))
+    deadline = time.monotonic() + 5.0
+    got: list = []
+    while not got and time.monotonic() < deadline:
+        got = reader.take()
+    assert [m.callsign for m in got] == ["C1"]
+    console.close()
+    del console
+    time.sleep(0.5)
+    assert all(not isinstance(m, Disposed) for m in reader.take())
+
+
 def test_buses_are_isolated_unless_they_share_a_partition() -> None:
     a, b = DdsBus(), DdsBus()
     reader_b = b.reader(topics.COORDINATION)

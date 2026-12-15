@@ -101,6 +101,14 @@ python -m ui.main --scenario DRILL-TRANSIT    # 짧은 WAO1 훈련: 출격 하�
 python -m ui.main --scenario DRILL-CONFLICT   # 같은 훈련 + 수렴하는 민항기(ENC01) 분리 지시
 ```
 
+시뮬레이터와 콘솔을 별도 프로세스로 띄울 수도 있다(DDS 버스, 설계는 `docs/architecture/21_phase0_engine_split.md` 14.8).
+
+```bash
+python -m sim --scenario WAO1 --ai      # 화면 없는 시뮬레이터 (Ctrl-C로 멈춤)
+python -m ui.main --remote              # 돌고 있는 시뮬레이터에 콘솔로 붙기 (여러 개 가능)
+python -m ui.main --spawn-sim --scenario DRILL-CONFLICT   # 콘솔이 시뮬레이터를 자식 프로세스로 띄움
+```
+
 견습생은 **MCRC 무기배정장교(WAO)** 포지션을 맡는다.
 기지 출발관제(Departure)로부터 전투기 편조를 이양받아, 비행계획에 배정된 MOA 진입점까지 유도한 뒤
 해당 MOA의 항공통제사(Weapons Controller)에게 이양한다.

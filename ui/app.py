@@ -39,6 +39,9 @@ import copy
 import itertools
 import json
 import math
+import os
+import signal
+import subprocess
 import sys
 import time as wallclock
 from collections import deque
@@ -76,7 +79,8 @@ from console.statics import ConsoleStatics
 from console.picture import ConsolePicture
 from console.sim_link import SimLink
 from scenario.session_setup import SessionSetup
-from sim.host import DRILL_IDS, SCENARIOS, SPEEDS, WAO_IDS, SimulatorHost
+from sim.cli import add_session_arguments, host_from_args, use_dds
+from sim.host import DRILL_IDS, SPEEDS, WAO_IDS, SimulatorHost
 from ui.tracks import HistoryDot, PlotRef, TrackRenderer, flight_name
 from ui.display_settings import HISTORY_SECONDS, DisplaySettings
 from ui.radar_view import RadarView
@@ -85,6 +89,9 @@ DEFAULT_SIZE = (1600, 900)
 TOP_BAR_H = 34
 PANEL_W = 400
 FPS = 30
+REMOTE_WAIT_S = 5.0                        # headless: the longest wait for a simulator in another process
+SETTLE_QUIET_S = 0.2                       # headless: reading on after its answers (a new session's messages)
+REMOTE_START_S = 30.0                      # headless: the longest wait for a simulator to answer at all
 TRAIL_SAMPLE_S = 4.0                       # history sampling without radar plots (IDEAL)
 HISTORY_KEEP_S = max(HISTORY_SECONDS) + 2.0
 DISPLAY_PANEL_W = 236
@@ -140,6 +147,8 @@ class ConsoleApp:
         replay_session: str | None = None,
         scoring: bool = False,
         host: SimulatorHost | None = None,
+        remote: bool = False,
+        bus=None,
     ) -> None:
         pygame.init()
         pygame.display.set_caption("MCRC WAO Training Console")
@@ -165,9 +174,16 @@ class ConsoleApp:
         self._right = None
 
         # the simulator side (engine, scenario, civil traffic, AI WAO, recorder, replay, pacing):
-        # the console steers it only with SimControl on the bus (sim.host, phase 0-4d2). In 0-4d2
-        # it runs in this process and the main loop pumps it (_drive); 0-4d3 gives it a process.
-        if host is None:
+        # the console steers it only with SimControl on the bus (sim.host, phase 0-4d2). It runs
+        # in this process, pumped by the main loop (_drive), or (`remote`, 0-4d3) in a process
+        # of its own (python -m sim) that the console joins on the bus (DDS).
+        # a bus the console made for itself is closed with it (another process's simulator)
+        self._own_bus = remote and bus is None
+        self.child: subprocess.Popen | None = None      # the simulator a console started (--spawn-sim)
+        if remote:
+            host = None
+            bus = bus if bus is not None else default_bus()
+        elif host is None:
             config = session or WAOSessionConfig(seed=seed)
             if scenario_name in WAO_IDS:
                 config.position = scenario_name
@@ -180,7 +196,9 @@ class ConsoleApp:
                 live_interval_s=live_interval_s, live_url=live_url,
             )
         self.host = host
-        bus = host.bus
+        if host is not None:
+            bus = host.bus
+        self.bus = bus
         # what the console draws: the core's bus messages only (phase 0-4b)
         self.picture = ConsolePicture(bus)
         # what the console sends: ControlInput on the bus (phase 0-4c)
@@ -226,8 +244,15 @@ class ConsoleApp:
         self._last_click = None
 
         # day flight plan of all wings (edited before the session, the plan editor's)
-        # the plan editor's own copy: its edits reach the simulator only with a load (SC_LOAD)
-        self.day_plan: DayPlan | None = copy.deepcopy(host.setup.config.day_plan)
+        # the plan editor's own copy: its edits reach the simulator only with a load (SC_LOAD);
+        # taken from the simulator's first SimSetup (_sync)
+        self.day_plan: DayPlan | None = None
+        self._plan_taken = False
+        # the setup screen opens once the simulator has answered (its setup is the screen's start)
+        self._setup_wanted = show_setup
+        # the setup screen and the plan editor hold the simulator (a pause the console asked for)
+        self._holding = False
+        self._resume_after_hold = False
         self.bay = StripBay(self)
         # static data from the data files, named by the session on the bus (console.statics, 0-4d)
         self.statics = ConsoleStatics()
@@ -235,8 +260,7 @@ class ConsoleApp:
         self._sync()
         self.setup = SetupScreen(self)
         self.plan_editor = PlanEditor(self)
-        if show_setup:
-            self.setup.open()
+        self._open_setup_when_ready()
 
     # ------------------------------------------------------------------
     # Scenario / engine
@@ -268,7 +292,7 @@ class ConsoleApp:
     @property
     def session_setup(self) -> SessionSetup:
         """The running session's setup as the simulator reports it (the setup screen's first values)."""
-        text = self.sim.status.setup_json if self.sim.status is not None else ""
+        text = self.sim.setup_json or ""
         if self._setup_cache is None or self._setup_cache[0] != text:
             self._setup_cache = (text, SessionSetup.from_json(text) if text else SessionSetup())
         return self._setup_cache[1]
@@ -319,6 +343,12 @@ class ConsoleApp:
 
         self.picture.update()
         self.sim.update()
+        for note in self.sim.take_refusals():
+            self.flash(f"SIM: {note}"[:60])
+        if not self.sim.ready or not self.sim.caught_up(self.picture.session_ns):
+            # a console that joins first, or a load, may bring the session before the simulator's
+            # status and setup: its session line and events wait for them (they stay in the picture)
+            return
         if self.picture.sessions != self._sessions_seen:
             self._sessions_seen = self.picture.sessions
             self._on_session()
@@ -327,8 +357,16 @@ class ConsoleApp:
         # the event line from the core's Event messages (0-4d), not the tick's own result
         for event in self.picture.take_events():
             self._log_event(event)
-        for note in self.sim.take_refusals():
-            self.flash(f"SIM: {note}"[:60])
+        if not self._plan_taken and self.sim.setup_json is not None:
+            self._plan_taken = True
+            self.day_plan = copy.deepcopy(self.session_setup.config.day_plan)
+        self._collect_history()
+        self._open_setup_when_ready()
+
+    def _open_setup_when_ready(self) -> None:
+        if self._setup_wanted and self.sim.ready and getattr(self, "setup", None) is not None:
+            self._setup_wanted = False
+            self.setup.open()
 
     def _project_moas(self) -> None:
         airspace = self.airspace
@@ -422,34 +460,85 @@ class ConsoleApp:
             self.flash(f"not sent: {exc}"[:60])
             return False
 
-    # -- driving the in-process simulator (0-4d2; a process of its own in 0-4d3) --
+    # -- driving the simulator: in this process (pumped), or in its own (0-4d3) --
 
     def step(self) -> None:
-        """Headless and tests: one tick of the simulator, also while paused (the SimControls sent so far first)."""
+        """
+        Headless and tests: one tick of the simulator, also while paused (the SimControls sent
+        so far first). A simulator in another process is paused and stepped (SC_STEP), and the
+        console waits for the tick's picture.
+        """
         self.sim.want_instructor(self.instructor or self.ai_enabled)
-        self.host.poll(self._after_tick)
-        if not self.host.step(self._after_tick):
-            self._sync()
+        if self.host is not None:
+            self.host.poll(self._sync)
+            if not self.host.step(self._sync):
+                self._sync()
+            return
+        if not self.sim.paused:
+            self.sim.pause()
+        tick = self.picture.tick
+        request = self.sim.step()
+        if not self._await(lambda: self.sim.answered(request), REMOTE_START_S):
+            raise TimeoutError("the simulator did not answer a step")
+        self._await(lambda: self.picture.tick > tick or self.sim.finished or not self.sim.ready)
 
     def settle(self) -> None:
         """
-        Headless and tests: carry out the SimControls sent so far, with no tick. In 0-4d2 the
-        simulator runs in this process, so its answer (SimStatus, a new SessionInfo) is here at once.
+        Headless and tests: carry out the SimControls sent so far, with no tick. A simulator in
+        this process answers at once (SimStatus, a new SessionInfo); one in another process is
+        waited for (its answers, then what follows them on the bus).
         """
         self.sim.want_instructor(self.instructor or self.ai_enabled)
-        self.host.pump(0.0, on_tick=self._after_tick, advance=False)
-        self._sync()
+        if self.host is not None:
+            self.host.pump(0.0, on_tick=self._sync, advance=False)
+            self._sync()
+            return
+        # a load can take a while; the link gives a request up on its own (no answer)
+        if not self._await(lambda: not self.sim.pending, REMOTE_START_S):
+            raise TimeoutError("the simulator did not answer")
+        self._await(lambda: False, SETTLE_QUIET_S)
+
+    def _await(self, done, timeout_s: float = REMOTE_WAIT_S) -> bool:
+        """Read the bus until `done()` or the timeout (a simulator in another process)."""
+        deadline = wallclock.monotonic() + timeout_s
+        while True:
+            self._check_child()
+            self._sync()
+            if done():
+                return True
+            if wallclock.monotonic() >= deadline:
+                return False
+            wallclock.sleep(0.005)
+
+    def _check_child(self) -> None:
+        """A simulator the console started that stopped (a bad option, a crash) ends the console."""
+        if self.child is not None and self.child.poll() is not None:
+            raise SystemExit(f"the simulator stopped (exit code {self.child.returncode})")
 
     def _drive(self, dt: float) -> None:
-        """The main loop's frame: the simulator runs the ticks due (none while the setup screen is open)."""
+        """The main loop's frame: the simulator runs the ticks due, or (another process) what it sent is read."""
+        self._check_child()
         self.sim.want_instructor(self.instructor or self.ai_enabled)
-        overlay = self.setup.visible or self.plan_editor.visible
-        self.host.pump(dt, on_tick=self._after_tick, advance=not overlay)
+        self._hold(self.setup.visible or self.plan_editor.visible)
+        if self.host is not None:
+            self.host.pump(dt, on_tick=self._sync)
         self._sync()
 
-    def _after_tick(self) -> None:
-        self._sync()
-        self._collect_history()
+    def _hold(self, overlay: bool) -> None:
+        """
+        The setup screen and the plan editor hold the simulator: a pause while one is open, and
+        the run again when it closes, if it was running (a load from it runs anyway).
+        """
+        if overlay and not self._holding:
+            self._holding = True
+            # a simulator that has not answered yet is held too (it runs unless told otherwise)
+            self._resume_after_hold = not self.sim.ready or not (self.sim.paused or self.sim.finished)
+            if self._resume_after_hold:
+                self.sim.pause()
+        elif not overlay and self._holding:
+            self._holding = False
+            if self._resume_after_hold:
+                self.sim.resume()
 
     def _collect_history(self) -> None:
         """
@@ -460,25 +549,31 @@ class ConsoleApp:
         """
 
         picture = self.picture
+        # every tick's tracks, also when several came at once (a simulator in another process)
+        for now, tracks in picture.take_batches():
+            self._history_of(now, tracks)
         now = picture.time_s
+        if now >= self._next_trail_prune:
+            self._next_trail_prune = now + 30.0
+            for number in [n for n in self.trails if n not in picture.tracks]:
+                del self.trails[number]
+
+    def _history_of(self, now: float, tracks: list) -> None:
         sample = now >= self._next_trail
         if sample:
             self._next_trail = now + TRAIL_SAMPLE_S
-        for number, track in picture.tracks.items():
+        for track in tracks:
             if track.source == v1.TrackSource.TRACK_IDEAL.value:
                 if not sample:
                     continue
             elif track.plot_age_s > 0.5:
                 continue                 # no new plot this tick
+            number = track.track_number
             trail = self.trails.get(number)
             if trail and trail[-1].time >= now - 1e-6:
                 continue
             x, y = self.view.project(track.latitude, track.longitude)
             self._add_history(number, HistoryDot(now - track.plot_age_s, x, y, self._plot_ref(track)), now)
-        if now >= self._next_trail_prune:
-            self._next_trail_prune = now + 30.0
-            for number in [n for n in self.trails if n not in picture.tracks]:
-                del self.trails[number]
 
     def _plot_ref(self, track) -> PlotRef | None:
         """
@@ -633,8 +728,22 @@ class ConsoleApp:
         pygame.quit()
 
     def close(self) -> None:
-        """Stop the simulator (its recorder and civil-traffic feed) when the console closes."""
-        self.host.close()
+        """
+        Stop a simulator in this process (its recorder and civil-traffic feed) when the console
+        closes; one in its own process runs on (another console may join it), let go if the
+        setup screen or plan editor held it.
+        """
+        if self.host is not None:
+            self.host.close()
+            return
+        if self._holding and self._resume_after_hold and self.sim.ready:
+            self._holding = False
+            request = self.sim.resume()
+            self._await(lambda: self.sim.answered(request), 2.0)
+        self.picture.close()
+        self.sim.close()
+        if self._own_bus:
+            self.bus.close()
 
     def run_headless(self, sim_seconds: int, screenshot: str) -> None:
         for _ in range(sim_seconds):
@@ -1488,6 +1597,8 @@ class ConsoleApp:
         if self._live_feed:
             color = {v1.LiveLevel.LIVE_OK: theme.OWN, v1.LiveLevel.LIVE_STALE: theme.ALERT}.get(sim_status.live_level, theme.LOS)
             self._text(sim_status.live_status[:40], (x, 11), color, self.font)
+        elif not self.sim.ready:
+            self._text("waiting for the simulator", (x, 11), theme.ALERT, self.font)
         if self.message and wallclock.time() < self.message_until:
             self._text(self.message, (width - PANEL_W - 10, 9), theme.ALERT, self.font, "topright")
 
@@ -2047,26 +2158,16 @@ def _moa_order(moas, moa_id: str) -> tuple:
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="MCRC WAO training console")
-    parser.add_argument("--scenario", default="WAO1", choices=SCENARIOS,
-                        help="WAO1/2/3/5/6: generated session; WAO1-SCRIPT: fixed WAO1 scenario; DRILL-TRANSIT / DRILL-CONFLICT: short WAO1 drills")
-    parser.add_argument("--difficulty", default="NORMAL", choices=list(DIFFICULTIES))
-    parser.add_argument("--start", default="09:00", help="local time at T+0, HH:MM")
-    parser.add_argument("--duration", type=float, default=60.0, help="session length, minutes")
-    parser.add_argument("--daily", action="append", default=[], metavar="BASE=N",
-                        help="sorties (aircraft) per day of a base, e.g. SEOSAN=60 (default: national total split by BASE_SORTIE_WEIGHT)")
+    # the session's options are the simulator's (sim.cli): with --remote the simulator has its own
+    add_session_arguments(parser)
+    parser.add_argument("--remote", action="store_true",
+                        help="join a simulator running in a process of its own (python -m sim, DDS): "
+                             "the session options are that simulator's")
+    parser.add_argument("--spawn-sim", action="store_true",
+                        help="start the simulator as a process of its own (python -m sim) and join it")
     parser.add_argument("--no-setup", action="store_true", help="skip the setup screen at start-up")
-    parser.add_argument("--observation", default="RADAR_NET", choices=["RADAR_NET", "RADAR", "IDEAL"],
-                        help="what the trainee / AI sees: radar picture (default) or ground truth")
-    parser.add_argument("--plan", default=None, help="day flight plan JSON (plans/...) to fly")
-    parser.add_argument("--replay-session", default=None, help="replay a recorded session log (read-only)")
     parser.add_argument("--plan-editor", action="store_true", help="show the flight-plan editor (also in --screenshot)")
     parser.add_argument("--setup", action="store_true", help="show the setup screen (also in --screenshot)")
-    parser.add_argument("--seed", type=int, default=7)
-    parser.add_argument("--ai", action="store_true", help="start with the AI WAO enabled")
-    parser.add_argument("--encounters", action="store_true",
-                        help="separation training: a converging civil flight for each of your sorties in transit")
-    parser.add_argument("--scoring", action="store_true", help="keep the score (off by default)")
-    parser.add_argument("--no-record", action="store_true", help="do not write a session log")
     parser.add_argument("--screenshot", default=None, help="headless: save a PNG and exit")
     parser.add_argument("--sim-seconds", type=int, default=0)
     parser.add_argument("--range", type=float, default=None, help="initial range NM (10-1500)")
@@ -2079,52 +2180,50 @@ def main(argv=None) -> None:
                         help="callsign: show the radar site of its ~20 s old history dot (headless, = Shift+click)")
     parser.add_argument("--radar-site", default=None, help="radar site code whose coverage is shown (headless)")
     parser.add_argument("--layers", default=None, help="comma separated layers to enable (others off)")
-    parser.add_argument("--live", action="store_true", help="real civil traffic from adsb.lol (real time)")
-    parser.add_argument("--replay", default=None, help="replay civil traffic recorded in a session .jsonl")
-    parser.add_argument("--live-interval", type=float, default=10.0, help="ADS-B poll interval in seconds")
-    parser.add_argument("--live-url", default=None, help="ADSBExchange-v2 compatible API base URL (default adsb.lol)")
+    argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(argv)
 
-    hh, mm = (int(v) for v in args.start.split(":"))
-    daily = {}
-    for item in args.daily:
-        base, value = item.split("=")
-        daily[base.strip().upper()] = float(value)
-    day_plan = None
-    if args.plan:
-        day_plan = DayPlan.load(args.plan)
-        errors = day_plan.errors()
-        if errors:
-            parser.error(f"{args.plan}: {len(errors)} plan errors, first: {errors[0].message}")
-        day_plan.confirmed = True
-    session = WAOSessionConfig(
-        day_plan=day_plan,
-        position=args.scenario if args.scenario in WAO_IDS else "WAO1",
-        difficulty=args.difficulty,
-        daily_sorties=daily or None,
-        start_clock_s=hh * 3600.0 + mm * 60.0,
-        duration_s=args.duration * 60.0,
-        seed=args.seed,
-        observation=args.observation,
-        encounters=args.encounters,
-    )
-    app = ConsoleApp(
-        session=session,
-        replay_session=args.replay_session,
-        show_setup=(not args.replay_session) and (args.setup or (not args.no_setup and not args.screenshot)),
-        scenario_name=args.scenario,
-        seed=args.seed,
-        record=not args.no_record,
-        ai_enabled=args.ai,
-        traffic_mode="REPLAY" if args.replay else ("LIVE" if args.live else "SIM"),
-        replay_path=args.replay,
-        live_interval_s=args.live_interval,
-        live_url=args.live_url,
-        scoring=args.scoring,
-    )
-    if args.plan_editor and args.scenario in WAO_IDS:
+    show_setup = (not args.replay_session) and (args.setup or (not args.no_setup and not args.screenshot))
+    child = None
+    if args.spawn_sim:
+        # a partition of its own: two consoles that each start a simulator do not meet
+        os.environ.setdefault("ATC_BUS_PARTITION", f"atc-{os.getpid()}")
+        use_dds(parser, "--spawn-sim")
+        sim_argv = [a for a in argv if a != "--spawn-sim"]
+        if args.screenshot:
+            sim_argv.append("--paused")            # headless: the console steps it
+        child = subprocess.Popen([sys.executable, "-m", "sim", "--from-console", *sim_argv])
+        # a console that is told to stop (SIGTERM) still stops its simulator (the finally below)
+        signal.signal(signal.SIGTERM, lambda _signum, _frame: sys.exit(143))
+    elif args.remote:
+        use_dds(parser, "--remote")
+    try:
+        if child is not None or args.remote:
+            app = ConsoleApp(remote=True, show_setup=show_setup)
+            app.child = child
+        else:
+            app = ConsoleApp(host=host_from_args(args, parser, default_bus()), show_setup=show_setup)
+        _run_console(app, args)
+    finally:
+        if child is not None:
+            child.terminate()
+            try:
+                child.wait(10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+
+
+def _run_console(app: ConsoleApp, args) -> None:
+    # headless or the plan editor at once: a simulator in another process has to answer first
+    first = app.host is None and (args.screenshot or args.plan_editor)
+    if first and not app._await(lambda: app.sim.ready, REMOTE_START_S):
+        raise SystemExit(f"no simulator answered in {REMOTE_START_S:.0f} s "
+                         f"(python -m sim running, with the same ATC_BUS_PARTITION?)")
+    # a simulator in another process runs its own scenario (the console's --scenario is not it)
+    scenario = args.scenario if app.host is not None or app.child is not None else app.scenario_name
+    if args.plan_editor and scenario in WAO_IDS:
         app.setup.visible = False
-        app.plan_editor.open(args.scenario, app.session, app.traffic_mode, app.ai_enabled)
+        app.plan_editor.open(scenario, app.session, app.traffic_mode, app.ai_enabled)
     if args.range:
         app.view.set_range(args.range)
     if args.center:
@@ -2132,7 +2231,10 @@ def main(argv=None) -> None:
         app.view.center_on(lat, lon)
 
     if args.screenshot:
-        app.host.wait_for_live(10.0)
+        if app.host is not None:
+            app.host.wait_for_live(10.0)
+        elif app._live_feed:
+            app._await(lambda: app.sim.status.live_level != v1.LiveLevel.LIVE_STALE, 10.0)
         for _ in range(args.sim_seconds):
             app.step()
         if args.select:

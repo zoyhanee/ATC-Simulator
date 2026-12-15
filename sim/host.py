@@ -1,14 +1,18 @@
 """
-The simulator side of a training session (phase 0-4d2,
-docs/architecture/21_phase0_engine_split.md §14.7).
+The simulator side of a training session (phase 0-4d2/0-4d3,
+docs/architecture/21_phase0_engine_split.md §14.7, §14.8).
 
 SimulatorHost owns what a console must not touch: the engine (the simulator's and the core's
 halves of a tick), the scenario with its live or recorded civil traffic, the AI WAO, the
 session recorder, the replay of a session log and the pacing (pause, speed). A console steers
 it only with SimControl messages and reads SimStatus and, for the instructor, the
 InstructorPicture, all on one bus that outlives the scenarios the host loads (each load ends
-the old engine on it). In 0-4d2 the console still pumps the host in its own process each frame;
-0-4d3 gives the host a process of its own.
+the old engine on it). The session's setup goes on SimSetup, apart from the status.
+
+The host runs in a console's process (pumped each frame) or in a process of its own,
+python -m sim (0-4d3, §14.8), which consoles join over DDS. Either way it answers each request
+once: a console resends a request with no answer, and the host re-acks a duplicate without
+running it again.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import time as wallclock
+from collections import OrderedDict
 from dataclasses import replace
 
 from bus import topics, v1
@@ -38,6 +43,7 @@ from traffic.routes import RouteLookup
 
 SPEEDS = (1, 2, 4, 8, 16, 32)
 MAX_STEPS = 64                                  # ticks per pump at most (a slow frame does not run away)
+HANDLED_KEPT = 256                              # request ids remembered for a request sent again
 WAO_IDS = [p.identifier for p in WAO_POSITIONS]
 DRILL_IDS = ["DRILL-TRANSIT", "DRILL-CONFLICT"]
 SCENARIOS = WAO_IDS + ["WAO1-SCRIPT", *DRILL_IDS]
@@ -64,6 +70,7 @@ class SimulatorHost:
         live_url: str | None = None,
         log_dir: str = "logs",
         host_id: str = "sim",
+        paused: bool = False,
     ) -> None:
         self.bus = bus
         self.setup = setup or SessionSetup()
@@ -86,14 +93,19 @@ class SimulatorHost:
             self.replay = ReplaySession(replay_session)
             self.record = False
             self.setup.ai = False
-        self.paused = False
+        self.paused = paused                     # a simulator of its own may start paused (--paused)
         self.halted = False
         self.speed_index = 2
         self._accumulator = 0.0
         self._controls = bus.reader(topics.SIM_CONTROL)
         self._request = ("", True, "")
+        # the outcome of the requests carried out lately: a console sends a request again when no
+        # answer came (on DDS the first may go before its writer and this reader have met), and
+        # the host answers it again without carrying it out twice
+        self._handled: OrderedDict[str, tuple[bool, str]] = OrderedDict()
         self._status_sent = None
         self._setup_json = ""
+        self._setup_sent = None
         self._instructor_sent = None
         self.load()
 
@@ -182,6 +194,7 @@ class SimulatorHost:
         self._setup_json = self.setup.to_json()
         self._instructor_sent = None
         self.publish_status(force=True)       # the old engine's close dropped what was not delivered
+        self.publish_setup(force=True)
         self.publish_instructor()
 
     def _make_live_manager(self) -> LiveTrafficManager | None:
@@ -245,6 +258,23 @@ class SimulatorHost:
         self._close_recorder()
         self._stop_live()
 
+    def shutdown(self) -> None:
+        """
+        The simulator's process stops (python -m sim): the session ends on the bus too (its
+        engine closed, SessionInfo withdrawn) and the status and setup are withdrawn, so a
+        console sees no simulator rather than a frozen one.
+        """
+
+        self.close()
+        if self.engine is not None:
+            self.engine.close()
+        if self._status_sent is not None:
+            self.bus.dispose(topics.SIM_STATUS, v1.SimStatus(**self._status_sent))
+            self._status_sent = None
+        if self._setup_sent is not None:
+            self.bus.dispose(topics.SIM_SETUP, v1.SimSetup(host=self.host_id[:24], setup_json=self._setup_sent))
+            self._setup_sent = None
+
     def wait_for_live(self, timeout_s: float = 10.0) -> None:
         """Headless: wait for the live feed's first poll."""
         if self.live_manager is not None and self.live_manager.is_live:
@@ -291,14 +321,25 @@ class SimulatorHost:
         """Carry out the SimControls that arrived, in order; the ticks they ran (SC_STEP)."""
         steps = 0
         for message in self._controls.take():     # all of them first: a load clears the bus's queues
+            request_id = message.request_id
+            if request_id and request_id in self._handled:
+                # sent again (no answer reached the console): its outcome again, not the request twice
+                self._request = (request_id, *self._handled[request_id])
+                self.publish_status(force=True)
+                continue
             try:
                 steps += self._apply(message, on_tick)
-                self._request = (message.request_id, True, "")
+                self._request = (request_id, True, "")
             except Rejected as reason:
-                self._request = (message.request_id, False, str(reason)[:64])
+                self._request = (request_id, False, str(reason)[:64])
             except Exception as exc:  # noqa: BLE001 - a value outside the contract: refuse it, keep running
-                self._request = (message.request_id, False, f"{type(exc).__name__}: {exc}"[:64])
+                self._request = (request_id, False, f"{type(exc).__name__}: {exc}"[:64])
+            if request_id:
+                self._handled[request_id] = self._request[1:]
+                while len(self._handled) > HANDLED_KEPT:
+                    self._handled.popitem(last=False)
             self.publish_status()                 # each request's outcome (its id), also in one batch
+            self.publish_setup()
         return steps
 
     def _apply(self, message: v1.SimControl, on_tick) -> int:
@@ -371,6 +412,7 @@ class SimulatorHost:
 
     def publish(self) -> None:
         self.publish_status()
+        self.publish_setup()
         self.publish_instructor()
 
     def _status_values(self) -> dict:
@@ -388,7 +430,6 @@ class SimulatorHost:
             "recording": self.recorder is not None, "scoring": bool(self.engine.scoring_enabled),
             "live_level": level, "live_status": text[:48],
             "last_request_id": request_id[:32], "last_request_ok": ok, "last_request_note": note[:64],
-            "setup_json": self._setup_json,
         }
 
     def status(self) -> v1.SimStatus:
@@ -410,9 +451,18 @@ class SimulatorHost:
     def publish_status(self, force: bool = False) -> None:
         """SimStatus when it changed (a console reads it like a latched topic)."""
         values = self._status_values()
-        if force or values != self._status_sent:     # the setup's JSON is one string, compared by identity first
+        if force or values != self._status_sent:
             self.bus.publish(topics.SIM_STATUS, v1.SimStatus(**values))
             self._status_sent = values
+
+    def publish_setup(self, force: bool = False) -> None:
+        """
+        SimSetup when the running session's setup changed (a load, the AI switched): apart from
+        SimStatus, which changes far more often, as it carries the whole day plan (0-4d3).
+        """
+        if force or self._setup_json is not self._setup_sent:
+            self.bus.publish(topics.SIM_SETUP, v1.SimSetup(host=self.host_id[:24], setup_json=self._setup_json))
+            self._setup_sent = self._setup_json
 
     def publish_instructor(self) -> None:
         """The instructor's picture of the tick, once, and only when someone reads it."""

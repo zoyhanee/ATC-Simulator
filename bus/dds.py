@@ -51,6 +51,7 @@ QOS_TABLE: dict[str, tuple[bool, bool, int, bool]] = {
     topics.COORDINATION: (True, False, 0, False),
     topics.SYSTEM_TRACKS: (True, True, 1, False),
     topics.FLIGHT_STRIPS: (True, True, 1, True),
+    topics.FLIGHT_ENDED: (True, True, 1, True),
     topics.MOA_BOARD: (True, True, 1, True),
     topics.AERODROMES: (True, True, 1, True),
     topics.STCA: (True, True, 1, True),
@@ -61,6 +62,7 @@ QOS_TABLE: dict[str, tuple[bool, bool, int, bool]] = {
     topics.CLEARANCE: (True, False, 0, False),
     topics.SIM_CONTROL: (True, False, 0, False),
     topics.SIM_STATUS: (True, True, 8, True),     # each request's outcome reaches the console (SimLink)
+    topics.SIM_SETUP: (True, True, 1, True),
     topics.INSTRUCTOR: (True, True, 1, False),
 }
 
@@ -80,6 +82,10 @@ class DdsReader:
         self.topic = topic
         self._reader = reader
         self._last: dict[int, object] = {}       # instance handle -> last sample (keyed topics)
+        # a topic with no key has one instance, which DDS calls disposed when a writer of it goes
+        # (a console that closes): that ends nothing, so only keyed topics give Disposed (0-4d3)
+        annotations = getattr(topics.TYPES.get(topic), "__idl_field_annotations__", None) or {}
+        self._keyed = any(field.get("key") for field in annotations.values())
         self._owner = owner                      # the bus's reader list of the topic
 
     def close(self) -> None:
@@ -106,7 +112,7 @@ class DdsReader:
                 if info.valid_data:
                     out.append(sample)
                     self._last[info.instance_handle] = sample
-                if info.instance_state == InstanceState.NotAliveDisposed:
+                if self._keyed and info.instance_state == InstanceState.NotAliveDisposed:
                     last = self._last.pop(info.instance_handle, None)
                     if last is not None:
                         out.append(Disposed(last))
@@ -127,6 +133,8 @@ class DdsBus:
         self._readers: dict[str, list[DdsReader]] = {}
         self.published: Counter = Counter()
         self.disposed: Counter = Counter()
+        # topics reported as read with no reader, so writers go on publishing them (topics.RETAINED)
+        self.retain: frozenset = frozenset()
 
     @staticmethod
     def _type_of(topic: str) -> type:
@@ -157,7 +165,7 @@ class DdsBus:
             raise TypeError(f"{topic} carries {expected.__name__}, not {type(message).__name__}")
 
     def has_readers(self, topic: str) -> bool:
-        if self._readers.get(topic):
+        if topic in self.retain or self._readers.get(topic):
             return True
         return self._writer(topic).get_publication_matched_status().current_count > 0
 

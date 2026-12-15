@@ -14,6 +14,7 @@ DAY_PLAN = "atc_v1_day_plan"
 COORDINATION = "atc_v1_coordination"
 SYSTEM_TRACKS = "atc_v1_system_tracks"
 FLIGHT_STRIPS = "atc_v1_flight_strips"
+FLIGHT_ENDED = "atc_v1_flight_ended"
 MOA_BOARD = "atc_v1_moa_board"
 AERODROMES = "atc_v1_aerodromes"
 STCA = "atc_v1_stca"
@@ -25,6 +26,7 @@ CLEARANCE = "atc_v1_clearance"
 # the simulator side (phase 0-4d2): training control and the instructor's screen, not in operation
 SIM_CONTROL = "atc_v1_sim_control"
 SIM_STATUS = "atc_v1_sim_status"
+SIM_SETUP = "atc_v1_sim_setup"
 INSTRUCTOR = "atc_v1_instructor"
 
 TYPES: dict[str, type] = {
@@ -38,6 +40,7 @@ TYPES: dict[str, type] = {
     COORDINATION: v1.Coordination,
     SYSTEM_TRACKS: v1.SystemTrackBatch,
     FLIGHT_STRIPS: v1.FlightStrip,
+    FLIGHT_ENDED: v1.FlightEnded,
     MOA_BOARD: v1.MoaState,
     AERODROMES: v1.AerodromeState,
     STCA: v1.StcaAlert,
@@ -48,6 +51,7 @@ TYPES: dict[str, type] = {
     CLEARANCE: v1.ClearanceIssued,
     SIM_CONTROL: v1.SimControl,
     SIM_STATUS: v1.SimStatus,
+    SIM_SETUP: v1.SimSetup,
     INSTRUCTOR: v1.InstructorPicture,
 }
 
@@ -60,10 +64,17 @@ LATCHED: dict = {
     SENSOR_STATUS: lambda message: (message.sac, message.sic),
     DAY_PLAN: lambda message: message.callsign,
     AERODROMES: lambda message: message.base_id,
+    FLIGHT_ENDED: lambda message: message.callsign,
     SIM_STATUS: lambda message: message.host,
+    SIM_SETUP: lambda message: message.host,
     INSTRUCTOR: lambda message: "",       # the last one, as DDS TRANSIENT_LOCAL KEEP_LAST 1
 }
 
 # the simulator control channel (0-4d2) outlives the sessions on a bus: a session's end
 # (bus.clear) does not drop its undelivered requests and outcomes
-SIM_CHANNEL = frozenset({SIM_CONTROL, SIM_STATUS, INSTRUCTOR})
+SIM_CHANNEL = frozenset({SIM_CONTROL, SIM_STATUS, SIM_SETUP, INSTRUCTOR})
+
+# what a simulator in a process of its own (python -m sim, 0-4d3) publishes also while no console
+# reads it, so that DDS TRANSIENT_LOCAL keeps the last for a console that joins later, even one
+# that joins a paused simulator (bus.dds.DdsBus.retain; otherwise writers skip what nobody reads)
+RETAINED = frozenset({SYSTEM_TRACKS, FLIGHT_STRIPS, MOA_BOARD, EVENTS})

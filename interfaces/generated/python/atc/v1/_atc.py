@@ -356,6 +356,15 @@ class FlightStrip(idl.IdlStruct, typename="atc.v1.FlightStrip"):
 @dataclass
 @annotate.appendable
 @annotate.autoid("sequential")
+class FlightEnded(idl.IdlStruct, typename="atc.v1.FlightEnded"):
+    callsign: 'atc.v1.Callsign'
+    annotate.key("callsign")
+    time_s: 'atc.v1.Seconds'
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
 class AerodromeState(idl.IdlStruct, typename="atc.v1.AerodromeState"):
     base_id: 'atc.v1.BaseId'
     annotate.key("base_id")
@@ -729,6 +738,14 @@ class SimStatus(idl.IdlStruct, typename="atc.v1.SimStatus"):
     last_request_id: 'atc.v1.Id'
     last_request_ok: bool
     last_request_note: types.bounded_str[64]
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class SimSetup(idl.IdlStruct, typename="atc.v1.SimSetup"):
+    host: types.bounded_str[24]
+    annotate.key("host")
     setup_json: str
 
 

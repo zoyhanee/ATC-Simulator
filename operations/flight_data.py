@@ -178,11 +178,12 @@ class FlightDataPublisher:
         if bus is None:
             return
         self.publish_aerodromes(bus)
+        self.publish_ended(bus)
         if not (bus.has_readers(topics.FLIGHT_STRIPS) or bus.has_readers(topics.MOA_BOARD)):
             # nobody reads: skip building the messages; a reader joining later gets everything again
             # (the instances published so far end, so a writer keeping them for late readers - DDS
             # TRANSIENT_LOCAL - holds no strip of a flight that ends meanwhile)
-            self.withdraw(bus, keep=(topics.AERODROMES,))
+            self.withdraw(bus, keep=(topics.AERODROMES, topics.FLIGHT_ENDED))
             return
         ops = self.ops
         for moa_id in ops.board.moa_ids():
@@ -208,6 +209,22 @@ class FlightDataPublisher:
             return
         for base_id in self.ops.runways:
             self._publish(bus, topics.AERODROMES, base_id, aerodrome_state(self.ops, base_id))
+
+    def publish_ended(self, bus) -> None:
+        """
+        The flights that ended (FlightEnded, phase 0-4d3), whether or not anyone reads yet:
+        a strip ends with its flight, so a console that joins later tells an ended sortie from
+        one that has not started only by this (topics.LATCHED, TRANSIENT_LOCAL). A flight that
+        starts again (its callsign activated anew) is no longer ended.
+        """
+        ops = self.ops
+        ended = {ops.callsign_for(aircraft_id) for aircraft_id in ops.ended_flights
+                 if aircraft_id is not None and ops.knows_callsign(aircraft_id)}
+        for callsign in sorted(ended):
+            if (topics.FLIGHT_ENDED, callsign) not in self._last:
+                self._publish(bus, topics.FLIGHT_ENDED, callsign, v1.FlightEnded(callsign, float(ops.now)))
+        for key in [k for k in self._last if k[0] == topics.FLIGHT_ENDED and k[1] not in ended]:
+            bus.dispose(topics.FLIGHT_ENDED, self._last.pop(key))
 
     def withdraw(self, bus, keep: tuple = ()) -> None:
         """Dispose every published instance (the session ends), or all but the topics in `keep` (nobody reads; a reset's first step)."""

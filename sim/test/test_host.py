@@ -9,7 +9,7 @@ import pytest
 
 from bus import default_bus, topics, v1
 from console.picture import ConsolePicture
-from console.sim_link import SimLink
+from console.sim_link import RESEND_LIMIT, SimLink
 from controller.rule_based_wao import RuleBasedWAO
 from operations.runway import runway_directions
 from runtime.simulation_engine import SimulationEngine
@@ -103,7 +103,7 @@ def test_a_load_starts_the_setup_and_reports_it() -> None:
         assert host.operations.trainee_position == "WAO3" and picture.trainee_position == "WAO3"
         status = link.status
         assert status.scenario == "WAO3" and status.ai_available and status.ai_enabled
-        reported = SessionSetup.from_json(status.setup_json)
+        reported = SessionSetup.from_json(link.setup_json)
         assert reported.config.difficulty == "HARD" and reported.config.seed == 5
         # a setup the simulator cannot start is refused, the running session goes on
         link.load(SessionSetup(scenario="NOWHERE").to_json())
@@ -318,3 +318,60 @@ def test_the_control_channel_outlives_a_session_end(drill) -> None:
     link.reset()
     settle(host, link)
     assert link.take_refusals() == ["speed x3"]
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_request_with_no_answer_goes_again_and_runs_once() -> None:
+    # 0-4d3: on DDS the first request may go before the console's writer and the simulator's
+    # reader have met; the console sends it again, the simulator carries it out once
+    host = drill_host(ai=False)
+    clock = Clock()
+    link = SimLink(host.bus, clock=clock)
+    try:
+        link.pause()
+        settle(host, link)
+        tick = host.engine.clock.tick
+        request = link.step()
+        clock.now += 1.5                              # no answer yet (nothing read the request)
+        link.update()                                 # so it goes again
+        assert link.pending and host.bus.published[topics.SIM_CONTROL] == 3
+        settle(host, link)                            # both copies arrive
+        assert host.engine.clock.tick == tick + 1     # one tick, not two
+        assert link.answered(request) and not link.pending and link.take_refusals() == []
+    finally:
+        host.close()
+
+
+def test_a_request_never_answered_is_given_up() -> None:
+    bus = default_bus()
+    clock = Clock()
+    link = SimLink(bus, clock=clock)                  # no simulator on this bus
+    link.pause()
+    assert link.paused
+    for _ in range(RESEND_LIMIT + 2):
+        clock.now += 1.5
+        link.update()
+    assert not link.pending and not link.paused
+    assert link.take_refusals() == ["no answer from the simulator"]
+
+
+def test_the_setup_goes_apart_from_the_status(drill) -> None:
+    # 0-4d3: the setup (with the whole day plan) only when it changes, not with each status
+    host, link, _picture = drill
+    settle(host, link)
+    assert link.ready and SessionSetup.from_json(link.setup_json).scenario == "DRILL-CONFLICT"
+    assert not hasattr(link.status, "setup_json")
+    sent = host.bus.published[topics.SIM_SETUP]
+    link.set_speed(8)
+    host.pump(5.0)
+    assert host.bus.published[topics.SIM_SETUP] == sent
+    link.set_ai(False)
+    settle(host, link)
+    assert host.bus.published[topics.SIM_SETUP] == sent + 1 and not SessionSetup.from_json(link.setup_json).ai

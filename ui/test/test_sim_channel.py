@@ -17,7 +17,7 @@ import pytest
 from ui.app import ConsoleApp
 
 ROOT = Path(__file__).resolve().parents[2]
-PUMPS = {"__init__", "step", "settle", "_drive", "close", "main"}   # where the console runs the in-process host
+PUMPS = {"__init__", "step", "settle", "_drive", "close", "main", "_run_console"}   # where the console runs the in-process host
 
 
 def test_the_console_touches_the_simulator_only_where_it_pumps_it() -> None:
