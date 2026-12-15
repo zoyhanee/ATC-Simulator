@@ -182,8 +182,7 @@ def test_a_lost_track_drops_the_pending_clearance(app, monkeypatch) -> None:
     lost = dataclasses.replace(flight, track=None, state=None)
     monkeypatch.setattr(app, "_selected", lambda: lost)
     sent = []
-    monkeypatch.setattr(app, "submit", lambda command, *a, **k: sent.append(command))
-    monkeypatch.setattr(app, "human_decision", lambda *a, **k: sent.append("decision"))
+    monkeypatch.setattr(app, "send", lambda commands, *a, **k: sent.append(commands))
     app.send_clearance()
     assert not sent and not app.clearance.pending
 
@@ -192,6 +191,6 @@ def test_a_commit_needs_a_published_target(app, monkeypatch) -> None:
     flight = next(f for f in map(app.flight, (t.callsign for t in app.picture.tracks.values())) if f and f.state)
     app.selected = flight.callsign
     sent = []
-    monkeypatch.setattr(app, "submit", lambda command, *a, **k: sent.append(command))
+    monkeypatch.setattr(app, "send", lambda commands, *a, **k: sent.append(commands))
     app.cmd_commit("NOSUCH99")
     assert not sent

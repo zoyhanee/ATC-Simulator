@@ -20,11 +20,24 @@ Aircraft are named by callsign. An aircraft without one (legacy demo
 scenarios, tests) is named by the first 8 hex digits of its id - as the
 session log already names it (truth bridge T9). Command classes outside
 the contract go the legacy way, without messages (T10).
+
+Two kinds of input reach the core (phase 0-4c, docs/architecture/21
+section 14.5):
+
+* the console's ControlInput, published on the bus by the console
+  itself (console.control): its commands by callsign and the trainee's
+  decision. The core takes them at the start of the tick (`intake`),
+  records the decision and handles the commands before the queued ones;
+  one ControlResult answers the whole input.
+* commands queued in-process (agents, replays, tests): encoded here,
+  sent and handled as decoded, one input per command (`receive`).
 """
 
 from __future__ import annotations
 
+import json
 from collections import Counter
+from dataclasses import dataclass, field
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from bus import topics, v1
@@ -38,8 +51,8 @@ from commands.mcrc_commands import (
 from commands.navigation_commands import DirectToCommand, HoldCommand, ResumeNavigationCommand
 from commands.speed_command import ResumeCruiseCommand, SpeedCommand
 from commands.vertical_speed_command import VerticalSpeedCommand
-from knowledge.location import Location
 from knowledge.waypoint import Waypoint
+from runtime.decision import Candidate, Decision
 from sim.pilot import FLIGHT_KINDS, TURN_DIRECTIONS, PseudoPilot, waypoint
 
 K = v1.CommandKind
@@ -188,6 +201,34 @@ class CommandCodec:
         raise ValueError(f"unknown command kind {kind}")
 
 
+def decision_of(message: v1.Decision, tick: int, time: float) -> Decision:
+    """The decision record (runtime.decision) of a decision message."""
+    try:
+        situation = json.loads(message.situation_json or "{}")
+    except ValueError:
+        situation = {}
+    return Decision(
+        decision_id=message.decision_id, decision_maker=message.decision_maker, target=message.callsign or None,
+        objective=message.objective.name.removeprefix("OBJ_"), rationale=message.rationale,
+        observation_id=message.observation_id or None,
+        candidates=[Candidate(c.option, c.feasible, c.score, c.note) for c in message.candidates],
+        selected=list(message.selected), confidence=message.confidence,
+        situation=situation if isinstance(situation, dict) else {}, tick=tick, time=time,
+    )
+
+
+@dataclass(slots=True)
+class ExternalInput:
+    """A ControlInput from outside the core, as taken at the start of a tick."""
+
+    message: v1.ControlInput
+    decision: Decision | None
+    commands: list                                       # decoded (legacy command objects)
+    outcomes: list = field(default_factory=list)          # v1.CommandOutcome, one per handled command
+    error: str | None = None                              # the input could not be decoded
+    decision_event_id: str = ""                           # DECISION_MADE of its decision
+
+
 class ControlBoundary:
     """
     The engine's command path through the bus (in one process until slice F):
@@ -205,7 +246,10 @@ class ControlBoundary:
         self.pilot = PseudoPilot(self.labels.find)              # simulator side
         self._inputs = bus.reader(topics.CONTROL_INPUT)          # core side
         self._clearances = bus.reader(topics.CLEARANCE)          # simulator side
-        self._messages: dict[int, tuple[str, v1.Command]] = {}  # id(decoded command) -> (input id, message)
+        # id(decoded command) -> (input id, message, the outside input it came in or None)
+        self._messages: dict[int, tuple[str, v1.Command, ExternalInput | None]] = {}
+        self._backlog: list[v1.ControlInput] = []               # outside inputs that came during a tick
+        self._own_ids: set[str] = set()                          # own inputs sent, not back yet
         self._seq = (-1, 0)
         self.stats: Counter = Counter()
 
@@ -213,6 +257,8 @@ class ControlBoundary:
         self._inputs.take()
         self._clearances.take()
         self._messages.clear()
+        self._backlog.clear()
+        self._own_ids.clear()
         self._seq = (-1, 0)
 
     def _stamp(self) -> v1.Stamp:
@@ -224,23 +270,89 @@ class ControlBoundary:
         self._seq = (self.clock.tick, n)
         return f"{self.clock.tick}.i{n}"
 
+    def intake(self, observation_id: str | None = None) -> list[ExternalInput]:
+        """
+        The control inputs from outside the core (the console), in the
+        order they came: each one's decision (with the observation the
+        core had when it came, if the input names none) and its decoded
+        commands. An input that cannot be decoded is answered rejected
+        and handles nothing.
+        """
+
+        taken, self._backlog = self._backlog + self._outside(self._inputs.take()), []
+        out = []
+        seen = set()
+        for message in taken:
+            external = ExternalInput(message=message, decision=None, commands=[])
+            try:
+                if message.input_id in seen:
+                    raise ValueError(f"input id {message.input_id} used twice")
+                if message.decision:
+                    decision = decision_of(message.decision[0], self.clock.tick, self.clock.time)
+                    if decision.observation_id is None:
+                        decision.observation_id = observation_id
+                    external.decision = decision
+                external.commands = self.codec.decode(message)
+                if external.decision is not None:
+                    # the input's commands come from its decision
+                    for command in external.commands:
+                        command.decision_id = external.decision.decision_id
+            except Exception as exc:  # noqa: BLE001 - a bad input never aborts the tick
+                external.decision, external.commands, external.error = None, [], str(exc)
+            seen.add(message.input_id)
+            for decoded, cmd in zip(external.commands, message.commands):
+                self._messages[id(decoded)] = (message.input_id, cmd, external)
+            self.stats["external"] += 1
+            if not external.commands:
+                self._answer(external)
+            out.append(external)
+        return out
+
     def receive(self, command):
         """The command as the core receives it: encoded, sent, decoded."""
         try:
             message = self.codec.control_input(command, self._stamp(), self._input_id())
+            self._own_ids.add(message.input_id)
             self.bus.publish(topics.CONTROL_INPUT, message)
-            (received,) = self._inputs.take()
+            received = self._own(message.input_id)
             (decoded,) = self.codec.decode(received)
         except KeyError:
             self.stats["legacy"] += 1                            # T10: outside the contract
             return command
         except Exception:  # noqa: BLE001 - e.g. a string longer than the contract allows
-            self._inputs.take()
+            self._own(None)
             self.stats["unencodable"] += 1                       # T10: never abort the tick
             return command
-        self._messages[id(decoded)] = (received.input_id, received.commands[0])
+        self._messages[id(decoded)] = (received.input_id, received.commands[0], None)
         self.stats["messages"] += 1
         return decoded
+
+    def _outside(self, messages) -> list[v1.ControlInput]:
+        """The inputs from outside the core: not a disposal, not one of our own (a late one is dropped)."""
+        out = []
+        for message in messages:
+            if not isinstance(message, v1.ControlInput):
+                continue
+            if message.input_id in self._own_ids:
+                self._own_ids.discard(message.input_id)
+                continue
+            out.append(message)
+        return out
+
+    def _own(self, input_id: str | None) -> v1.ControlInput | None:
+        """Our own input back from the bus; an outside input that came meanwhile waits for the next tick."""
+        own = None
+        rest = []
+        for message in self._inputs.take():
+            if own is None and input_id is not None and getattr(message, "input_id", None) == input_id:
+                own = message
+                self._own_ids.discard(input_id)
+            else:
+                rest.append(message)
+        self._backlog.extend(self._outside(rest))
+        if input_id is not None and own is None:
+            raise LookupError(f"control input {input_id} did not come back")
+        return own
 
     def process(self, command) -> CommandResult:
         """Validate and authorize (core); a flight clearance goes to the pseudo-pilot (simulator)."""
@@ -274,14 +386,34 @@ class ControlBoundary:
         entry = self._messages.pop(id(handled), None)
         if entry is None:
             return
-        input_id, message = entry
+        input_id, message, external = entry
+        outcome = v1.CommandOutcome(
+            command_id=getattr(handled, "command_id", "") or "", kind=message.body.discriminator,
+            callsign=message.callsign,
+            status=v1.CommandStatus.CS_ACKNOWLEDGED if result.success else v1.CommandStatus.CS_REJECTED,
+            reason=(result.error or "")[:REASON_MAX],
+        )
+        if external is None:
+            self._publish_result(input_id, getattr(handled, "issuer", None) or "", "", [outcome])
+            return
+        external.outcomes.append(outcome)
+        if len(external.outcomes) == len(external.commands):
+            self._answer(external)
+
+    def _answer(self, external: ExternalInput) -> None:
+        """One ControlResult for a whole outside input (every command rejected if it could not be read)."""
+        outcomes = external.outcomes
+        if external.error is not None:
+            outcomes = [
+                v1.CommandOutcome(command_id="", kind=cmd.body.discriminator, callsign=cmd.callsign,
+                                  status=v1.CommandStatus.CS_REJECTED, reason=external.error[:REASON_MAX])
+                for cmd in external.message.commands
+            ]
+        self._publish_result(external.message.input_id, external.message.issuer, external.decision_event_id,
+                             outcomes)
+
+    def _publish_result(self, input_id: str, issuer: str, decision_event_id: str, outcomes: list) -> None:
         self.bus.publish(topics.CONTROL_RESULT, v1.ControlResult(
-            stamp=self._stamp(), input_id=input_id, issuer=getattr(handled, "issuer", None) or "",
-            decision_event_id="",
-            outcomes=[v1.CommandOutcome(
-                command_id=getattr(handled, "command_id", "") or "", kind=message.body.discriminator,
-                callsign=message.callsign,
-                status=v1.CommandStatus.CS_ACKNOWLEDGED if result.success else v1.CommandStatus.CS_REJECTED,
-                reason=(result.error or "")[:REASON_MAX],
-            )],
+            stamp=self._stamp(), input_id=input_id, issuer=issuer, decision_event_id=decision_event_id,
+            outcomes=outcomes,
         ))

@@ -18,15 +18,16 @@ start at the aircraft's current clearance; changes are pending
 
 Fighters turn at 60 deg of bank and keep their cruise Mach unless a
 speed is assigned (knowledge.aircraft_performance).
+
+The composer is bound to a flight by its callsign, and its commands
+name the flight by callsign (console.control, phase 0-4c).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from commands.altitude_command import AltitudeCommand
-from commands.heading_command import HeadingCommand
-from commands.speed_command import ResumeCruiseCommand, SpeedCommand
+from console import control
 from knowledge.atmosphere import kt_to_mach, mach_to_kt
 from knowledge.geodesy import initial_bearing_deg
 from navigation.heading_math import heading_error
@@ -43,7 +44,7 @@ def fmt_level(altitude_ft: float) -> str:
 
 @dataclass
 class ClearanceComposer:
-    aircraft_id: object | None = None
+    callsign: str | None = None        # the flight it is bound to
     heading: float | None = None
     turn: str | None = None
     altitude: float | None = None
@@ -69,10 +70,10 @@ class ClearanceComposer:
     # -- binding --------------------------------------------------------
 
     def bind(self, aircraft) -> None:
-        aircraft_id = aircraft.id if aircraft is not None else None
-        if aircraft_id != self.aircraft_id:
+        callsign = aircraft.callsign if aircraft is not None else None
+        if callsign != self.callsign:
             self.clear()
-            self.aircraft_id = aircraft_id
+            self.callsign = callsign
             if aircraft is not None:
                 self.unit = "M" if aircraft.performance.cruise_mach is not None else "KT"
 
@@ -134,8 +135,6 @@ class ClearanceComposer:
 
     def set_turn(self, direction: str | None) -> None:
         self.turn = None if self.turn == direction else direction
-        if self.heading is None and self.turn is not None and self.aircraft_id is not None:
-            pass
 
     def nudge_altitude(self, aircraft, delta_ft: float) -> None:
         base = round(self.shown_altitude(aircraft) / 1000.0) * 1000.0
@@ -214,19 +213,20 @@ class ClearanceComposer:
 
     # -- output ---------------------------------------------------------
 
-    def commands(self, aircraft, issuer: str | None) -> list:
+    def commands(self, aircraft) -> list:
+        """The pending clearance as commands (bus v1.Command) to the flight's callsign."""
+        callsign = aircraft.callsign
         commands = []
         if self.heading is not None:
-            commands.append(HeadingCommand(aircraft_id=aircraft.id, heading=self.heading % 360.0,
-                                           turn_direction=self.turn, issuer=issuer))
+            commands.append(control.heading(callsign, self.heading % 360.0, self.turn))
         if self.altitude is not None:
-            commands.append(AltitudeCommand(aircraft_id=aircraft.id, altitude=self.altitude, issuer=issuer))
+            commands.append(control.altitude(callsign, self.altitude))
         if self.cruise:
-            commands.append(ResumeCruiseCommand(aircraft_id=aircraft.id, issuer=issuer))
+            commands.append(control.resume_cruise(callsign))
         elif self.mach is not None:
-            commands.append(SpeedCommand(aircraft_id=aircraft.id, mach=round(self.mach, 2), issuer=issuer))
+            commands.append(control.speed(callsign, mach=round(self.mach, 2)))
         elif self.speed_kt is not None:
-            commands.append(SpeedCommand(aircraft_id=aircraft.id, ground_speed=self.speed_kt, issuer=issuer))
+            commands.append(control.speed(callsign, ground_speed_kt=self.speed_kt))
         return commands
 
     def phraseology(self, aircraft) -> str:

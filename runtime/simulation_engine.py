@@ -196,6 +196,8 @@ class SimulationEngine:
         self._update_operations(dt)
         self.core.grant_scenario_authority(self.scenario)
         self.core.update_staffing(self.controllers)
+        # the console's control inputs (decided on the last observation)
+        self.core.receive_inputs(getattr(self.last_observation, "observation_id", None))
         observation = self._run_controller()
         if self.world.operations is not None:
             self.world.operations.set_picture(observation)     # core air picture for validation

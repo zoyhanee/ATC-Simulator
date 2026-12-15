@@ -571,7 +571,7 @@ class Decision(idl.IdlStruct, typename="atc.v1.Decision"):
     rationale: types.bounded_str[256]
     observation_id: types.bounded_str[48]
     candidates: types.sequence['atc.v1.Candidate']
-    selected: types.sequence[types.bounded_str[64]]
+    selected: types.sequence[types.bounded_str[128]]
     confidence: Optional[types.float64]
     situation_json: str
 

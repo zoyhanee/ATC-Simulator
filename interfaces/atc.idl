@@ -417,7 +417,7 @@ module v1 {
     string<256>           rationale;
     string<48>            observation_id;
     sequence<Candidate>   candidates;
-    sequence<string<64> > selected;          // 명령 요약
+    sequence<string<128> > selected;         // 명령 요약 (0-4c: 64 → 128, 대기 명령 요약이 64를 넘음)
     @optional double      confidence;
     string                situation_json;
   };

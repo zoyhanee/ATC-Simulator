@@ -47,21 +47,6 @@ from typing import Callable
 import pygame
 
 from bus import v1
-from commands.altitude_command import AltitudeCommand
-from commands.heading_command import HeadingCommand
-from commands.mcrc_commands import (
-    AcceptHandoffCommand,
-    CancelCommitCommand,
-    CommitCommand,
-    OfferHandoffCommand,
-    ReassignMOACommand,
-)
-from commands.navigation_commands import (
-    DirectToCommand,
-    HoldCommand,
-    ResumeNavigationCommand,
-)
-from commands.speed_command import SpeedCommand
 from controller.rule_based_wao import RuleBasedWAO
 from knowledge.location import Location
 from knowledge.geodesy import distance_nm, initial_bearing_deg
@@ -91,11 +76,12 @@ from traffic.feed import ScheduledFeed, ThreadedFeed
 from traffic.providers import ATTRIBUTION, AdsbLolProvider, open_replay_provider
 from traffic.reports import ADSB_SOURCE
 from ui.chart_layers import LAYERS, ChartLayers
-from commands.identity_command import SetIdentityCommand
 from knowledge.identity import IDENTITIES, identity
 from traffic.routes import RouteLookup
 from ui.geodata import load_coastline, project_polygon
 from ui.labels import LabelPlacer, place_text
+from console import control
+from console.control import ConsoleControl
 from console.flight import ConsoleFlight, console_flight, moa_free_at, moa_reserved_by_other
 from console.picture import ConsolePicture
 from ui.tracks import HistoryDot, PlotRef, TrackRenderer, flight_name
@@ -336,6 +322,8 @@ class ConsoleApp:
         # what the console draws: the core's bus messages only (phase 0-4b)
         self.picture = ConsolePicture(self.engine.bus)
         self.picture.update()
+        # what the console sends: ControlInput on the bus (phase 0-4c)
+        self.control = ConsoleControl(self.engine.bus, self.picture, self.position)
         self.agent = None
         if self.operations is not None and self.replay is None:
             self.agent = RuleBasedWAO(self.operations.airspace, self.position)
@@ -449,75 +437,22 @@ class ConsoleApp:
             self.recorder.close(self.engine.result())
             self.recorder = None
 
-    HUMAN_OBJECTIVES = {
-        "AcceptHandoffCommand": ("ACCEPT_HANDOFF", "accept hand-off"),
-        "OfferHandoffCommand": ("HANDOFF", "hand off"),
-        "ReassignMOACommand": ("MOA_REASSIGNMENT", "reassign MOA"),
-        "DirectToCommand": ("TRANSIT", "direct"),
-        "HoldCommand": ("HOLD_FOR_MOA", "hold"),
-        "ResumeNavigationCommand": ("TRANSIT", "resume own navigation"),
-        "SetIdentityCommand": ("IDENTIFICATION", "identify"),
-        "CommitCommand": ("COMMIT", "commit"),
-        "CancelCommitCommand": ("COMMIT", "cancel commit"),
-    }
-
-    def human_decision(self, commands, objective=None, rationale=None):
+    def send(self, commands, objective=None, rationale=None, issuer=None) -> bool:
         """
-        Decision record of the trainee (ontology 06) for commands sent
-        from the console: objective (selected or inferred), rationale
-        (R/T text / action), the observation it was made on.
+        Send commands (bus v1.Command, by callsign) with the trainee's
+        decision as one ControlInput (console.control, phase 0-4c); the
+        core takes it at its next tick. False: nothing went (replay).
         """
 
-        from runtime.decision import Decision, summarize
-
-        first = commands[0]
-        aircraft = self.engine.world.get_entity(getattr(first, "aircraft_id", None))
-        callsign = getattr(aircraft, "callsign", None)
-        default_objective, action = self.HUMAN_OBJECTIVES.get(type(first).__name__, ("VECTOR", "clearance"))
-        if type(first).__name__ == "SetIdentityCommand" and getattr(first, "code", "") in ("I", "A") \
-                and self.operations is not None and aircraft is not None \
-                and self.operations.sortie_for(aircraft.id) is not None:
-            default_objective, action = "CDCM", "CDCM"
-        if type(first).__name__ == "CommitCommand" and self.operations is not None:
-            action = f"commit against {self.operations.callsign_for(first._target())}"
-        alerts = [
-            p for p in self.engine.last_predictions
-            if aircraft is not None and aircraft.id in (p.first_aircraft_id, p.second_aircraft_id)
-        ]
-        if objective is None:
-            objective = "SEPARATION" if alerts and default_objective == "VECTOR" else default_objective
-        observation = self.engine.last_observation
-        tick = self.engine.clock.tick + 1
-        self._human_seq = self._human_seq + 1 if getattr(self, "_human_tick", None) == tick else 1
-        self._human_tick = tick
-        sortie = self.operations.sortie_for(aircraft.id) if (self.operations and aircraft is not None) else None
-        return Decision(
-            decision_id=f"{self.position or 'CONSOLE'}-HUMAN-{tick}-{self._human_seq}",
-            decision_maker=f"HUMAN@{self.position or 'CONSOLE'}",
-            target=callsign,
-            objective=objective,
-            rationale=rationale or f"{action}: {', '.join(summarize(c) for c in commands)}",
-            observation_id=getattr(observation, "observation_id", None),
-            selected=[summarize(c) for c in commands],
-            situation={
-                "stca_with": [self.operations.callsign_for(p.second_aircraft_id if p.first_aircraft_id == aircraft.id else p.first_aircraft_id)
-                              for p in alerts] if self.operations else [],
-                "assigned_moa": getattr(sortie, "assigned_moa", None),
-            },
-            tick=tick,
-            time=self.engine.time,
-        )
-
-    def submit(self, command, decision=None) -> None:
         if self.replay is not None:
             self.flash("REPLAY: commands come from the log")
-            return
-        if decision is None:
-            decision = self.human_decision([command])
-            self.engine.submit_decision(decision)
-        command.origin = "HUMAN"
-        command.decision_id = decision.decision_id
-        self.engine.submit_command(command)
+            return False
+        self.control.position = self.position
+        try:
+            return self.control.send(list(commands), objective, rationale, issuer) is not None
+        except Exception as exc:  # noqa: BLE001 - a value outside the contract: say so, keep running
+            self.flash(f"not sent: {exc}"[:60])
+            return False
 
     def step(self) -> None:
         if self.engine.is_finished():
@@ -1014,10 +949,7 @@ class ConsoleApp:
     # ------------------------------------------------------------------
 
     def flight_id(self, callsign: str | None):
-        """
-        The core's flight id of a callsign, to address a command (until
-        commands go as ControlInput by callsign, 0-4c).
-        """
+        """Instructor only: the core's flight id of a callsign (commands name the callsign)."""
 
         if not callsign or self.operations is None:
             return None
@@ -1030,7 +962,7 @@ class ConsoleApp:
 
     def flight(self, callsign: str | None) -> ConsoleFlight | None:
         """A flight of the picture: its strip and system track (console.flight)."""
-        return console_flight(self.picture, callsign, self.flight_id(callsign))
+        return console_flight(self.picture, callsign)
 
     def _selected(self) -> ConsoleFlight | None:
         return self.flight(self.selected)
@@ -1079,18 +1011,13 @@ class ConsoleApp:
             return
         composer.bind(aircraft)
         text = composer.phraseology(aircraft)
-        commands = composer.commands(aircraft, self._issuer())
-        if self.replay is not None:
-            self.flash("REPLAY: commands come from the log")
+        commands = composer.commands(aircraft)
+        if not self.send(commands, objective=composer.intent, rationale=text):
             return
-        decision = self.human_decision(commands, objective=composer.intent, rationale=text)
-        self.engine.submit_decision(decision)
-        for command in commands:
-            self.submit(command, decision)
         if self.recorder is not None:
             self.recorder.note(
                 "CLEARANCE", self.engine.time, callsign=aircraft.callsign, issuer=self._issuer(),
-                text=text, commands=[type(c).__name__ for c in commands],
+                text=text, commands=[control.NAMES[c.body.discriminator] + "Command" for c in commands],
             )
         self._log(self.engine.time, f"ME {text}", theme.OWN)
         composer.clear()
@@ -1107,7 +1034,7 @@ class ConsoleApp:
         aircraft = self._selected()
         if aircraft is None:
             return
-        self.submit(SetIdentityCommand(aircraft_id=aircraft.id, code=code, issuer=self._issuer() or "MCRC"))
+        self.send([control.set_identity(aircraft.callsign, code)], issuer=self._issuer() or "MCRC")
 
     def toggle_commit_pick(self) -> None:
         self.commit_pick = not self.commit_pick
@@ -1119,21 +1046,20 @@ class ConsoleApp:
         aircraft = self._selected()
         self.commit_pick = False
         # a flight the core publishes (its strip), not any callsign
-        target_id = self.flight_id(target) if self.picture.strip_of(target) is not None else None
-        if aircraft is None or target_id is None or target_id == aircraft.id:
+        if aircraft is None or not target or self.picture.strip_of(target) is None or target == aircraft.callsign:
             return
-        self.submit(CommitCommand(aircraft_id=aircraft.id, target_id=target_id, issuer=self._issuer() or "MCRC"))
+        self.send([control.commit(aircraft.callsign, target)], issuer=self._issuer() or "MCRC")
 
     def cmd_cancel_commit(self) -> None:
         aircraft = self._selected()
         if aircraft is None:
             return
-        self.submit(CancelCommitCommand(aircraft_id=aircraft.id, issuer=self._issuer() or "MCRC"))
+        self.send([control.cancel_commit(aircraft.callsign)], issuer=self._issuer() or "MCRC")
 
     def cmd_accept(self) -> None:
         aircraft = self._selected()
-        if aircraft and self.operations:
-            self.submit(AcceptHandoffCommand(aircraft_id=aircraft.id, issuer=self._issuer()))
+        if aircraft:
+            self.send([control.accept_handoff(aircraft.callsign)])
 
     def _transit_destination(self, flight):
         """A transit sortie's destination airfield (its strip) in the static airspace."""
@@ -1149,13 +1075,13 @@ class ConsoleApp:
             from knowledge.waypoint import Waypoint
 
             fix = Waypoint(identifier=destination.icao or destination.identifier, location=destination.location)
-            self.submit(DirectToCommand(aircraft_id=aircraft.id, fix=fix, issuer=self._issuer()))
+            self.send([control.direct_to(aircraft.callsign, fix)])
             return
         moa = self._assigned_moa(aircraft) if aircraft else None
         if moa is None:
             self.flash("no assigned MOA")
             return
-        self.submit(DirectToCommand(aircraft_id=aircraft.id, fix=moa.entry, issuer=self._issuer()))
+        self.send([control.direct_to(aircraft.callsign, moa.entry)])
 
     def cmd_hold(self) -> None:
         aircraft = self._selected()
@@ -1163,11 +1089,11 @@ class ConsoleApp:
         if moa is None:
             self.flash("no assigned MOA")
             return
-        self.submit(HoldCommand(
-            aircraft_id=aircraft.id, fix=moa.holding_fix,
-            inbound_course=initial_bearing_deg(moa.holding_fix.location, moa.entry.location),
-            speed=300.0, issuer=self._issuer(),
-        ))
+        self.send([control.hold(
+            aircraft.callsign, moa.holding_fix,
+            inbound_course_deg=round(initial_bearing_deg(moa.holding_fix.location, moa.entry.location), 1),
+            speed_kt=300.0,
+        )])
 
     def cmd_offer_handoff(self) -> None:
         """
@@ -1180,12 +1106,12 @@ class ConsoleApp:
         if target is None:
             self.flash("no next position")
             return
-        self.submit(OfferHandoffCommand(aircraft_id=aircraft.id, to_position=target, issuer=self._issuer()))
+        self.send([control.offer_handoff(aircraft.callsign, target)])
 
     def cmd_resume(self) -> None:
         aircraft = self._selected()
         if aircraft:
-            self.submit(ResumeNavigationCommand(aircraft_id=aircraft.id, issuer=self._issuer()))
+            self.send([control.resume_navigation(aircraft.callsign)])
 
     def cmd_reassign(self, moa_id: str) -> None:
         aircraft = self._selected()
@@ -1193,10 +1119,13 @@ class ConsoleApp:
         if aircraft is None or airspace is None:
             return
         moa = airspace.moas[moa_id]
-        issuer = self._issuer()
-        self.submit(ReassignMOACommand(aircraft_id=aircraft.id, moa_id=moa_id, reason="trainee decision", issuer=issuer))
-        self.submit(DirectToCommand(aircraft_id=aircraft.id, fix=moa.entry, issuer=issuer))
-        self.submit(AltitudeCommand(aircraft_id=aircraft.id, altitude=transit_altitude(moa), issuer=issuer))
+        callsign = aircraft.callsign
+        # one decision, three commands (one ControlInput)
+        self.send([
+            control.reassign_moa(callsign, moa_id, reason="trainee decision"),
+            control.direct_to(callsign, moa.entry),
+            control.altitude(callsign, transit_altitude(moa)),
+        ])
         self.show_reassign = False
 
     def center_on_selected(self) -> None:
@@ -1714,7 +1643,7 @@ class ConsoleApp:
 
         aircraft = self._selected()
         composer = self.clearance
-        if aircraft is None or composer.aircraft_id != aircraft.id or aircraft.state is None:
+        if aircraft is None or composer.callsign != aircraft.callsign or aircraft.state is None:
             return
         loc = aircraft.state.location
         start = self.view.to_screen(loc.latitude, loc.longitude)
@@ -1936,16 +1865,16 @@ class ConsoleApp:
             col, row = index % 7, index // 7
             self._button(
                 (box.x + 8 + col * bw, ty + row * 22, bw - 3, 19), c,
-                lambda c=c, aid=flight_id: self.submit(SetIdentityCommand(aircraft_id=aid, code=c, issuer=self._issuer() or "MCRC")),
+                lambda c=c, cs=self.popup: self.send([control.set_identity(cs, c)], issuer=self._issuer() or "MCRC"),
                 active=c == code,
-                enabled=flight_id is not None,
+                enabled=bool(self.popup),
             )
         if operations is not None and civil:
             index = len(codes)
             col, row = index % 7, index // 7
             self._button(
                 (box.x + 8 + col * bw, ty + row * 22, bw - 3, 19), "AUTO",
-                lambda aid=flight_id: self.submit(SetIdentityCommand(aircraft_id=aid, code="AUTO", issuer=self._issuer() or "MCRC")),
+                lambda cs=self.popup: self.send([control.set_identity(cs, "AUTO")], issuer=self._issuer() or "MCRC"),
                 active=flight_id not in operations.manual_identities,
             )
 
@@ -2080,7 +2009,7 @@ class ConsoleApp:
 
     def _accept(self, callsign: str) -> None:
         self.selected = callsign
-        self.submit(AcceptHandoffCommand(aircraft_id=self.operations.flight_id_of(callsign), issuer=self._issuer()))
+        self.send([control.accept_handoff(callsign)])
 
     def _draw_moa_board(self, x, y) -> int:
         """MOA board of the core (MoaState messages); MOA names and kinds are static airspace data."""

@@ -21,7 +21,7 @@ from commands.base_command import BaseCommand
 from commands.command_processor import CommandProcessor
 from commands.command_queue import CommandQueue
 from commands.command_result import CommandResult
-from conflict.prediction import observed_tracks, ConflictPredictor, system_tracks
+from conflict.prediction import ConflictPredictor, observed_tracks, system_tracks
 from core.stca import StcaMonitor
 from runtime.command_registry import CommandRegistry
 from runtime.control_boundary import ControlBoundary
@@ -57,6 +57,7 @@ class CoreEngine:
         self.last_command_results: list[CommandResult] = []
         # decisions (DECISION_MADE) and the commands they cause
         self.pending_decisions: list = []
+        self._external_inputs: list = []           # the console's ControlInputs of this tick (0-4c)
         self._decision_events: dict = {}
         self._decision_objectives: dict = {}
         # who staffs which control position (CONTROLLER_STAFFED)
@@ -123,6 +124,20 @@ class CoreEngine:
                   "type": "HUMAN" if agent.startswith("HUMAN@") else "AI"},
         ))
 
+    def receive_inputs(self, observation_id: str | None = None) -> None:
+        """
+        Take the control inputs sent from outside the core (the console's
+        ControlInput, phase 0-4c): their decisions are recorded with this
+        tick's, before the agents'; their commands are handled first in
+        process_commands. `observation_id`: the core's observation the
+        console saw when it decided (the last one).
+        """
+
+        self._external_inputs = self.control.intake(observation_id)
+        for external in self._external_inputs:
+            if external.decision is not None:
+                self.pending_decisions.append(external.decision)
+
     def submit_decision(self, decision) -> None:
         """
         Record a decision (runtime.decision.Decision) made outside the
@@ -166,26 +181,37 @@ class CoreEngine:
 
         self.last_command_results.clear()
 
+        externals, self._external_inputs = self._external_inputs, []
+        for external in externals:                   # the console's, in the order they came
+            if external.decision is not None:
+                event_id = self._decision_events.get(external.decision.decision_id)
+                external.decision_event_id = "" if event_id is None else str(event_id)
+            for command in external.commands:
+                self._handle(command, command)
+
         while not self.command_queue.empty():
             submitted = self.command_queue.pop()
-            command = self.control.receive(submitted)
-            receiver = self._receiver_of(command)
+            self._handle(submitted, self.control.receive(submitted))
 
-            try:
-                result = self.control.process(command)
-            except Exception as exc:  # noqa: BLE001 - recorded
-                result = CommandResult(
-                    success=False,
-                    command=command,
-                    error=str(exc),
-                )
+    def _handle(self, submitted, command) -> None:
+        """Validate and apply one command (as received), record it, answer it."""
+        receiver = self._receiver_of(command)
 
-            self.last_command_results.append(
-                result if command is submitted
-                else CommandResult(success=result.success, command=submitted, error=result.error)
+        try:
+            result = self.control.process(command)
+        except Exception as exc:  # noqa: BLE001 - recorded
+            result = CommandResult(
+                success=False,
+                command=command,
+                error=str(exc),
             )
-            self._emit_command_event(result, receiver)
-            self.control.settle(submitted, command, result)
+
+        self.last_command_results.append(
+            result if command is submitted
+            else CommandResult(success=result.success, command=submitted, error=result.error)
+        )
+        self._emit_command_event(result, receiver)
+        self.control.settle(submitted, command, result)
 
     def _receiver_of(self, command) -> str | None:
         """
@@ -445,6 +471,7 @@ class CoreEngine:
         self.stca.withdraw(self.bus)
         self.stca.reset()
         self.pending_decisions.clear()
+        self._external_inputs = []
         self._decision_events = {}
         self._decision_objectives = {}
         self.command_log.reset()

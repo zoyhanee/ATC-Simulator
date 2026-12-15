@@ -8,8 +8,7 @@ simulated aircraft. Everything comes from the core's messages kept in
 `console.picture`: position, level, heading and speed from the system
 track; owner, hand-off, sortie, cleared values and fuel from the strip;
 the type's performance from the static performance table (the strip's
-type). `id` is the core's flight id, used only to send commands until
-they go as ControlInput by callsign (0-4c).
+type). Commands name the flight by its callsign (console.control, 0-4c).
 """
 
 from __future__ import annotations
@@ -137,7 +136,6 @@ def state_of(track, strip: v1.FlightStrip) -> FlightState:
 class ConsoleFlight:
     """A flight of the picture: its strip and, while it has one, its system track."""
 
-    id: Any                           # the core's flight id (commands, until 0-4c)
     strip: v1.FlightStrip
     track: Any                        # console.picture.ConsoleTrack, None: no radar contact
     performance: AircraftPerformance
@@ -175,17 +173,16 @@ class ConsoleFlight:
         return self.strip.nav_mode != v1.NavMode.NAV_LNAV
 
 
-def console_flight(picture, callsign: str | None, flight_id) -> ConsoleFlight | None:
-    """The flight of a callsign in the picture (None without a strip or a flight id)."""
+def console_flight(picture, callsign: str | None) -> ConsoleFlight | None:
+    """The flight of a callsign in the picture (None without a strip)."""
 
-    if not callsign or flight_id is None:
+    if not callsign:
         return None
     strip = picture.strip_of(callsign)
     if strip is None:
         return None
     track = picture.track_of(callsign)
     return ConsoleFlight(
-        id=flight_id,
         strip=strip,
         track=track,
         performance=get_performance(strip.aircraft_type or None),

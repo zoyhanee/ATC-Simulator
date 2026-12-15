@@ -60,7 +60,7 @@ class CommandWindow:
     def __init__(self, app) -> None:
         self.app = app
         self.visible = False
-        self.aircraft_id = None
+        self.callsign = None               # the flight it is bound to
         self.values = {f: "" for f in FIELDS}
         self.focus = 0
         self.intent = None
@@ -77,7 +77,7 @@ class CommandWindow:
         if aircraft is None:
             self.app.flash("select a track first")
             return
-        if aircraft.id != self.aircraft_id or not self.visible:
+        if aircraft.callsign != self.callsign or not self.visible:
             self._bind(aircraft)
             self.pos = None
         self.visible = True
@@ -88,7 +88,7 @@ class CommandWindow:
         self.picking = False
 
     def _bind(self, aircraft) -> None:
-        self.aircraft_id = aircraft.id if aircraft is not None else None
+        self.callsign = aircraft.callsign if aircraft is not None else None
         self.values = {f: "" for f in FIELDS}
         self.intent = None
         self.picking = False
@@ -176,7 +176,7 @@ class CommandWindow:
         if not self.visible:
             return False
         aircraft = self.app._selected()
-        if aircraft is None or aircraft.id != self.aircraft_id:
+        if aircraft is None or aircraft.callsign != self.callsign:
             self._bind(aircraft)
             if aircraft is None:
                 self.close()
@@ -295,7 +295,7 @@ class CommandWindow:
             self.close()
             self.rect = None
             return
-        if aircraft.id != self.aircraft_id:
+        if aircraft.callsign != self.callsign:
             self._bind(aircraft)
         info = aircraft.info
         seen = aircraft.state

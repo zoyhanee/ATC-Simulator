@@ -5,19 +5,19 @@ commands.
 
 from uuid import uuid4
 
-from commands.altitude_command import AltitudeCommand
-from commands.heading_command import HeadingCommand
-from commands.speed_command import ResumeCruiseCommand, SpeedCommand
+from bus import v1
 from knowledge.aircraft import Aircraft
 from knowledge.aircraft_category import AircraftCategory
 from knowledge.aircraft_state import AircraftState
 from knowledge.location import Location
 from ui.clearance import ClearanceComposer, fmt_level
 
+K = v1.CommandKind
 
-def aircraft(heading=180.0, altitude=14000.0, kind="KF16"):
+
+def aircraft(heading=180.0, altitude=14000.0, kind="KF16", callsign="VIPER E"):
     return Aircraft(
-        id=uuid4(), callsign="VIPER E", aircraft_type=kind, category=AircraftCategory.MILITARY,
+        id=uuid4(), callsign=callsign, aircraft_type=kind, category=AircraftCategory.MILITARY,
         state=AircraftState(location=Location(36.7, 126.4, altitude), heading=heading,
                             ground_speed=520.0, target_speed=520.0, cruise_speed=True),
     )
@@ -36,9 +36,11 @@ def test_fields_start_at_the_current_clearance_and_become_pending() -> None:
     assert c.pending
     text = c.phraseology(a)
     assert text.startswith("VIPER E, TURN LEFT HEADING 150, CLIMB AND MAINTAIN FL240, MAINTAIN MACH .")
-    commands = c.commands(a, "WAO1")
-    assert [type(x) for x in commands] == [HeadingCommand, AltitudeCommand, SpeedCommand]
-    assert commands[0].turn_direction == "L" and commands[1].altitude == 24000.0 and commands[2].mach is not None
+    commands = c.commands(a)
+    assert [x.body.discriminator for x in commands] == [K.CMD_HEADING, K.CMD_ALTITUDE, K.CMD_SPEED]
+    assert {x.callsign for x in commands} == {"VIPER E"}
+    assert commands[0].body.value.turn_direction == v1.TurnDirection.TURN_LEFT
+    assert commands[1].body.value.altitude_ft == 24000.0 and commands[2].body.value.mach is not None
 
 
 def test_typed_entries() -> None:
@@ -61,8 +63,8 @@ def test_cruise_descend_and_selection_change() -> None:
     c.apply_text(a, "FL", "120")
     c.set_cruise()
     assert c.phraseology(a) == "VIPER E, DESCEND AND MAINTAIN 12,000 FT, RESUME NORMAL SPEED"
-    assert isinstance(c.commands(a, "WAO1")[-1], ResumeCruiseCommand)
-    c.bind(aircraft())          # another aircraft: pending clearance dropped
+    assert c.commands(a)[-1].body.discriminator == K.CMD_RESUME_CRUISE
+    c.bind(aircraft(callsign="VIPER F"))          # another flight: pending clearance dropped
     assert not c.pending
     assert fmt_level(14000) == "FL140" and fmt_level(9500) == "9,500 FT"
 
@@ -73,7 +75,7 @@ def test_pick_heading_and_kt1_uses_knots() -> None:
     c.bind(a)
     c.pick(a, 36.7, 127.4)            # due east
     assert c.heading == 90.0 and not c.picking
-    k = aircraft(kind="KT1")
+    k = aircraft(kind="KT1", callsign="BLUE A")
     c.bind(k)
     assert c.unit == "KT"
     c.nudge_speed(k, 1)
