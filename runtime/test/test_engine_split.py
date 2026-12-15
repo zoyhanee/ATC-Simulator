@@ -5,6 +5,7 @@ and the core's steps; events and tick markers go on the bus.
 
 import ast
 import json
+import re
 from pathlib import Path
 
 from bus import topics, v1
@@ -31,6 +32,20 @@ def test_each_side_imports_nothing_of_the_other() -> None:
     assert not {m for m in core if m.split(".")[0] in {"sim", "scenario", "physics", "navigation", "scoring"}}
     simulator = imported(ROOT / "sim" / "engine.py")
     assert not {m for m in simulator if m.split(".")[0] in {"commands", "core"} or m == "runtime.core_engine"}
+
+
+def test_the_simulator_reads_the_core_state_through_its_view() -> None:
+    """Phase 0-6b3b (T20): hand-off, MOA board and sortie state only via sim.core_view.CoreView."""
+    direct = re.compile(r"\b(ops|operations)\.(handoff|board|sortie_for|ssr_code_for|next_position|"
+                        r"departure_geometry_to|runways|ssr|_sortie_by_aircraft|flight_id_of|callsign_for)\b")
+    state = re.compile(r"\bsortie\.(status|aircraft_id|assigned_moa|occupant_release_time|cdcm_\w+)\b")
+    paths = [ROOT / "sim" / name for name in ("positions.py", "traffic.py", "encounters.py", "engine.py")]
+    for path in [*paths, ROOT / "runtime" / "state_events.py"]:
+        source = path.read_text(encoding="utf-8")
+        found = [m.group(0) for m in direct.finditer(source)] + [m.group(0) for m in state.finditer(source)]
+        assert not found, (path.name, found)
+    # the core imports runtime.state_events (AXIS): it gets the view passed in, never the sim package
+    assert not {m for m in imported(ROOT / "runtime" / "state_events.py") if m.split(".")[0] == "sim"}
 
 
 def test_events_and_tick_markers_on_the_bus() -> None:

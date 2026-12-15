@@ -16,8 +16,9 @@ The core registers the flight (callsign, hand-off owner, MOA board,
 sortie phase, identity, CDCM assessment) - see
 Operations.apply_coordination.
 
-It still reads the core's sortie phases and MOA board to decide when a
-flight starts (truth bridge T11). It keeps its own record of the civil
+It reads the core's sortie phases, MOA board, SSR codes and departure
+geometry through sim.core_view.CoreView to decide when and where a
+flight starts (T11/T20, phase 0-6b3b). It keeps its own record of the civil
 flights it started (`civil_started`); the core marks its flight plans
 active when the activation message arrives.
 """
@@ -39,6 +40,7 @@ from knowledge.route_navigation import RouteNavigation
 from navigation.holding import HoldingPattern
 from operations.position_names import ACC_POSITION, departure_position
 from operations.sortie import Sortie, SortieStatus
+from sim.core_view import CoreView
 
 K = v1.CoordinationKind
 
@@ -56,6 +58,8 @@ def reported_clearance(heading: float | None = None, altitude: float | None = No
 class SimulatedTraffic:
     def __init__(self, operations):
         self.ops = operations
+        # the core's state, as the simulator may read it (T20)
+        self.core = CoreView.of(operations)
         # civil flights started by the simulator: callsign -> aircraft id
         self.civil_started: dict[str, UUID] = {}
 
@@ -85,7 +89,7 @@ class SimulatedTraffic:
         aircraft.state.cruise_speed = True
         aircraft.state.fuel_minutes = perf.endurance_min
         # the transponder replies with the flight plan's SSR code
-        aircraft.metadata["transponder_3a"] = self.ops.ssr_code_for(sortie.callsign)
+        aircraft.metadata["transponder_3a"] = self.core.ssr_code_for(sortie.callsign)
         return aircraft
 
     # ------------------------------------------------------------------
@@ -112,24 +116,24 @@ class SimulatedTraffic:
 
     def initial_occupants(self, world) -> None:
         """Sorties of other units already working in a MOA at scenario start."""
-        ops = self.ops
+        ops, core = self.ops, self.core
         occupants = sorted(
             (s for s in ops.sorties.values() if s.initial_moa_occupant and s.takeoff_time <= 0.0),
             key=lambda s: s.takeoff_time,
         )
         for sortie in occupants:
             # one occupant per MOA; a later one waits until it is free
-            if ops.board.status(sortie.assigned_moa).occupant is None:
+            if core.moa_status(core.assigned_moa(sortie.callsign)).occupant is None:
                 self.place_occupant(world, sortie)
 
     def place_late_occupants(self, world) -> None:
-        ops = self.ops
+        ops, core = self.ops, self.core
         for sortie in ops.sorties.values():
-            if not sortie.initial_moa_occupant or sortie.status is not SortieStatus.SCHEDULED:
+            if not sortie.initial_moa_occupant or core.sortie_status(sortie.callsign) is not SortieStatus.SCHEDULED:
                 continue
             if ops.now < sortie.takeoff_time:
                 continue
-            if ops.board.status(sortie.assigned_moa).occupant is None:
+            if core.moa_status(core.assigned_moa(sortie.callsign)).occupant is None:
                 self.place_occupant(world, sortie)
 
     def place_occupant(self, world, sortie: Sortie) -> None:
@@ -138,7 +142,7 @@ class SimulatedTraffic:
         the weapons controller.
         """
 
-        moa = self.ops.airspace.moas[sortie.assigned_moa]
+        moa = self.ops.airspace.moas[self.core.assigned_moa(sortie.callsign)]
         aircraft = self.create_military(
             sortie,
             location=Location(
@@ -169,9 +173,9 @@ class SimulatedTraffic:
         from knowledge.aircraft_performance import get_performance
         from operations.data.korea_mcrc import vfr_altitude
 
-        ops = self.ops
+        ops, core = self.ops, self.core
         for sortie in ops.sorties.values():
-            if sortie.status is not SortieStatus.SCHEDULED:
+            if core.sortie_status(sortie.callsign) is not SortieStatus.SCHEDULED:
                 continue
             if ops.now < sortie.takeoff_time:
                 continue
@@ -182,8 +186,8 @@ class SimulatedTraffic:
                 destination = ops.airspace.bases[sortie.destination_base]
                 target = destination.location
             else:
-                target = ops.airspace.moas[sortie.assigned_moa].entry.location
-            location, heading, climb_limit, runway = ops.departure_geometry_to(base.identifier, target)
+                target = ops.airspace.moas[core.assigned_moa(sortie.callsign)].entry.location
+            location, heading, climb_limit, runway = core.departure_geometry_to(base.identifier, target)
             speed = ops.config.departure_speed_kt
             if transit:
                 climb_limit = min(climb_limit, vfr_altitude(initial_bearing_deg(location, target)))
@@ -265,7 +269,7 @@ class SimulatedTraffic:
                 aircraft.metadata["origin"] = flight.origin
             if flight.metadata:
                 aircraft.metadata.update(flight.metadata)
-            aircraft.metadata["transponder_3a"] = ops.ssr_code_for(flight.callsign)
+            aircraft.metadata["transponder_3a"] = self.core.ssr_code_for(flight.callsign)
             world.add_entity(aircraft)
             self.civil_started[flight.callsign] = aircraft.id
             self.activate(world, aircraft, from_position=ACC_POSITION, callsign=flight.callsign)

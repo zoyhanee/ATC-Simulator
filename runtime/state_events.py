@@ -146,7 +146,8 @@ class StateEventTracker:
 
     # -- per tick -------------------------------------------------------
 
-    def update(self, world, operations, tick: int, time: float) -> None:
+    def update(self, world, core, tick: int, time: float) -> None:
+        """`core`: the simulator's view of the core (sim.core_view.CoreView), None without operations."""
         self._tick = tick
         present = set()
         for aircraft in list(world.aircraft()):
@@ -154,7 +155,7 @@ class StateEventTracker:
                 continue
             present.add(aircraft.id)
             motion = self.motions.setdefault(aircraft.id, _Motion())
-            self._lateral(world, operations, tick, time, aircraft, motion)
+            self._lateral(world, core, tick, time, aircraft, motion)
             self._vertical(world, tick, time, aircraft, motion)
             self._speed(world, tick, time, aircraft, motion)
             self._lifecycle(world, tick, time, aircraft)
@@ -168,14 +169,14 @@ class StateEventTracker:
         world.emit(SimEvent(tick=tick, kind=kind, sim_time=time, target=aircraft.callsign, origin="sim",
                             cause=cause, data={"callsign": aircraft.callsign, **data}))
 
-    def _lateral(self, world, operations, tick, time, aircraft: Aircraft, motion: _Motion) -> None:
+    def _lateral(self, world, core, tick, time, aircraft: Aircraft, motion: _Motion) -> None:
         state = aircraft.state
         holding = aircraft.nav_mode is NavMode.HOLD
         if holding and not motion.holding:
             motion.holding = True
             motion.turning = False
-            sortie = operations.sortie_for(aircraft.id) if operations is not None else None
-            if sortie is not None and sortie.status.value == "WAO":
+            callsign = core.sortie_callsign(aircraft.id) if core is not None else None
+            if callsign is not None and core.sortie_status(callsign).value == "WAO":
                 fix = aircraft.holding.fix_id if aircraft.holding else None
                 self._emit(world, EventKind.HOLDING_STARTED, tick, time, aircraft,
                            cause=self._cause(aircraft.id, "lateral"), fix=fix)

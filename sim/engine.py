@@ -22,6 +22,7 @@ from physics.aircraft_dynamics import AircraftDynamics
 from runtime.state_events import StateEventTracker
 from runtime.world_state import StateHistory
 from scoring.scoring_engine import ScoringEngine
+from sim.core_view import CoreView
 from sim.evaluation import SeparationEvaluation
 
 
@@ -62,7 +63,9 @@ class SimulatorEngine:
 
     def record_state(self, tick: int, time: float) -> None:
         """State-change events of this tick's motion, and the state history."""
-        self.state_events.update(self.world, self.world.operations, tick, time)
+        operations = self.world.operations
+        core = CoreView.of(operations) if operations is not None else None
+        self.state_events.update(self.world, core, tick, time)
         self.history.record(self.world.state)
 
     def evaluate_separation(self, excluded: set[frozenset], tick: int, time: float) -> list:
@@ -85,11 +88,12 @@ class SimulatorEngine:
             )
 
         trainee = operations.trainee_position
+        core = CoreView.of(operations)
         holding = sum(
             1
             for aircraft in self.world.aircraft()
             if aircraft.nav_mode is NavMode.HOLD
-            and operations.handoff.owner(aircraft.id) == trainee
+            and core.owner(aircraft.id) == trainee
         )
 
         return self.scoring_engine.evaluate_step(

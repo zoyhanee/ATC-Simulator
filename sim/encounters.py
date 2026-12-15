@@ -24,9 +24,9 @@ aims the encounter with the simulated aircraft's true state (position,
 level, speed, navigation): an exercise traffic generator is on the
 simulator side, so reading the ground truth is by design, not a truth
 bridge. (Real civil traffic comes from live ADS-B; these synthetic
-civil flights are a practice aid for the simulated military sorties.) It still reads the
-core's hand-off owner, sortie and MOA of a flight to pick the moment,
-as the simulated positions do (T11).
+civil flights are a practice aid for the simulated military sorties.) It reads the
+core's hand-off owner, sortie and MOA of a flight through
+sim.core_view.CoreView to pick the moment (T20, phase 0-6b3b).
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from bus import topics, v1
 from knowledge.aircraft import Aircraft
 from knowledge.geodesy import destination, distance_nm, initial_bearing_deg
 from knowledge.nav_mode import NavMode
+from sim.core_view import CoreView
 
 # relative bearing of the intruder's track to the sortie's (deg)
 GEOMETRIES = (180.0, 150.0, 210.0, 90.0, 270.0)
@@ -83,20 +84,22 @@ class EncounterInjector:
         self._filed.clear()
 
     def update(self, world, operations) -> None:
+        core = CoreView.of(operations)
         trainee = operations.trainee_position
         for sortie in operations.sorties.values():
-            if sortie.callsign in self.done or sortie.aircraft_id is None:
+            if sortie.callsign in self.done:
                 continue
-            if operations.handoff.owner(sortie.aircraft_id) != trainee:
+            aircraft_id = core.flight_id(sortie.callsign)
+            if aircraft_id is None or core.owner(aircraft_id) != trainee:
                 continue
-            aircraft = world.get_entity(sortie.aircraft_id)
+            aircraft = world.get_entity(aircraft_id)
             if not isinstance(aircraft, Aircraft) or aircraft.nav_mode is not NavMode.LNAV:
                 continue
             state = aircraft.state
             level = state.target_altitude
             if level is None or state.ground_speed <= 0.0:
                 continue
-            moa = operations.airspace.moas.get(sortie.assigned_moa)
+            moa = operations.airspace.moas.get(core.assigned_moa(sortie.callsign))
             if moa is None:
                 continue
             along = self._along_track_nm(aircraft, level)
