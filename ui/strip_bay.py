@@ -11,13 +11,17 @@ Timeline: per MOA of the board, 10 min back to 110 min ahead;
         purple = in the MOA (dim: other unit), amber = reported
         overrun, green = own sortie planned (outline) / airborne
         (filled), red edge = planned entry before the MOA is free.
+
+Drawn from the bus only (phase 0-4b3): the day plan, the strips, the MOA
+board and the system tracks kept in the console picture
+(console.day_plan), with the static airspace.
 """
 
 from __future__ import annotations
 
 import pygame
 
-from operations.flight_plan import build_flight_plan
+from console.day_plan import build_day_plan
 from ui import theme
 
 BAY_H = 236
@@ -48,30 +52,28 @@ class StripBay:
         self.enabled = True
         self.scroll = 0
         self.rect = pygame.Rect(0, 0, 0, 0)
-        self._hits: list[tuple[pygame.Rect, object, str]] = []
+        self._hits: list[tuple[pygame.Rect, bool, str]] = []   # (box, airborne, callsign)
         self._view = None
         self._view_time = None
 
     @property
     def visible(self) -> bool:
-        ops = self.app.engine.world.operations if hasattr(self.app, "engine") else None
+        app = self.app
+        airspace = getattr(app, "airspace", None)
+        picture = getattr(app, "picture", None)
         return (
-            self.enabled and ops is not None
-            and ops.trainee_position in ops.airspace.wao_positions
+            self.enabled and airspace is not None and picture is not None
+            and picture.trainee_position in airspace.wao_positions
         )
 
     def toggle(self) -> None:
         self.enabled = not self.enabled
 
     def view(self):
-        app = self.app
-        now = app.engine.time
+        picture = self.app.picture
+        now = (picture.tick, picture.time_s)
         if self._view is None or self._view_time != now:
-            observation = app.engine.last_observation
-            self._view = build_flight_plan(
-                app.operations, app.engine.world, now,
-                observed=observation.aircraft_states if observation is not None else None,
-            )
+            self._view = build_day_plan(picture, self.app.airspace)
             self._view_time = now
         return self._view
 
@@ -89,14 +91,14 @@ class StripBay:
             self.scroll = max(0, self.scroll - dy)
 
     def click(self, pos) -> None:
-        for rect, aircraft_id, callsign in self._hits:
+        for rect, airborne, callsign in self._hits:
             if rect.collidepoint(pos):
                 app = self.app
-                app.selected = callsign if aircraft_id is not None else None
+                app.selected = callsign if airborne else None
                 app.selected_base = None
                 app.input_mode = None
                 app.show_reassign = False
-                if aircraft_id is None:
+                if not airborne:
                     app.flash(f"{callsign}: not airborne yet")
                 return
 
@@ -134,7 +136,7 @@ class StripBay:
         for strip in strips[self.scroll:self.scroll + rows]:
             color = PHASE_COLORS.get(strip.phase, theme.TEXT)
             box = pygame.Rect(rect.x + 4, y, rect.width - 8, ROW_H - 2)
-            selected = strip.aircraft_id is not None and strip.callsign == app.selected
+            selected = strip.airborne and strip.callsign == app.selected
             pygame.draw.rect(screen, (24, 32, 42), box)
             pygame.draw.rect(screen, color, (box.x, box.y, 4, box.height))
             if selected:
@@ -151,7 +153,7 @@ class StripBay:
             end = clock(strip.end_time)[:5] if strip.end_time is not None else "  -  "
             tko = clock(strip.takeoff_time)[:5] if strip.takeoff_time >= 0 else "  -  "
             wait = f"{strip.expected_wait_s / 60:.0f}m" if strip.expected_wait_s > 30 else ""
-            mark = {"I": "I", "A": "A", "F": "?"}.get(strip.cdcm or "", " ")
+            mark = strip.mark
             text = (
                 f"{mark} {name:<11.11} {strip.aircraft_type:<4} {strip.base_icao or strip.base_id[:4]:<4}  {tko} "
                 f" {moa:<10} {eta} {end} {strip.phase:<5}"
@@ -161,9 +163,9 @@ class StripBay:
                 advice = strip.advice
                 wcolor = theme.LOS if advice == "REASSIGN?" else theme.ALERT
                 app._text(f"{wait} {advice or ''}", (box.x + 446, box.y + 2), wcolor, font)
-            if strip.overrun_reported and strip.phase == "WC":
+            if strip.extended and strip.phase == "WC":
                 app._text("EXT", (box.x + 446, box.y + 2), theme.ALERT, font)
-            self._hits.append((box, strip.aircraft_id, strip.callsign))
+            self._hits.append((box, strip.airborne, strip.callsign))
             y += ROW_H
         if len(strips) > rows:
             app._text(f"{self.scroll + 1}-{min(len(strips), self.scroll + rows)}/{len(strips)} (wheel)",
@@ -184,7 +186,8 @@ class StripBay:
         app._text("MOA TIMELINE", (rect.x + 8, rect.y + 5), theme.TEXT_DIM, font)
         axis_y = rect.y + 22
         # ticks every 15 min on the local clock (or T+)
-        offset = getattr(app.operations, "clock_offset_s", None) or 0.0
+        session = app.picture.session
+        offset = session.start_clock_s if session is not None else 0.0
         first = (int((t0 + offset) // 900) + 1) * 900 - offset
         t = first
         moas = list(view.timeline)
@@ -200,8 +203,12 @@ class StripBay:
             t += 900
         for i, moa_id in enumerate(moas):
             y = rows_top + i * row_h
-            status = app.operations.board.status(moa_id)
-            label_color = theme.MOA_BUSY if status.occupant else (theme.MOA_RESERVED if status.reserved_by else theme.MOA_FREE)
+            status = app.picture.moas.get(moa_id)
+            if status is None:
+                label_color = theme.MOA_FREE
+            else:
+                label_color = theme.MOA_BUSY if status.occupant else (
+                    theme.MOA_RESERVED if status.reserved_by else theme.MOA_FREE)
             app._text(moa_id.replace("MOA ", "MOA"), (rect.x + 8, y + 1), label_color, font)
             pygame.draw.line(screen, (28, 36, 46), (x0, y + row_h - 1), (x1, y + row_h - 1))
             for bar in view.timeline[moa_id]:
@@ -225,10 +232,10 @@ class StripBay:
                     text_color = theme.OWN
                 if bar.conflict:
                     pygame.draw.rect(screen, theme.LOS, (box.x, box.y, 3, box.height))
-                if bar.aircraft_id is not None and bar.callsign == app.selected:
+                if bar.airborne and bar.callsign == app.selected:
                     pygame.draw.rect(screen, theme.SELECT, box.inflate(2, 2), 1)
                 label = bar.callsign
                 if tiny.size(label)[0] + 6 <= box.width:
                     app._text(label, (box.x + 4, box.centery), text_color, tiny, "midleft")
-                self._hits.append((box, bar.aircraft_id, bar.callsign))
+                self._hits.append((box, bar.airborne, bar.callsign))
         pygame.draw.line(screen, theme.LOS, (tx(now), axis_y + 10), (tx(now), rows_bottom), 1)

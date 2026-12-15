@@ -20,6 +20,7 @@ def plan(callsign: str = "ENC01", **changes) -> v1.PlannedFlight:
         "route": [v1.RoutePoint(identifier=f"{callsign}-A", lat_deg=36.0, lon_deg=128.0),
                   v1.RoutePoint(identifier=f"{callsign}-B", lat_deg=36.5, lon_deg=128.5)],
         "cruise_altitude_ft": 24000.0, "cruise_speed_kt": 450.0, "encounter_for": "FALCON A",
+        "background": False,
     }
     fields.update(changes)
     return v1.PlannedFlight(**fields)

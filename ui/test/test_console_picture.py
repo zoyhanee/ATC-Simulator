@@ -101,8 +101,9 @@ def _modules_and_attributes(path: Path) -> tuple[set, set]:
     return imported, {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
 
 
-def test_the_command_window_and_the_console_flight_read_only_the_picture() -> None:
-    for path in (ROOT / "ui" / "command_window.py", ROOT / "console" / "flight.py"):
+def test_the_command_window_strip_bay_and_console_views_read_only_the_picture() -> None:
+    paths = ("ui/command_window.py", "ui/strip_bay.py", "console/flight.py", "console/day_plan.py")
+    for path in (ROOT / p for p in paths):
         imported, attributes = _modules_and_attributes(path)
         assert not {m for m in imported if m and m.split(".")[0] in ("runtime", "operations", "sim", "core", "scenario")}
         assert not attributes & {"engine", "world", "operations", "last_observation", "navigation", "metadata"}

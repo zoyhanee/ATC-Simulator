@@ -118,8 +118,9 @@ def test_a_reset_starts_the_picture_again() -> None:
     assert picture.strips == core_strips(engine.world.operations) == {}
 
 
-# static reference data the console reads like the core (a position, the type performance table), 0-4d
-STATIC = {"knowledge.location", "knowledge.aircraft_performance"}
+# static reference data and geometry the console uses like the core (a position, distances,
+# the type performance table), 0-4d
+STATIC = {"knowledge.location", "knowledge.geodesy", "knowledge.aircraft_performance"}
 
 
 def test_the_console_imports_nothing_but_the_bus() -> None:

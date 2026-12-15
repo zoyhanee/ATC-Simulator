@@ -5,7 +5,9 @@ who is planned in next).
 
 Derived from the operational state only (no hidden information): the
 schedule, the MOA board, the hand-off state and the aircraft
-positions. Usable by the console, by agents and for datasets.
+positions. For offline analysis and datasets; the console's strip bay
+draws the same view from the bus (console.day_plan, phase 0-4b3), checked
+against this one in console/test/test_day_plan.py.
 
 ETAs of airborne sorties use the observed track (`observed`: the
 observation's aircraft states - radar position / ground speed) when

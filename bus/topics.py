@@ -49,4 +49,5 @@ TYPES: dict[str, type] = {
 LATCHED: dict = {
     SESSION: lambda message: message.session_id,
     SENSOR_STATUS: lambda message: (message.sac, message.sic),
+    DAY_PLAN: lambda message: message.callsign,
 }

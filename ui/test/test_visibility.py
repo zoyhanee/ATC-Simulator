@@ -185,7 +185,7 @@ def test_strip_bay_docks_under_the_scope_and_selects(app) -> None:
     app._draw()
     height = app.screen.get_height()
     assert app.view.rect.bottom <= height - 200
-    airborne = [(r, callsign) for r, aid, callsign in app.bay._hits if aid is not None]
+    airborne = [(r, callsign) for r, flying, callsign in app.bay._hits if flying]
     assert airborne
     rect, callsign = airborne[0]
     app._mouse_down(type("E", (), {"button": 1, "pos": rect.center})())

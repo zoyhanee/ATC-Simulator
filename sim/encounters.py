@@ -138,6 +138,7 @@ class EncounterInjector:
                 cruise_altitude_ft=level,
                 cruise_speed_kt=self.speed_kt,
                 encounter_for=sortie.callsign,
+                background=False,
             )
             self.file(operations.engine_bus(), plan)
             self.done.add(sortie.callsign)

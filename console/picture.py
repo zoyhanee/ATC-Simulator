@@ -6,9 +6,9 @@ section 14).
 The WAO console (pygame screen) is to run as a process of its own that
 reads the core's messages and sends its inputs as ControlInput. This
 module is the reading half: `ConsolePicture` subscribes to the session,
-the radar sites, the time, the system tracks, the flight strips, the MOA
-board, the STCA alerts and the events, and keeps the latest state of
-each. It imports nothing of the simulator or the core (only `bus`), so
+the radar sites, the time, the day plan, the system tracks, the flight
+strips, the MOA board, the STCA alerts and the events, and keeps the
+latest state of each. It imports nothing of the simulator or the core (only `bus`), so
 what it shows is what the contract carries.
 
 Keys are the contract's: a track by its system track number, a strip by
@@ -17,8 +17,14 @@ callsign ("" for an uncorrelated track); `track_of(callsign)` finds it.
 
 A SessionInfo starts a session: the picture drops the tracks, strips,
 board, alerts and events of the session before (a reset publishes it
-again). Session and radar sites reach a console started later too
-(TRANSIENT_LOCAL on DDS, `topics.LATCHED` in process).
+again). Radar sites and the day plan are kept until withdrawn
+(disposed): they are published once per session. Session, radar sites and day plan reach a console started later
+too (TRANSIENT_LOCAL on DDS, `topics.LATCHED` in process).
+
+Kept from the messages (phase 0-4b3): the flights whose strip ended this
+session (`ended`: no longer managed, e.g. landed), and the start of each
+MOA occupant's reported extension (`moa_delays`, from the core's
+MOA_DELAY_REPORTED events: the planned release before the first delay).
 """
 
 from __future__ import annotations
@@ -77,6 +83,7 @@ class ConsolePicture:
     def __init__(self, bus, event_limit: int = 500) -> None:
         self._session = bus.reader(topics.SESSION)
         self._sensors = bus.reader(topics.SENSOR_STATUS)
+        self._plans = bus.reader(topics.DAY_PLAN)
         self._time = bus.reader(topics.TIME)
         self._tracks = bus.reader(topics.SYSTEM_TRACKS)
         self._strips = bus.reader(topics.FLIGHT_STRIPS)
@@ -86,6 +93,9 @@ class ConsolePicture:
         self.session: v1.SessionInfo | None = None
         self.config: dict = {}
         self.sensors: dict[tuple[int, int], v1.SensorStatus] = {}
+        # the day plan, like the radar sites, outlives a SessionInfo: it is published once per
+        # session and may arrive before it on DDS; the writer withdraws (disposes) the old plan
+        self.plans: dict[str, v1.PlannedFlight] = {}
         self.event_limit = event_limit
         self._clear_session()
 
@@ -95,6 +105,8 @@ class ConsolePicture:
         self.tracks: dict[int, ConsoleTrack] = {}
         self._by_callsign: dict[str, ConsoleTrack] = {}
         self.strips: dict[str, v1.FlightStrip] = {}
+        self.ended: set[str] = set()
+        self.moa_delays: dict[str, float] = {}
         self.moas: dict[str, v1.MoaState] = {}
         self.alerts: dict[str, v1.StcaAlert] = {}
         self.events: deque[v1.Event] = deque(maxlen=self.event_limit)
@@ -116,7 +128,16 @@ class ConsolePicture:
             else:
                 self.sensors[(message.sac, message.sic)] = message
             changed = True
-        changed |= self._keyed(self._strips, self.strips, lambda m: m.callsign)
+        changed |= self._keyed(self._plans, self.plans, lambda m: m.callsign)
+        strips = self._strips.take()
+        for message in strips:
+            if isinstance(message, Disposed):
+                self.strips.pop(message.message.callsign, None)
+                self.ended.add(message.message.callsign)
+            else:
+                self.strips[message.callsign] = message
+                self.ended.discard(message.callsign)
+        changed |= bool(strips)
         changed |= self._keyed(self._moas, self.moas, lambda m: m.moa_id)
         changed |= self._keyed(self._alerts, self.alerts, lambda m: m.pair_id)
         batches = self._tracks.take()
@@ -130,6 +151,12 @@ class ConsolePicture:
             changed = True
         events = self._events.take()
         self.events.extend(events)
+        for event in events:
+            if event.kind == "MOA_DELAY_REPORTED":
+                data = json.loads(event.data_json or "{}")
+                occupant, previous = data.get("occupant"), data.get("previous_release_time")
+                if occupant and isinstance(previous, (int, float)):
+                    self.moa_delays.setdefault(occupant, float(previous))
         return changed or bool(events)
 
     @staticmethod
@@ -159,6 +186,9 @@ class ConsolePicture:
 
     def strip_of(self, callsign: str) -> v1.FlightStrip | None:
         return self.strips.get(callsign)
+
+    def plan_of(self, callsign: str) -> v1.PlannedFlight | None:
+        return self.plans.get(callsign)
 
     def site_code(self, sac: int, sic: int) -> str | None:
         """Code of the radar site of a plot (SensorStatus), None if unknown."""

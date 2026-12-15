@@ -22,6 +22,7 @@ from runtime.simulation_result import SimulationResult
 from runtime.simulation_step_result import SimulationStepResult
 from runtime.world import World
 from scenario.base_scenario import BaseScenario
+from sim.day_plan import DayPlanPublisher
 from sim.engine import SimulatorEngine
 from sim.live_traffic import LiveTrafficManager
 
@@ -93,6 +94,7 @@ class SimulationEngine:
     core: CoreEngine = field(init=False)
     # Event / TimeSync messages on the bus
     events: EventStream = field(init=False)
+    day_plan: DayPlanPublisher = field(init=False)            # the session's day plan on the bus (0-4b3)
 
     # observation of the last tick (human console / AI)
     last_observation: Observation | None = field(
@@ -142,6 +144,7 @@ class SimulationEngine:
         # (state-change events, command completion)
         self.core.on_command_executed = self.simulator.state_events.command_executed
         self.events = EventStream(self.bus)
+        self.day_plan = DayPlanPublisher()
 
         self._initialize_scenario()
         self._initialize_controller()
@@ -290,6 +293,8 @@ class SimulationEngine:
             schema_version=SCHEMA_VERSION,
             config_json=json.dumps(operations.session_config or {}, sort_keys=True, default=str),
         ))
+        # the day plan (phase 0-4b3): the sorties not yet airborne have no strip
+        self.day_plan.publish(self.bus, operations.sorties.values())
 
     def _bind_observation(self) -> None:
         """
@@ -430,6 +435,9 @@ class SimulationEngine:
         # undelivered messages of the old session go (a console must not apply them after the new
         # session's SessionInfo); the new session's readers start empty
         self.bus.clear()
+        # its day plan too (phase 0-4b3), after the clear: a console keeps the plan across a
+        # SessionInfo (it may come first on DDS), so the disposes must reach it
+        self.day_plan.withdraw(self.bus)
         self.world.clear()
         self.world.operations = None
 
