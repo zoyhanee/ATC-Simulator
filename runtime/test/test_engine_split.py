@@ -48,6 +48,26 @@ def test_the_simulator_reads_the_core_state_through_its_view() -> None:
     assert not {m for m in imported(ROOT / "runtime" / "state_events.py") if m.split(".")[0] == "sim"}
 
 
+def test_the_simulator_flies_its_own_copy_of_the_plan() -> None:
+    """Phase 0-6b3c (T12): sorties, civil flights and delays from sim.exercise_script, not the core's plans."""
+    plans = re.compile(r"\b(ops|operations)\.(sorties|civil_flights|delays)\b")
+    for name in ("positions.py", "traffic.py", "encounters.py", "engine.py"):
+        source = (ROOT / "sim" / name).read_text(encoding="utf-8")
+        assert not [m.group(0) for m in plans.finditer(source)], name
+    ops = SimulationEngine(world=World(), scenario=WAOScenario(seed=7)).world.operations
+    script = ops.traffic.script
+    assert script is ops.positions.script
+    assert list(script.sorties) == list(ops.sorties)
+    assert [f.callsign for f in script.civil_flights] == [f.callsign for f in ops.civil_flights]
+    assert [(d.moa_id, d.report_time) for d in script.delays] == [(d.moa_id, d.report_time) for d in ops.delays]
+    # copies: a change to the core's flight plans does not reach the simulator's
+    callsign, sortie = next(iter(ops.sorties.items()))
+    sortie.handoff_chain.append("APP-TEST")
+    assert "APP-TEST" not in script.sorties[callsign].handoff_chain
+    for core_plan, sim_plan in zip(ops.civil_flights, script.civil_flights):
+        assert not {id(w) for w in core_plan.route} & {id(w) for w in sim_plan.route}
+
+
 def test_events_and_tick_markers_on_the_bus() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])

@@ -19,6 +19,7 @@ from runtime.sim_event import EventKind
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
 from scenario.wao_scenario import WAOScenario
+from sim.exercise_script import CivilPlan
 
 K = v1.CoordinationKind
 
@@ -83,9 +84,10 @@ def test_civil_flight_enters_and_leaves_under_acc() -> None:
     world.drain_events()
     route = [Waypoint(identifier="T-A", location=Location(36.0, 127.0)),
              Waypoint(identifier="T-B", location=Location(36.5, 127.5))]
-    ops.civil_flights.append(CivilFlight(callsign="TST123", aircraft_type="A320", spawn_time=ops.now,
-                                         route=route, altitude_ft=31000.0, speed_kt=450.0,
-                                         metadata={"encounter_for": "FALCON01"}))
+    flight = CivilFlight(callsign="TST123", aircraft_type="A320", spawn_time=ops.now, route=route,
+                         altitude_ft=31000.0, speed_kt=450.0, metadata={"encounter_for": "FALCON01"})
+    ops.civil_flights.append(flight)                        # the core's flight plan
+    ops.traffic.script.civil_flights.append(CivilPlan.of(flight))   # the simulator's copy (T12)
     ops.traffic.spawn_civil(world)
     aircraft_id = ops.aircraft_id_for("TST123")
     assert world.has_entity(aircraft_id) and ops.handoff.owner(aircraft_id) == "ACC"

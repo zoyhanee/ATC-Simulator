@@ -35,6 +35,7 @@ from operations.sortie import Sortie, SortieStatus
 from operations.ssr import SsrCodes
 from runtime.sim_event import EventKind, SimEvent
 from runtime.world import World
+from sim.exercise_script import ExerciseScript
 from sim.positions import SimulatedPositions
 from sim.traffic import SimulatedTraffic
 
@@ -174,6 +175,7 @@ class Operations:
         self.civil_flights = list(civil_flights or [])
         # sim.encounters.EncounterInjector (separation training), optional
         self.encounters = None
+        # scripted MOA delays: the simulator plays them from its own copy (sim.exercise_script)
         self.delays = list(delays or [])
         self.seed = seed
         self.config = config or OperationsConfig()
@@ -182,8 +184,10 @@ class Operations:
         # simulated counterpart positions (simulator side) and the
         # Coordination messages they act through (phase 0-2 slice C)
         self.coordination = CoordinationLink(self)
-        self.positions = SimulatedPositions(self)
-        self.traffic = SimulatedTraffic(self)
+        # the simulator's own copy of the plan (T12, phase 0-6b3c)
+        script = ExerciseScript(self.sorties.values(), self.civil_flights, self.delays)
+        self.positions = SimulatedPositions(self, script)
+        self.traffic = SimulatedTraffic(self, script)
         # flight strips / MOA board as messages (slice C3)
         self.flight_data = FlightDataPublisher(self)
         self.now = 0.0
@@ -459,12 +463,14 @@ class Operations:
         self.coordination.attach(bus)
         self.adsb.attach(bus)
         self.flight_plans.attach(bus)
+        self.traffic.script.attach(bus)             # the simulator flies the filed civil plans
 
     def close_readers(self) -> None:
         """The session ended on a bus that outlives it (phase 0-4d2): stop reading its messages."""
         self.coordination.detach()
         self.adsb.detach()
         self.flight_plans.detach()
+        self.traffic.script.detach()
 
     def engine_bus(self):
         """The engine's bus (an own InProcessBus when no engine attached one)."""
@@ -894,9 +900,6 @@ class Operations:
             if sortie.callsign not in status.reserved_by:
                 self.board.reserve(sortie.assigned_moa, sortie.callsign)
 
-    def _place_occupant(self, world: World, sortie: Sortie) -> None:
-        self.traffic.place_occupant(world, sortie)
-
     def _place_late_occupants(self, world: World) -> None:
         self.traffic.place_late_occupants(world)
 
@@ -1044,7 +1047,7 @@ class Operations:
             elapsed = self.now - sortie.airborne_time
             if responsible != self.trainee_position:
                 # another WAO (simulated) does the CDCM of its sortie
-                self.positions.cdcm(world, sortie, responsible, elapsed)
+                self.positions.cdcm(world, sortie.callsign, responsible, elapsed)
             elif elapsed >= CDCM_DUE_S and not sortie.cdcm_overdue_reported:
                 sortie.cdcm_overdue_reported = True
                 self.emit(world, EventKind.CDCM_OVERDUE, source=responsible, callsign=sortie.callsign,

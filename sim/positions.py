@@ -13,7 +13,9 @@ WAOs and approach (APP-) on a transit flight's hand-off chain. Here they
 * fly their own aircraft (ground truth): holding in the MOA, a transit
   flight direct to its destination, removal after landing / the mission.
 
-They read the core's hand-off / MOA board / sortie state through
+They fly the simulator's own copy of the plan (sim.exercise_script,
+T12, phase 0-6b3c: missions, overruns, scripted delays, transit routes),
+read the core's hand-off / MOA board / sortie state through
 sim.core_view.CoreView (T20, phase 0-6b3b; still in-process, at the
 moment they ask) and the true aircraft positions directly (truth bridge
 T11, docs/architecture/21 section 5).
@@ -33,13 +35,15 @@ K = v1.CoordinationKind
 
 
 class SimulatedPositions:
-    def __init__(self, operations):
+    def __init__(self, operations, script):
         self.ops = operations
+        # the simulator's own copy of the plan (T12)
+        self.script = script
         # the core's state, as the simulator may read it (T20)
         self.core = CoreView.of(operations)
         # last vector reported per transit flight: (position, altitude)
         self._vectors: dict[str, tuple] = {}
-        # scripted reports already sent: delays (index in operations.delays), overruns (callsign)
+        # scripted reports already sent: delays (index in script.delays), overruns (callsign)
         self.delays_reported: set[int] = set()
         self.overruns_reported: set[str] = set()
 
@@ -122,7 +126,7 @@ class SimulatedPositions:
             if not ok:
                 continue
 
-            sortie = ops.sorties[core.sortie_callsign(aircraft.id)]       # the plan (T12)
+            sortie = self.script.sorties[core.sortie_callsign(aircraft.id)]
             release = ops.now + sortie.mission_duration_s
             ops.coordination.send(world, K.CO_HANDOFF_ACCEPT, from_position=target, callsign=sortie.callsign)
             ops.coordination.send(world, K.CO_MISSION_STARTED, from_position=target, callsign=sortie.callsign,
@@ -145,7 +149,7 @@ class SimulatedPositions:
     def report_delays(self, world) -> None:
         """Scripted delays: the weapons controller reports the occupant will release the MOA later."""
         ops = self.ops
-        for index, delay in enumerate(ops.delays):
+        for index, delay in enumerate(self.script.delays):
             if index in self.delays_reported or ops.now < delay.report_time:
                 continue
             self.delays_reported.add(index)
@@ -160,7 +164,7 @@ class SimulatedPositions:
     def report_overruns(self, world) -> None:
         """Mission extensions of the day plan, reported overrun_notice_s before the planned release."""
         ops, core = self.ops, self.core
-        for sortie in ops.sorties.values():
+        for sortie in self.script.sorties.values():
             if sortie.overrun_s <= 0.0 or sortie.callsign in self.overruns_reported:
                 continue
             if core.sortie_status(sortie.callsign) is not SortieStatus.WEAPONS_CONTROL:
@@ -201,14 +205,14 @@ class SimulatedPositions:
     # Other WAOs: CDCM of their own sorties
     # ------------------------------------------------------------------
 
-    def cdcm(self, world, sortie, responsible: str, elapsed: float) -> None:
+    def cdcm(self, world, callsign: str, responsible: str, elapsed: float) -> None:
         """A simulated WAO reports the CDCM of its sortie SIM_CDCM_DELAY_S after take-off."""
         from operations.cdcm import SIM_CDCM_DELAY_S
 
         if elapsed < SIM_CDCM_DELAY_S:
             return
         self.ops.coordination.send(world, K.CO_IDENTITY_SET, from_position=responsible,
-                                   callsign=sortie.callsign, text=self.core.cdcm_expected(sortie.callsign) or "A")
+                                   callsign=callsign, text=self.core.cdcm_expected(callsign) or "A")
 
     # ------------------------------------------------------------------
     # Transit flights (KT-1 VFR returns): other WAOs and approach
@@ -218,7 +222,7 @@ class SimulatedPositions:
         from operations.data.korea_mcrc import vfr_altitude
 
         ops, core = self.ops, self.core
-        for sortie in ops.sorties.values():
+        for sortie in self.script.sorties.values():
             if sortie.kind != "TRANSIT":
                 continue
             aircraft_id = core.flight_id(sortie.callsign)

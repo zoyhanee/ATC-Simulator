@@ -16,11 +16,14 @@ The core registers the flight (callsign, hand-off owner, MOA board,
 sortie phase, identity, CDCM assessment) - see
 Operations.apply_coordination.
 
-It reads the core's sortie phases, MOA board, SSR codes and departure
-geometry through sim.core_view.CoreView to decide when and where a
-flight starts (T11/T20, phase 0-6b3b). It keeps its own record of the civil
-flights it started (`civil_started`); the core marks its flight plans
-active when the activation message arrives.
+It launches the flights of the simulator's own copy of the plan
+(sim.exercise_script, T12, phase 0-6b3c; civil plans filed during the
+session are read from topics.DAY_PLAN into it), and reads the core's
+sortie phases, MOA board, SSR codes and departure geometry through
+sim.core_view.CoreView to decide when and where a flight starts
+(T11/T20, phase 0-6b3b). It keeps its own record of the civil flights it
+started (`civil_started`); the core marks its flight plans active when
+the activation message arrives.
 """
 
 from __future__ import annotations
@@ -39,8 +42,9 @@ from knowledge.route_leg import RouteLeg
 from knowledge.route_navigation import RouteNavigation
 from navigation.holding import HoldingPattern
 from operations.position_names import ACC_POSITION, departure_position
-from operations.sortie import Sortie, SortieStatus
+from operations.sortie import SortieStatus
 from sim.core_view import CoreView
+from sim.exercise_script import SortiePlan
 
 K = v1.CoordinationKind
 
@@ -56,8 +60,10 @@ def reported_clearance(heading: float | None = None, altitude: float | None = No
 
 
 class SimulatedTraffic:
-    def __init__(self, operations):
+    def __init__(self, operations, script):
         self.ops = operations
+        # the simulator's own copy of the plan (T12): sorties and civil flights to fly
+        self.script = script
         # the core's state, as the simulator may read it (T20)
         self.core = CoreView.of(operations)
         # civil flights started by the simulator: callsign -> aircraft id
@@ -69,7 +75,7 @@ class SimulatedTraffic:
 
     def create_military(
         self,
-        sortie: Sortie,
+        sortie: SortiePlan,
         location: Location,
         heading: float,
         speed: float | None,
@@ -116,9 +122,9 @@ class SimulatedTraffic:
 
     def initial_occupants(self, world) -> None:
         """Sorties of other units already working in a MOA at scenario start."""
-        ops, core = self.ops, self.core
+        core = self.core
         occupants = sorted(
-            (s for s in ops.sorties.values() if s.initial_moa_occupant and s.takeoff_time <= 0.0),
+            (s for s in self.script.sorties.values() if s.initial_moa_occupant and s.takeoff_time <= 0.0),
             key=lambda s: s.takeoff_time,
         )
         for sortie in occupants:
@@ -128,7 +134,7 @@ class SimulatedTraffic:
 
     def place_late_occupants(self, world) -> None:
         ops, core = self.ops, self.core
-        for sortie in ops.sorties.values():
+        for sortie in self.script.sorties.values():
             if not sortie.initial_moa_occupant or core.sortie_status(sortie.callsign) is not SortieStatus.SCHEDULED:
                 continue
             if ops.now < sortie.takeoff_time:
@@ -136,7 +142,7 @@ class SimulatedTraffic:
             if core.moa_status(core.assigned_moa(sortie.callsign)).occupant is None:
                 self.place_occupant(world, sortie)
 
-    def place_occupant(self, world, sortie: Sortie) -> None:
+    def place_occupant(self, world, sortie: SortiePlan) -> None:
         """
         A sortie of another unit working in a (shared) MOA, owned by
         the weapons controller.
@@ -174,7 +180,7 @@ class SimulatedTraffic:
         from operations.data.korea_mcrc import vfr_altitude
 
         ops, core = self.ops, self.core
-        for sortie in ops.sorties.values():
+        for sortie in self.script.sorties.values():
             if core.sortie_status(sortie.callsign) is not SortieStatus.SCHEDULED:
                 continue
             if ops.now < sortie.takeoff_time:
@@ -232,7 +238,8 @@ class SimulatedTraffic:
 
     def spawn_civil(self, world) -> None:
         ops = self.ops
-        for flight in ops.civil_flights:
+        self.script.read_filed_plans()
+        for flight in self.script.civil_flights:
             if flight.callsign in self.civil_started or ops.now < flight.spawn_time:
                 continue
             if len(flight.route) < 2:
@@ -276,7 +283,7 @@ class SimulatedTraffic:
 
     def complete_civil(self, world) -> None:
         ops = self.ops
-        for flight in ops.civil_flights:
+        for flight in self.script.civil_flights:
             aircraft_id = self.civil_started.get(flight.callsign)
             if aircraft_id is None:
                 continue

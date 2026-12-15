@@ -26,7 +26,8 @@ has to serve. `ssr_code_for` is not a pure read: the core allocates the
 code on first use (a flight the core has no plan for yet, an encounter).
 
 Not here: the plan data of the sorties and civil flights (takeoff
-time, mission duration, route, scripted delays; the rest of T12), the
+time, mission duration, route, scripted delays: the simulator's own
+copy, sim.exercise_script, T12 phase 0-6b3c), the
 clock (`operations.now`, TimeSync), the session settings
 (`trainee_position`, the aircraft id scheme `aircraft_id_for`), the
 static airspace and the simulator's own settings (operations.config).

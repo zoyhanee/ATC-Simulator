@@ -19,14 +19,16 @@ The injector is part of the simulator (the exercise's traffic). It
 files each encounter with the core as a civil flight plan - a
 PlannedFlight on topics.DAY_PLAN with its route, level, speed and the
 sortie it is for (phase 0-3e; operations.flight_plans files it) - and
-the simulator's civil traffic then flies it like any other plan. It
+the simulator's civil traffic reads it into its own copy of the plan
+(sim.exercise_script) and flies it like any other plan. It
 aims the encounter with the simulated aircraft's true state (position,
 level, speed, navigation): an exercise traffic generator is on the
 simulator side, so reading the ground truth is by design, not a truth
 bridge. (Real civil traffic comes from live ADS-B; these synthetic
-civil flights are a practice aid for the simulated military sorties.) It reads the
-core's hand-off owner, sortie and MOA of a flight through
-sim.core_view.CoreView to pick the moment (T20, phase 0-6b3b).
+civil flights are a practice aid for the simulated military sorties.) It takes the
+sorties from the simulator's plan (T12) and reads the core's hand-off
+owner, sortie and MOA of a flight through sim.core_view.CoreView to pick
+the moment (T20, phase 0-6b3b).
 """
 
 from __future__ import annotations
@@ -86,7 +88,7 @@ class EncounterInjector:
     def update(self, world, operations) -> None:
         core = CoreView.of(operations)
         trainee = operations.trainee_position
-        for sortie in operations.sorties.values():
+        for sortie in operations.traffic.script.sorties.values():
             if sortie.callsign in self.done:
                 continue
             aircraft_id = core.flight_id(sortie.callsign)

@@ -8,7 +8,9 @@ one counts, and a plan withdrawn (disposed) before then is dropped. The
 filer withdraws its plans when the session is reset, so that a core of
 the next session (a late joiner of the TRANSIENT_LOCAL topic under DDS)
 does not file them again. Military plans and the civil plans of the
-session start are still given to Operations directly.
+session start are still given to Operations directly. The simulator
+reads the same messages into its own copy of the plan
+(sim.exercise_script) to fly them.
 """
 
 from __future__ import annotations
