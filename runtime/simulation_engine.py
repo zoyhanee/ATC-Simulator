@@ -319,8 +319,9 @@ class SimulationEngine:
         self.bus.publish(topics.SESSION, self._session_info)
         # the bases' runways and winds (0-4d), right after the session: a console draws them before the first tick
         operations.flight_data.publish_aerodromes(self.bus)
-        # the day plan (phase 0-4b3): the sorties not yet airborne have no strip
-        self.day_plan.publish(self.bus, operations.sorties.values())
+        # the day plan (phase 0-4b3): the sorties not yet airborne have no strip; the simulator
+        # files it from its own copy of the plan (phase 0-6b4a, not the core's sortie objects)
+        self.day_plan.publish(self.bus, operations.traffic.script.sorties.values())
 
     def _bind_observation(self) -> None:
         """

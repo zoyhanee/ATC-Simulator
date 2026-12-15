@@ -10,7 +10,8 @@ instead: what was planned and the disruptions it plays (a mission
 overrun, a MOA delay). It is a separate copy made when the session is
 built, so the core's changes to its plans do not reach it, and it holds
 no state of a flight - the simulator reads that through
-sim.core_view.CoreView.
+sim.core_view.CoreView. The simulator also files the console's day plan
+from it (sim.day_plan, phase 0-6b4a).
 
 Civil plans filed after the start (sim.encounters) come in as
 PlannedFlight messages on topics.DAY_PLAN, read by the simulator as by
@@ -35,12 +36,14 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class SortiePlan:
-    """What the simulator flies of one planned sortie (operations.sortie.Sortie)."""
+    """What the simulator flies and files (the console's day plan) of one planned sortie (operations.sortie.Sortie)."""
 
     callsign: str
     base_id: str
     aircraft_type: str
     formation_size: int
+    # the MOA (or test area) the unit planned; the core assigns the one it works in
+    planned_moa: str
     takeoff_time: float
     mission_duration_s: float
     # MOA / TEST / TRANSIT; a transit flies to destination_base along handoff_chain
@@ -60,6 +63,7 @@ class SortiePlan:
             base_id=sortie.base_id,
             aircraft_type=sortie.aircraft_type,
             formation_size=sortie.formation_size,
+            planned_moa=sortie.planned_moa,
             takeoff_time=sortie.takeoff_time,
             mission_duration_s=sortie.mission_duration_s,
             kind=sortie.kind,

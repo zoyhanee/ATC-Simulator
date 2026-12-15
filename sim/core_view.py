@@ -4,9 +4,10 @@ docs/architecture/21_phase0_engine_split.md 16.2).
 
 The simulated positions and traffic (sim.positions, sim.traffic,
 sim.encounters), the training score and the loss of separation
-evaluation (sim.engine), the pseudo-pilot (sim.pilot) and the
-instructor's picture (sim.host) read the core's operational state only
-through this object. Each read names the bus
+evaluation (sim.engine), the pseudo-pilot (sim.pilot), the
+instructor's picture (sim.host) and the simulated world's relationships
+(runtime.relationships.TruthRelationships, phase 0-6b4a) read the core's
+operational state only through this object. Each read names the bus
 message that carries the same fact, so that the list here is the list
 of what the simulator needs from the core once the two run apart:
 
@@ -17,9 +18,11 @@ of what the simulator needs from the core once the two run apart:
     release_time                          FlightStrip (end of the MOA work)
     flight_id / sortie_callsign           FlightStrip (flight id)
     callsign                              FlightStrip (callsign of a flight id)
+    flight_refs                           FlightStrip / PlannedFlight (+ the flight's aircraft id)
     cdcm_expected                         FlightStrip (CDCM assessment)
     ssr_code_for                          PlannedFlight / FlightStrip (SSR code)
     departure_geometry_to                 RunwayState (active runway)
+    stca_alerts                           StcaAlert (by callsign / track; the graph needs aircraft ids)
 
 For now it reads the core's objects in the same process, at the moment
 the simulator asks (the in-tick order of 0-6c: "keep the current
@@ -39,9 +42,12 @@ static airspace and the simulator's own settings (operations.config).
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 from weakref import WeakKeyDictionary
+
+if TYPE_CHECKING:
+    from runtime.entity_catalog import EntityCatalog, FlightRefs
 
 _VIEWS: WeakKeyDictionary = WeakKeyDictionary()
 
@@ -127,6 +133,20 @@ class CoreView:
     def cdcm_expected(self, callsign: str) -> str | None:
         self.reads["cdcm_expected"] += 1
         return self._ops.sorties[callsign].cdcm_expected
+
+    # -- the core's flight list (FlightStrip / PlannedFlight) ----------------
+
+    def flight_refs(self, catalog: EntityCatalog) -> FlightRefs:
+        """The flights as the core lists them (id, callsign, kind, phase, aircraft)."""
+        self.reads["flight_refs"] += 1
+        return catalog.flight_refs()
+
+    # -- STCA (StcaAlert) --------------------------------------------------
+
+    def stca_alerts(self, engine) -> list:
+        """The core's predicted conflicts of this tick (CoreEngine.predict_conflicts)."""
+        self.reads["stca_alerts"] += 1
+        return list(getattr(engine, "last_predictions", []) or [])
 
     # -- flight plan and aerodrome -----------------------------------------
 

@@ -84,6 +84,34 @@ def test_the_simulator_leaves_out_the_same_pairs_as_the_core() -> None:
     assert seen > 0
 
 
+def test_the_day_plan_and_the_world_relations_come_from_the_simulator_side() -> None:
+    """Phase 0-6b4a: the day plan is filed from the simulator's copy, the truth graph reads the core through its view."""
+    from sim.core_view import CoreView
+
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    ops = engine.world.operations
+    script = ops.traffic.script
+    plans = engine.bus.reader(topics.DAY_PLAN)
+    plans.take()                                # the plan latched at the session start
+    callsign, sortie = next(iter(ops.sorties.items()))
+    planned = sortie.planned_moa
+    sortie.planned_moa = "MOA TEST"             # a change to the core's sortie does not reach the filed plan
+    engine._publish_session()                   # the session start again (as on reset), without rebuilding it
+    sortie.planned_moa = planned
+    filed = plans.take()
+    assert [p.callsign for p in filed] == list(script.sorties)
+    assert {p.callsign: p for p in filed}[callsign].planned_moa == planned == script.sorties[callsign].planned_moa
+
+    engine.set_controllers([RuleBasedWAO(ops.airspace, "WAO1")])
+    for _ in range(300):
+        engine.tick()
+    reads = CoreView.of(ops).reads
+    assert reads["flight_refs"] > 0 and reads["stca_alerts"] > 0
+    source = (ROOT / "runtime" / "relationships.py").read_text(encoding="utf-8")
+    truth = source[source.index("class TruthRelationships"):]
+    assert "catalog.flight_refs()" not in truth and "last_predictions" not in truth
+
+
 def test_events_and_tick_markers_on_the_bus() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])

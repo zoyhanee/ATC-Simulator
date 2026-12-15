@@ -5,9 +5,10 @@ one instance per callsign, published at the session start.
 
 In training the simulator plays the flight-planning system (편성): the
 scenario builds the day plan and hands it to the core (Operations, still
-directly: the rest of T12) and publishes it here for the console's strip
-bay, which shows the sorties not yet airborne (they have no strip yet).
-The plan is withdrawn (disposed) with the session.
+directly: the rest of T12), and the simulator publishes its own copy
+(sim.exercise_script.SortiePlan, phase 0-6b4a) here for the console's
+strip bay, which shows the sorties not yet airborne (they have no strip
+yet). The plan is withdrawn (disposed) with the session.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ KIND = {"MOA": v1.FlightKind.KIND_MOA, "TEST": v1.FlightKind.KIND_TEST, "TRANSIT
 
 
 def planned_flight(sortie) -> v1.PlannedFlight:
-    """The plan of one sortie (operations.sortie.Sortie): what was planned, not its state."""
+    """The plan of one sortie (sim.exercise_script.SortiePlan): what was planned, not its state."""
     return v1.PlannedFlight(
         callsign=sortie.callsign,
         category=v1.Category.CAT_MILITARY,

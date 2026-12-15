@@ -329,18 +329,22 @@ class TruthRelationships(RelationshipGraph):
     follows a route) and separation (conflictsWith). The flights are
     named as the core lists them (EntityCatalog.flight_refs) and the
     predicted conflicts are the core's STCA alerts: the two things this
-    side reads from the core, in one process for now (0-6b3 carries
-    them as messages). conflictsWith keeps both states in one graph, so
+    side reads from the core, through the simulator's view of it
+    (sim.core_view.CoreView, phase 0-6b4a; still in one process, at this
+    point of the tick). conflictsWith keeps both states in one graph, so
     a predicted conflict that becomes a loss of separation keeps its
     `since`.
     """
 
     def _build(self, engine, want) -> None:
+        from sim.core_view import CoreView
+
         world = engine.world
-        refs = world.catalog.flight_refs()
+        core = CoreView.of(world.operations)
+        refs = core.flight_refs(world.catalog)
         self._flights(world, refs, want)
         self._locations(world, world.operations, want)
-        self._conflicts(engine, refs, want)
+        self._conflicts(engine, refs, core.stca_alerts(engine), want)
 
     @staticmethod
     def _flights(world, refs: FlightRefs, want) -> None:
@@ -401,7 +405,7 @@ class TruthRelationships(RelationshipGraph):
                 want(subject, "locatedIn", ref("Airspace", zone.name))
 
     @staticmethod
-    def _conflicts(engine, refs: FlightRefs, want) -> None:
+    def _conflicts(engine, refs: FlightRefs, alerts: list, want) -> None:
         def flight_id(aircraft_id):
             return refs.by_aircraft.get(aircraft_id) or ref("Aircraft", aircraft_id)
 
@@ -409,7 +413,7 @@ class TruthRelationships(RelationshipGraph):
             x, y = sorted((flight_id(a), flight_id(b)))
             return x, y
 
-        for conflict in getattr(engine, "last_predictions", []) or []:
+        for conflict in alerts:
             x, y = pair(conflict.first_aircraft_id, conflict.second_aircraft_id)
             want(x, "conflictsWith", y, "Predicted", time_to_los_s=round(conflict.time_to_los_s))
         for conflict in getattr(engine, "last_conflicts", []) or []:
