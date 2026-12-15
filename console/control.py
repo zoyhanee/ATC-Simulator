@@ -79,6 +79,10 @@ def speed(callsign: str, ground_speed_kt: float | None = None, mach: float | Non
         mach=None if mach is None else float(mach)))
 
 
+def vertical_speed(callsign: str, vertical_speed_fpm: float) -> v1.Command:
+    return _command(callsign, K.CMD_VERTICAL_SPEED, v1.VerticalSpeedParams(vertical_speed_fpm=float(vertical_speed_fpm)))
+
+
 def resume_cruise(callsign: str) -> v1.Command:
     return _command(callsign, K.CMD_RESUME_CRUISE)
 

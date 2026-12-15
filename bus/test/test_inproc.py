@@ -9,13 +9,15 @@ def moa(moa_id: str, occupant: str | None = None) -> v1.MoaState:
 
 def test_readers_get_messages_in_publish_order_after_they_subscribe() -> None:
     bus = InProcessBus()
-    bus.publish(topics.MOA_BOARD, moa("MOA 1"))            # before any reader: not delivered (VOLATILE)
+    bus.publish(topics.MOA_BOARD, moa("MOA 1"))            # before any reader: latched (0-5a), its last sample comes first
+    bus.publish(topics.MOA_BOARD, moa("MOA 1", "FALCON A"))
     reader = bus.reader(topics.MOA_BOARD)
     for name in ("MOA 2", "MOA 3", "MOA 4"):
         bus.publish(topics.MOA_BOARD, moa(name))
-    assert [m.moa_id for m in reader.take()] == ["MOA 2", "MOA 3", "MOA 4"]
+    assert [(m.moa_id, m.occupant) for m in reader.take()] == [
+        ("MOA 1", "FALCON A"), ("MOA 2", None), ("MOA 3", None), ("MOA 4", None)]
     assert reader.take() == []
-    assert bus.published[topics.MOA_BOARD] == 4
+    assert bus.published[topics.MOA_BOARD] == 5
 
 
 def test_every_reader_gets_its_own_deserialised_copy() -> None:

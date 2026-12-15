@@ -65,6 +65,11 @@ LATCHED: dict = {
     DAY_PLAN: lambda message: message.callsign,
     AERODROMES: lambda message: message.base_id,
     FLIGHT_ENDED: lambda message: message.callsign,
+    # the flight strips, MOA board and STCA alerts too (0-5a): a writer sends an instance only when it
+    # changes, so a reader that joins later (an agent beside a console) gets the rest so
+    FLIGHT_STRIPS: lambda message: message.callsign,
+    MOA_BOARD: lambda message: message.moa_id,
+    STCA: lambda message: message.pair_id,
     SIM_STATUS: lambda message: message.host,
     SIM_SETUP: lambda message: message.host,
     INSTRUCTOR: lambda message: "",       # the last one, as DDS TRANSIENT_LOCAL KEEP_LAST 1
