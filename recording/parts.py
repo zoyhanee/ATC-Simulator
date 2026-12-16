@@ -29,15 +29,19 @@ so the tools that read *.jsonl session logs pass them by.
 What still reads across the line (one process for now): the truth
 part's relationships name flights as the core's catalog does and take
 the predicted conflicts from the core's STCA (runtime.relationships);
-event ids ("<tick>.<n>") come from the core World's counter. The radar
-record's two halves come from the engine's step.track_info (the
-simulator's data of each aircraft) and step.flight_data (the core's
-flight data of each track it sees and flight it holds), the
-checkpoint's hand-offs from the flights the core holds (phase 0-6b2). Event origin is set
-where the event is made (runtime.sim_event.SimEvent.origin). Each part's
-checkpoint is made from its side's engine (phase 0-6c5e: CoreEngine,
-SimulatorEngine); the coordinator brings both relationship graphs up to
-the checkpoint's tick inside the tick.
+event ids ("<tick>.<n>") come from the core World's counter. Each part
+reads its side's part of a tick's result (phase 0-6c5f:
+runtime.simulation_step_result.CoreStepResult from the core's engine,
+TruthStepResult from the simulator's): the radar record's two halves
+come from the truth part's track_info (the simulator's data of each
+aircraft) and the core part's flight_data (the core's flight data of
+each track it sees and flight it holds), the checkpoint's hand-offs
+from the flights the core holds (phase 0-6b2). Event origin is set where
+the event is made (runtime.sim_event.SimEvent.origin); each side's part
+keeps its own events. Each part's checkpoint is made from its side's
+engine (phase 0-6c5e: CoreEngine, SimulatorEngine); the coordinator
+brings both relationship graphs up to the checkpoint's tick inside the
+tick.
 """
 
 from __future__ import annotations
@@ -46,9 +50,11 @@ import json
 import os
 from typing import Any, TextIO
 
+from runtime.simulation_step_result import SIMULATOR_ORIGIN, is_simulator_event
+
 PART_FORMAT = 1
 CORE, TRUTH = "core", "truth"
-TRUTH_ORIGIN = "sim"          # SimEvent.origin of the simulator's events
+TRUTH_ORIGIN = SIMULATOR_ORIGIN   # SimEvent.origin of the simulator's events
 
 # track fields of each part (session schema 1.5)
 KINEMATICS = ("lat", "lon", "alt_ft", "hdg", "gs_kt", "vs_fpm", "cfl_ft", "sel_hdg", "fuel_min")
@@ -62,13 +68,17 @@ def part_paths(path: str) -> tuple[str, str]:
 
 
 def step_time(step) -> float:
-    observation = step.observation
+    """A tick's time: its part's (phase 0-6c5f), else the observation's, else the tick."""
+    time = getattr(step, "time", None)
+    if time is not None:
+        return time
+    observation = getattr(step, "observation", None)
     return observation.time if observation is not None else float(step.tick)
 
 
 def _track_info(step) -> dict:
-    """The simulator's data of each aircraft (without operations: the observation's track information)."""
-    observation = step.observation
+    """The simulator's data of each aircraft (a step built by hand without it: the observation's track information)."""
+    observation = getattr(step, "observation", None)
     return getattr(step, "track_info", None) or (observation.tracks if observation is not None else {})
 
 
@@ -84,7 +94,7 @@ def _flight_data(step) -> dict[Any, dict[str, Any]]:
 
 def event_origin(event) -> str:
     """TRUTH for the simulator's events (SimEvent.origin "sim"), CORE for every other event."""
-    return TRUTH if getattr(event, "origin", CORE) == TRUTH_ORIGIN else CORE
+    return TRUTH if is_simulator_event(event) else CORE
 
 
 # ----------------------------------------------------------------------

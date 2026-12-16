@@ -17,6 +17,7 @@ runtime.core_engine.CoreEngine.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 from bus import topics, v1
@@ -25,6 +26,7 @@ from knowledge.nav_mode import NavMode
 from navigation.navigation_follower import NavigationFollower
 from navigation.route_tracker import RouteTracker
 from physics.aircraft_dynamics import AircraftDynamics
+from runtime.simulation_step_result import TruthStepResult, is_simulator_event
 from runtime.state_events import StateEventTracker
 from runtime.world_state import StateHistory
 from scoring.scoring_engine import ScoringEngine
@@ -225,6 +227,36 @@ class SimulatorEngine:
             return None
         return self.scenario.result(
             self.world,
+        )
+
+    def aircraft_states(self) -> dict:
+        """Copies of every simulated aircraft's state (the ground truth's, owned by the WorldState)."""
+        states = self.world.state.entity_states
+        return {aircraft.id: deepcopy(states[aircraft.id]) for aircraft in self.world.aircraft()}
+
+    def step_result(self, events: list, conflicts: list, score_result=None, scenario_result=None, *,
+                    record: bool = False) -> TruthStepResult:
+        """
+        The simulator's side of this tick (phase 0-6c5f): its own of the
+        tick's `events`, the losses of separation, every aircraft's true state
+        and, for a recorder (`record`) in a session, its simulated data
+        (recording.track_info.simulated_track_info), the score and the
+        scenario result.
+        """
+        track_info = {}
+        if record and self.operations is not None:
+            from recording.track_info import simulated_track_info
+
+            track_info = {aircraft.id: simulated_track_info(aircraft) for aircraft in self.world.aircraft()}
+        return TruthStepResult(
+            tick=self.clock.tick,
+            time=self.clock.time,
+            events=[event for event in events if is_simulator_event(event)],
+            conflicts=conflicts,
+            aircraft_states=self.aircraft_states(),
+            track_info=track_info,
+            score_result=score_result,
+            scenario_result=scenario_result,
         )
 
     def final_score(self):

@@ -157,7 +157,9 @@ class SessionRecorder:
             self._write(record)
 
     def __call__(self, step) -> None:
-        core, truth = self.core(step), self.truth(step)
+        # each part from its side's part of the result (phase 0-6c5f; a result built by hand: the whole)
+        core = self.core(step.core if getattr(step, "core", None) is not None else step)
+        truth = self.truth(step.truth if getattr(step, "truth", None) is not None else step)
         # the events in the engine's order (recording.merge puts the parts' events in id order)
         queues = {CORE: iter(core), TRUTH: iter(truth)}
         events = [next(queues[event_origin(e)]) for e in step.events if callable(getattr(e, "to_record", None))]

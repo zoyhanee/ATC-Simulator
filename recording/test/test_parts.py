@@ -253,3 +253,53 @@ def test_each_part_records_its_checkpoint_from_its_sides_engine(tmp_path) -> Non
         assert record["relationships"] and {r["p"] for r in record["relationships"]} <= TRUTH_PREDICATES
     parts = (Path(__file__).parents[1] / "parts.py").read_text(encoding="utf-8")
     assert "send_state" not in parts and "core_world" not in parts and "engine.core" not in parts
+
+
+def test_each_part_records_its_sides_step_result(tmp_path) -> None:
+    """Phase 0-6c5f: the core part reads the core's part of a tick's result, the truth part the simulator's."""
+    from recording.session_recorder import SessionRecorder
+    from recording.test.test_session_recorder import LiveScheduledFeed
+    from runtime.simulation_engine import SimulationEngine
+    from runtime.simulation_step_result import (
+        CoreStepResult,
+        TruthStepResult,
+        is_simulator_event,
+    )
+    from runtime.world import World
+    from scenario.wao_scenario import WAOScenario
+    from sim.live_traffic import LiveTrafficManager
+    from traffic.test.test_live_traffic import SAMPLE, FakeProvider
+
+    # real traffic: the simulator's events (LIVE_TRAFFIC_SNAPSHOT) and the core's (the flights it files)
+    manager = LiveTrafficManager(LiveScheduledFeed(FakeProvider([SAMPLE]), interval_s=10.0), clock=lambda: 1000.0)
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(live_traffic=manager))
+    recorder = SessionRecorder(str(tmp_path / "s.jsonl"), scenario="WAO1", seed=7, position="WAO1",
+                               controller="HUMAN", parts=True)
+    engine.recorder = recorder
+    seen = {"core": [], "truth": []}
+
+    def spy(name):
+        part = getattr(recorder, name)
+
+        class Spy(type(part)):
+            def __call__(self, step):
+                seen[name].append(step)
+                return super().__call__(step)
+
+        part.__class__ = Spy
+
+    spy("core")
+    spy("truth")
+    results = [engine.tick() for _ in range(30)]
+    recorder.close(engine.result())
+
+    assert all(type(step) is CoreStepResult for step in seen["core"])
+    assert all(type(step) is TruthStepResult for step in seen["truth"])
+    assert not hasattr(seen["truth"][0], "observation") and not hasattr(seen["core"][0], "aircraft_states")
+    assert not any(is_simulator_event(e) for step in seen["core"] for e in step.events)
+    assert all(is_simulator_event(e) for step in seen["truth"] for e in step.events)
+    assert any(step.events for step in seen["truth"]) and any(step.events for step in seen["core"])
+    for result, core, truth in zip(results, seen["core"], seen["truth"], strict=True):
+        assert result.core is core and result.truth is truth
+        assert core.time == truth.time == result.observation.time
+        assert sorted(e.id for e in result.events) == sorted(e.id for e in [*core.events, *truth.events])

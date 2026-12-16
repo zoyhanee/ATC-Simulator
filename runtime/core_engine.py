@@ -40,6 +40,7 @@ from runtime.event import BaseEvent
 from runtime.event_processor import EventProcessor
 from runtime.scheduler import Scheduler
 from runtime.sim_event import EventKind, SimEvent
+from runtime.simulation_step_result import CoreStepResult, is_simulator_event
 from runtime.simulator_link import SimulatorLink
 from runtime.state_events import AXIS as COMMAND_AXIS
 
@@ -558,6 +559,29 @@ class CoreEngine:
         publish = getattr(self.world.operations, "publish_flight_data", None)
         if callable(publish):
             publish(self.world)
+
+    def step_result(self, events: list[BaseEvent], observation, *, record: bool = False) -> CoreStepResult:
+        """
+        The core's side of this tick (phase 0-6c5f): its own of the tick's
+        `events` (both sides', in the order it numbered them), the command
+        results, the air picture `observation` it showed and, for a recorder
+        (`record`), its flight data of every track it sees and flight it
+        holds (recording.track_info.core_flight_data).
+        """
+        operations = self.world.operations
+        flight_data = {}
+        if record and operations is not None:
+            from recording.track_info import core_flight_data
+
+            flight_data = core_flight_data(operations, observation)
+        return CoreStepResult(
+            tick=self.clock.tick,
+            time=self.clock.time,
+            events=[event for event in events if not is_simulator_event(event)],
+            command_results=self.last_command_results.copy(),
+            observation=observation,
+            flight_data=flight_data,
+        )
 
     @property
     def time(self) -> float:

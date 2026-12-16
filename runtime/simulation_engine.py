@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import UUID
@@ -11,10 +10,8 @@ from commands.base_command import BaseCommand
 from controller.base_controller import BaseController
 from controller.controller_runner import ControllerRunner
 from knowledge.aircraft_state import AircraftState
-from recording.track_info import core_flight_data, simulated_track_info
 from runtime.clock import SimulationClock
 from runtime.core_engine import CoreEngine
-from runtime.event import BaseEvent
 from runtime.event_stream import EventStream
 from runtime.observation import Observation
 from runtime.observation_model import PerfectObservationModel
@@ -82,9 +79,10 @@ class SimulationEngine:
     9. core relationships; the core's state goes to the sim (hand-off
        of the end of the tick); the simulated world's relationships,
        core: flight data; events -> Event messages,
-       sim: score, scenario result; TimeSync PHASE_TICK_DONE;
-       step result (+ optional recorder). At a recorder checkpoint
-       both relationship graphs are brought up to this tick here.
+       sim: score, scenario result; each side's part of the step
+       result, joined (phase 0-6c5f); TimeSync PHASE_TICK_DONE
+       (+ optional recorder: each part from its side's). At a recorder
+       checkpoint both relationship graphs are brought up to this tick here.
     """
 
     # the simulated world (ground truth): the aircraft, their state, what only it shows
@@ -286,12 +284,13 @@ class SimulationEngine:
 
         scenario_result = self.simulator.scenario_result()
 
-        result = self._build_step_result(
-            processed_events=processed_events + domain_events,
-            conflicts=conflicts,
-            score_result=score_result,
-            scenario_result=scenario_result,
-            observation=observation,
+        # each side's part of the tick's result (phase 0-6c5f), joined
+        events = processed_events + domain_events
+        record = self.recorder is not None
+        result = SimulationStepResult.join(
+            self.core.step_result(events, observation, record=record),
+            self.simulator.step_result(events, conflicts, score_result, scenario_result, record=record),
+            events,
         )
         self.events.time_sync(tick, now, v1.TickPhase.PHASE_TICK_DONE, "core")
 
@@ -546,37 +545,6 @@ class SimulationEngine:
 
         return observation
 
-    def _build_step_result(
-        self,
-        processed_events: list[BaseEvent],
-        conflicts: list[ConflictResult],
-        score_result: ScoreResult,
-        scenario_result: ScenarioResult | None,
-        observation: Observation | None,
-    ) -> SimulationStepResult:
-        aircraft_states = (
-            self._create_aircraft_state_snapshot()
-        )
-
-        operations = self.operations
-        track_info, flight_data = {}, {}
-        if operations is not None and self.recorder is not None:
-            track_info = {a.id: simulated_track_info(a) for a in self.world.aircraft()}
-            flight_data = core_flight_data(operations, observation)
-
-        return SimulationStepResult(
-            tick=self.clock.tick,
-            events=processed_events,
-            command_results=self.last_command_results.copy(),
-            conflicts=conflicts,
-            aircraft_states=aircraft_states,
-            score_result=score_result,
-            scenario_result=scenario_result,
-            observation=observation,
-            track_info=track_info,
-            flight_data=flight_data,
-        )
-
     def result(self) -> SimulationResult:
         scenario_result = self.simulator.scenario_result()
         final_score = self.simulator.final_score()
@@ -677,11 +645,7 @@ class SimulationEngine:
         self,
     ) -> dict[UUID, AircraftState]:
         # copies of the states owned by the WorldState
-        states = self.world.state.entity_states
-        return {
-            aircraft.id: deepcopy(states[aircraft.id])
-            for aircraft in self.world.aircraft()
-        }
+        return self.simulator.aircraft_states()
 
     def _create_observation(
         self,
