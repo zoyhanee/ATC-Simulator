@@ -70,12 +70,14 @@ class SimulationEngine:
        event; one replacing the command on the same axis supersedes it,
        which the core sees itself, phase 0-6c3c1), scheduled events
     7. the core's state and clearances go to the sim (hand-off 2 of the
-       lockstep); sim: the pseudo-pilot flies the clearances, guidance
-       and dynamics, state-change events (the core numbers them) and the
-       clearances' progress (CommandProgress; the core records it)
-    8. sim: loss of separation (ground truth; the core numbers its
-       events); core: STCA (the truth's losses only without flight plans
-       or in a TRUTH comparison, T16)
+       lockstep); sim (SimulatorEngine.fly): the pseudo-pilot flies the
+       clearances, guidance and dynamics, state-change events and the
+       clearances' progress (CommandProgress), loss of separation (ground
+       truth)
+    8. core (CoreEngine.take_flight, one call per side since 0-6c5j):
+       numbers the simulator's state-change and separation events, records
+       the progress; STCA (the truth's losses only without flight plans or
+       in a TRUTH comparison, T16)
     9. core relationships; the core's state goes to the sim (hand-off
        of the end of the tick); the simulated world's relationships,
        core: flight data; events -> Event messages,
@@ -248,14 +250,9 @@ class SimulationEngine:
 
         # lockstep hand-off (phase 0-6c2): the core's state after this tick's commands
         self.core.send_state(v1.CoreStatePoint.CSP_COMMANDS)
-        self.simulator.take_core_state()
-        self.simulator.fly_clearances()
-        self.simulator.move(dt)
-        self.simulator.record_state(tick, now)
-        # with EXECUTING / COMPLETED / CANCELLED of the clearances the aircraft follow
-        self.core.take_from_simulator(v1.SimStep.SS_MOTION)
-        conflicts = self.simulator.evaluate_separation(tick, now)
-        self.core.take_from_simulator(v1.SimStep.SS_SEPARATION)
+        # the simulator flies the tick (phase 0-6c5j: one call per side), then the core takes its messages
+        conflicts = self.simulator.fly(dt, tick, now)
+        self.core.take_flight()
         # STCA. Only a session without flight plans or a TRUTH comparison reads the ground
         # truth's losses (bridge T16, one process only); the core of a session never gets them
         self.core.predict_conflicts(self.last_observation, conflicts if self.core.reads_ground_truth else [])

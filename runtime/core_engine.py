@@ -137,6 +137,16 @@ class CoreEngine:
         """The simulator's events (numbered here), coordination and progress of `step` (runtime.simulator_link)."""
         self.simulator_link.take(step)
 
+    def take_flight(self) -> None:
+        """
+        The messages of the simulator's flight steps (sim.engine.SimulatorEngine.fly,
+        phase 0-6c5j): its state-change events and the progress of the
+        clearances the aircraft follow (SS_MOTION), then its losses of
+        separation (SS_SEPARATION).
+        """
+        self.take_from_simulator(v1.SimStep.SS_MOTION)
+        self.take_from_simulator(v1.SimStep.SS_SEPARATION)
+
     def take_between_ticks(self) -> None:
         """
         What the simulator sent outside a tick's steps (session start, the

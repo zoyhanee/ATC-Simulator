@@ -195,6 +195,21 @@ class SimulatorEngine:
             dt=dt,
         )
 
+    def fly(self, dt: float, tick: int, time: float) -> list:
+        """
+        The simulator's flight steps of a tick, after the core handed it its
+        state and clearances (CSP_COMMANDS): the clearances flown, guidance
+        and dynamics, the state-change events and clearance progress
+        (SS_MOTION), the losses of separation (SS_SEPARATION, returned). The
+        core takes the messages of both steps afterwards
+        (runtime.core_engine.CoreEngine.take_flight, phase 0-6c5j).
+        """
+        self.take_core_state()
+        self.fly_clearances()
+        self.move(dt)
+        self.record_state(tick, time)
+        return self.evaluate_separation(tick, time)
+
     def record_state(self, tick: int, time: float) -> None:
         """State-change events of this tick's motion, and the state history."""
         core = self.core_view
