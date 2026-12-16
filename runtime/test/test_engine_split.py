@@ -539,3 +539,47 @@ def test_a_scenario_with_a_plan_must_say_it_builds_one() -> None:
 
     with pytest.raises(ValueError, match="builds_session_plan"):
         SimulationEngine(world=World(), scenario=Undeclared(seed=7))
+
+
+def test_the_simulator_scores_the_core_events_it_reads_on_the_bus() -> None:
+    """Phase 0-6c5g: the score reads the core's events as the core published them (EVENTS), not its objects."""
+    from runtime.event_stream import event_message
+    from runtime.sim_event import EventKind
+
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    published, taken = [], []
+    publish = engine.events.publish
+    engine.events.publish = lambda events: (published.append([e.id for e in events if e.id]), publish(events))[1]
+    take = engine.simulator.take_core_events
+
+    def take_and_note():
+        got = take()
+        taken.append([e.id for e in got])
+        return got
+
+    engine.simulator.take_core_events = take_and_note
+    for _ in range(60):
+        assert "rejected" not in engine.tick().score_result.breakdown
+    assert published == taken and any(taken)            # every event the core published, the tick it did
+
+    # an event on the bus reaches the score, though the core never made it
+    rejected = SimEvent(tick=60, kind=EventKind.COMMAND_REJECTED, sim_time=60.0, id="60.99")
+    engine.bus.publish(topics.EVENTS, event_message(rejected))
+    assert "rejected" in engine.tick().score_result.breakdown
+    assert SimulationEngine(world=World()).simulator.take_core_events() == []      # no session: none read
+
+
+def test_a_new_session_scores_none_of_the_last_ones_events_on_dds() -> None:
+    """Phase 0-6c5g: EVENTS is transient-local on DDS; a session on a bus that outlives it reads none of its events."""
+    pytest.importorskip("cyclonedds")
+    from bus.dds import DdsBus
+
+    bus = DdsBus()
+    first = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
+    for _ in range(60):
+        first.tick()
+    assert bus.published[topics.EVENTS] > 0
+    first.close()
+    second = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
+    assert second.simulator.take_core_events() == []
+    second.close()

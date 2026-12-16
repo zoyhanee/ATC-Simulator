@@ -10,7 +10,8 @@ docs/architecture/21_phase0_engine_split.md).
   `order`) and the core numbers them at their place in the tick
   (`sim_event_of`, runtime.simulator_link, phase 0-6c3b2), so they and
   the core's are numbered in the order they happened. Encoded only when
-  someone reads the topic.
+  someone reads the topic (in a session the simulator does: its score
+  reads the core's events from these messages, `event_of`, phase 0-6c5g).
 * `time_sync(...)`: the lockstep markers of slice F - PHASE_INPUT_COMPLETE
   (the simulator has given the core this tick's inputs) and
   PHASE_TICK_DONE (the core has finished the tick). Until then the
@@ -60,6 +61,16 @@ def sim_event_of(message: v1.Event) -> SimEvent:
     Its data is what the session log records (JSON: tuples become lists,
     other values their str).
     """
+    return event_of(message, origin="sim")
+
+
+def event_of(message: v1.Event, origin: str = "core") -> SimEvent:
+    """
+    An event from its message, with the id it carries (an EVENTS message:
+    the one the core gave it; "" on SIM_EVENTS). The simulator scores the
+    core's events from these (sim.engine.SimulatorEngine.take_core_events,
+    phase 0-6c5g).
+    """
     return SimEvent(
         tick=message.stamp.tick,
         kind=message.kind,
@@ -67,8 +78,9 @@ def sim_event_of(message: v1.Event) -> SimEvent:
         data=json.loads(message.data_json),
         source=message.source or None,
         target=message.target or None,
+        id=message.event_id,
         cause=message.cause or None,
-        origin="sim",
+        origin=origin,
     )
 
 

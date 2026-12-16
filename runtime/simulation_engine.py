@@ -79,8 +79,9 @@ class SimulationEngine:
     9. core relationships; the core's state goes to the sim (hand-off
        of the end of the tick); the simulated world's relationships,
        core: flight data; events -> Event messages,
-       sim: score, scenario result; each side's part of the step
-       result, joined (phase 0-6c5f); TimeSync PHASE_TICK_DONE
+       sim: score (the core's Event messages, phase 0-6c5g), scenario
+       result; each side's part of the step result, joined (phase
+       0-6c5f); TimeSync PHASE_TICK_DONE
        (+ optional recorder: each part from its side's). At a recorder
        checkpoint both relationship graphs are brought up to this tick here.
     """
@@ -276,9 +277,11 @@ class SimulationEngine:
         domain_events = self.core_world.drain_events()
         self.events.publish(domain_events)
 
+        # the simulator scores the core's events as it read them on the bus (phase 0-6c5g)
+        core_events = self.simulator.take_core_events()
         score_result = self.simulator.score(
             conflicts,
-            domain_events,
+            core_events,
             dt,
         ) if self.simulator.scoring_enabled else None
 

@@ -6,7 +6,8 @@ The simulator's part of the operations (sim.operations: counterpart
 positions, scripted and real traffic, encounters), scenario updates,
 guidance and aircraft dynamics, the state-change events of the
 manoeuvres (runtime.state_events), the training evaluation on the
-ground truth (loss of separation, score), the scenario result and the
+ground truth (loss of separation, score; the score reads the core's
+work from its Event messages, phase 0-6c5g), the scenario result and the
 radar sites' plots for the core's tracker (publish_plots, phase 0-6c4b). Its
 events and coordination messages go to the core through its outbox
 (sim.outbox, phase 0-6c3b2); the core numbers the events. The
@@ -26,6 +27,7 @@ from knowledge.nav_mode import NavMode
 from navigation.navigation_follower import NavigationFollower
 from navigation.route_tracker import RouteTracker
 from physics.aircraft_dynamics import AircraftDynamics
+from runtime.event_stream import event_of
 from runtime.simulation_step_result import TruthStepResult, is_simulator_event
 from runtime.state_events import StateEventTracker
 from runtime.world_state import StateHistory
@@ -53,6 +55,8 @@ class SimulatorEngine:
         self._clearances = bus.reader(topics.CLEARANCE) if bus is not None else None
         # the core's state, at each hand-off of the tick (runtime.core_state, phase 0-6c3c2)
         self._core_state = bus.reader(topics.CORE_STATE) if bus is not None else None
+        # the core's numbered events (topics.EVENTS) the score reads, in a session (bind_operations, phase 0-6c5g)
+        self._core_events = None
         self.conflict_detector = ConflictDetector()
         self.scoring_engine = ScoringEngine()
         self.scoring_enabled = True
@@ -114,9 +118,17 @@ class SimulatorEngine:
         if self.operations is not None:
             self.operations.close_readers()
             self.operations = None
+        if self._core_events is not None:
+            self._core_events.close()
+            self._core_events = None
         plan = getattr(self.scenario, "plan", None)
         if plan is None:
             return None
+        if self.bus is not None:
+            self._core_events = self.bus.reader(topics.EVENTS)
+            # a transient-local topic (DDS) hands a new reader the writer's history, an earlier session's events
+            # on a bus that outlives sessions; this session's core has published none yet (it does in its tick)
+            self._core_events.take()
         self.operations = SimulatedOperations(
             plan,
             self.outbox,
@@ -134,6 +146,8 @@ class SimulatorEngine:
             self._clearances.close()
         if self._core_state is not None:
             self._core_state.close()
+        if self._core_events is not None:
+            self._core_events.close()
         if self.operations is not None:
             self.operations.close_readers()
 
@@ -192,12 +206,29 @@ class SimulatorEngine:
         mission = [a.id for a in self.world.aircraft() if str(core.owner(a.id) or "").startswith("WC-")]
         return {frozenset((a, b)) for index, a in enumerate(mission) for b in mission[index + 1:]}
 
+    def take_core_events(self) -> list:
+        """
+        Every event the core published this tick (topics.EVENTS, with their
+        ids; phase 0-6c5g): what the score reads of the core's work (hand-offs,
+        CDCM, rejected commands). The simulator's own events, numbered by the
+        core, are among them, not told apart yet (they read as the core's).
+        None read without a session.
+        """
+        if self._core_events is None:
+            return []
+        return [event_of(message) for message in self._core_events.take()]
+
     def score(
         self,
         conflicts: list,
         events: list[Any] | None = None,
         dt: float = 1.0,
     ):
+        """
+        This tick's score: the losses of separation (`conflicts`) and, in a
+        session, the holding aircraft the trainee owns and the core's `events`
+        as the simulator read them (take_core_events).
+        """
         operations = self.operations
 
         if operations is None:
@@ -272,3 +303,5 @@ class SimulatorEngine:
             self._clearances.take()
         if self._core_state is not None:
             self._core_state.take()
+        if self._core_events is not None:
+            self._core_events.take()
