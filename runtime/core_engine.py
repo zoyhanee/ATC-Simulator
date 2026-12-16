@@ -147,6 +147,20 @@ class CoreEngine:
         self.take_from_simulator(v1.SimStep.SS_MOTION)
         self.take_from_simulator(v1.SimStep.SS_SEPARATION)
 
+    def end_tick(self, checkpoint: bool = False) -> None:
+        """
+        The core's end of a tick, before its events go out: its
+        relationships (every radar sweep; brought up to this tick at a
+        recorder checkpoint, phase 0-6c5e), its state for the simulator
+        (CSP_TICK_END, with its STCA alerts) and its flight data (one call
+        since phase 0-6c5k).
+        """
+        self.world.relationships.maybe_update(self)
+        if checkpoint:
+            self.world.relationships.update(self)
+        self.send_state(v1.CoreStatePoint.CSP_TICK_END)
+        self.publish_flight_data()
+
     def take_between_ticks(self) -> None:
         """
         What the simulator sent outside a tick's steps (session start, the

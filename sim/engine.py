@@ -210,6 +210,23 @@ class SimulatorEngine:
         self.record_state(tick, time)
         return self.evaluate_separation(tick, time)
 
+    def end_tick(self, conflicts: list, dt: float, checkpoint: bool = False) -> tuple:
+        """
+        The simulator's end of a tick, after the core's (phase 0-6c5k): it
+        takes the core's state of the end of the tick, updates the
+        simulated world's relationships (at a recorder checkpoint up to
+        this tick, phase 0-6c5e), scores the tick from the losses of
+        separation and the core's events read on the bus (phase 0-6c5g;
+        None with scoring off) and returns that with the scenario result.
+        """
+        self.take_core_state()
+        self.world.truth_relationships.maybe_update(self)
+        if checkpoint:
+            self.world.truth_relationships.update(self)
+        core_events = self.take_core_events()
+        score_result = self.score(conflicts, core_events, dt) if self.scoring_enabled else None
+        return score_result, self.scenario_result()
+
     def record_state(self, tick: int, time: float) -> None:
         """State-change events of this tick's motion, and the state history."""
         core = self.core_view

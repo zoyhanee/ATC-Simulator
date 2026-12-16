@@ -78,12 +78,13 @@ class SimulationEngine:
        numbers the simulator's state-change and separation events, records
        the progress; STCA (the truth's losses only without flight plans or
        in a TRUTH comparison, T16)
-    9. core relationships; the core's state goes to the sim (hand-off
-       of the end of the tick); the simulated world's relationships,
-       core: flight data; events -> Event messages,
-       sim: score (the core's Event messages, phase 0-6c5g), scenario
-       result; each side's part of the step result, joined (phase
-       0-6c5f); TimeSync PHASE_TICK_DONE
+    9. core (CoreEngine.end_tick): relationships, its state goes to the
+       sim (hand-off of the end of the tick), flight data; events ->
+       Event messages; sim (SimulatorEngine.end_tick, one call per side
+       since 0-6c5k): takes that state, the simulated world's
+       relationships, score (the core's Event messages, phase 0-6c5g),
+       scenario result; each side's part of the step result, joined
+       (phase 0-6c5f); TimeSync PHASE_TICK_DONE
        (+ optional recorder: each part from its side's). At a recorder
        checkpoint both relationship graphs are brought up to this tick here.
     """
@@ -257,32 +258,15 @@ class SimulationEngine:
         # truth's losses (bridge T16, one process only); the core of a session never gets them
         self.core.predict_conflicts(self.last_observation, conflicts if self.core.reads_ground_truth else [])
 
-        # entity relationships (every radar sweep), each side's graph from its own engine (phase 0-6c5);
-        # at a recorded checkpoint each side's graph of this tick (phase 0-6c5e)
+        # the end of the tick, one call per side (phase 0-6c5k): the core's relationships (each side's graph
+        # from its own engine, at a recorded checkpoint of this tick, 0-6c5e), its state for the simulator
+        # (lockstep hand-off, phase 0-6c2, with its STCA alerts) and flight data; then its events go out
         checkpoint = self._checkpoint_due()
-        self.core_world.relationships.maybe_update(self.core)
-        if checkpoint:
-            self.core_world.relationships.update(self.core)
-        # lockstep hand-off (phase 0-6c2): the core's state at the end of the tick (with its STCA alerts)
-        self.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
-        self.simulator.take_core_state()
-        self.world.truth_relationships.maybe_update(self.simulator)
-        if checkpoint:
-            self.world.truth_relationships.update(self.simulator)
-        self.core.publish_flight_data()
-
+        self.core.end_tick(checkpoint)
         domain_events = self.core_world.drain_events()
         self.events.publish(domain_events)
-
-        # the simulator scores the core's events as it read them on the bus (phase 0-6c5g)
-        core_events = self.simulator.take_core_events()
-        score_result = self.simulator.score(
-            conflicts,
-            core_events,
-            dt,
-        ) if self.simulator.scoring_enabled else None
-
-        scenario_result = self.simulator.scenario_result()
+        # the simulator's relationships on that state; its score of the core's events read on the bus (0-6c5g)
+        score_result, scenario_result = self.simulator.end_tick(conflicts, dt, checkpoint)
 
         # each side's part of the tick's result (phase 0-6c5f), joined
         events = processed_events + domain_events
