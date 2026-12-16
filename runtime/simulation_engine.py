@@ -62,8 +62,9 @@ class SimulationEngine:
        and coordination messages it sent (numbers the events, applies the
        messages; phase 0-6c3b2, runtime.simulator_link)
     4. core: control authority, position staffing
-    5. observation: sim plots (publish_plots) -> core tracks (the
-       observation model's track, phase 0-6c4b) -> agents decide ->
+    5. observation: sim plots (the observation model's simulator half,
+       publish_plots) -> core tracks (its core half's track, phase 0-6c4b;
+       a half for each side since 0-6c5c) -> agents decide ->
        core: decisions; TimeSync PHASE_INPUT_COMPLETE
     6. core: commands (validate, authorize, record; a cleared flight
        command is published as ClearanceIssued with its COMMAND_EXECUTED
@@ -307,11 +308,12 @@ class SimulationEngine:
             # phase 0-6b4b (T19): a session's picture is the core's tracker's, never the ground truth
             raise ValueError(f"scenario {type(self.scenario).__name__} gives no radar observation "
                              "(IDEAL / single RADAR were retired, phase 0-6b4b)")
-        self.observation_model.reset()
-        # radar plots travel on the engine's bus (slice F1)
-        attach = getattr(self.observation_model, "attach_bus", None)
-        if callable(attach):
-            attach(self.bus)
+        self._reset_observation()
+        # radar plots travel on the engine's bus (slice F1): each side's half of the model on it (0-6c5c)
+        for half in self._observation_halves(core_first=True):
+            attach = getattr(half, "attach_bus", None)
+            if callable(attach):
+                attach(self.bus)
         operations = self.operations
         self.world.state.metadata.update({
             "scenario": type(self.scenario).__name__,
@@ -392,6 +394,32 @@ class SimulationEngine:
         # files it from its own copy of the plan (phase 0-6b4a, not the core's sortie objects)
         self.day_plan.publish(self.bus, self.simulator.operations.script.sorties.values())
 
+    @property
+    def observation_plotting(self):
+        """
+        The simulator's half of the observation model (phase 0-6c5c:
+        RadarPlotting, the plots of the simulated aircraft); a model
+        without halves (PerfectObservationModel, engine unit tests) is
+        both.
+        """
+        return getattr(self.observation_model, "plotting", self.observation_model)
+
+    @property
+    def observation_picture(self):
+        """The core's half of the observation model (phase 0-6c5c: RadarPicture, the tracker's picture)."""
+        return getattr(self.observation_model, "picture", self.observation_model)
+
+    def _observation_halves(self, core_first: bool = False) -> list:
+        """The two halves, each once (a model without halves is both)."""
+        halves = [self.observation_plotting, self.observation_picture]
+        if core_first:
+            halves.reverse()
+        return halves[:1] if halves[0] is halves[1] else halves
+
+    def _reset_observation(self) -> None:
+        for half in self._observation_halves():
+            half.reset()
+
     def _bind_observation(self) -> None:
         """
         Phase 0-3: the core tracker correlates by the flight plans' SSR
@@ -399,15 +427,15 @@ class SimulationEngine:
         aircraft's transponder code (simulator side).
         """
 
-        model = self.observation_model
-        if not callable(getattr(model, "set_flight_data", None)):
+        picture, plotting = self.observation_picture, self.observation_plotting
+        if not callable(getattr(picture, "set_flight_data", None)):
             return
         operations = self.operations
         if operations is not None:
-            model.set_flight_data(operations.ssr.by_code, operations.aircraft_id_for, operations.flight_store.get,
-                                 operations.flight_ended, operations.adsb.flight_of, operations.callsign_for)
+            picture.set_flight_data(operations.ssr.by_code, operations.aircraft_id_for, operations.flight_store.get,
+                                   operations.flight_ended, operations.adsb.flight_of, operations.callsign_for)
         else:
-            model.set_flight_data(None, None)
+            picture.set_flight_data(None, None)
         world = self.world
 
         def transponder(aircraft_id):
@@ -418,7 +446,7 @@ class SimulationEngine:
             entity = world.get_entity(aircraft_id)
             return LiveTrafficManager.mode_s_address(entity) if entity is not None else None
 
-        model.set_transponders(transponder, mode_s)
+        plotting.set_transponders(transponder, mode_s)
 
     def _initialize_controller(self) -> None:
         if not self.controllers:
@@ -569,9 +597,10 @@ class SimulationEngine:
             # a console that joins later must not take it for the running session
             self.bus.dispose(topics.SESSION, self._session_info)
             self._session_info = None
-        detach = getattr(self.observation_model, "detach_bus", None)
-        if callable(detach):
-            detach()
+        for half in self._observation_halves():
+            detach = getattr(half, "detach_bus", None)
+            if callable(detach):
+                detach()
         operations = self.operations
         if operations is not None:
             operations.close_readers()
@@ -586,7 +615,7 @@ class SimulationEngine:
         self.clock.reset()
         self.core.reset()
         self.simulator.reset()
-        self.observation_model.reset()
+        self._reset_observation()
         self.last_observation = None
 
         self._end_session()
@@ -632,8 +661,8 @@ class SimulationEngine:
 
         operations = self.operations
         # the simulator sends the plots of the aircraft it flies, the core's tracker takes them (phase 0-6c4b)
-        self.simulator.publish_plots(self.observation_model, aircraft_states, self.clock.time)
-        perceived, quality = self.observation_model.track(aircraft_states, self.clock.time)
+        self.simulator.publish_plots(self.observation_plotting, aircraft_states, self.clock.time)
+        perceived, quality = self.observation_picture.track(aircraft_states, self.clock.time)
         model = getattr(self.observation_model, "name", "IDEAL")
 
         if operations is None:

@@ -38,8 +38,9 @@ from uuid import UUID
 from bus import v1
 from knowledge.geodesy import destination, distance_nm, initial_bearing_deg
 from knowledge.location import Location
+from operations.radar_sites import SITE_SAC, sensor_statuses, sic_of
 
-SIM_SAC = 0                       # System Area Code of the simulated sites
+SIM_SAC = SITE_SAC                # System Area Code of the simulated sites
 SIM_ADDRESS_BASE = 0x2000000      # Mode S addresses given to simulated targets: above the ICAO and NON_ICAO ranges
 
 
@@ -104,17 +105,10 @@ class RadarPlotGenerator:
     # -- sites -----------------------------------------------------------
 
     def sic_of(self, index: int) -> int:
-        return index + 1
+        return sic_of(index)
 
     def sensor_status(self) -> list[v1.SensorStatus]:
-        return [
-            v1.SensorStatus(
-                sac=self.sac, sic=self.sic_of(i), code=s.code, name=s.name, lat_deg=s.latitude, lon_deg=s.longitude,
-                elevation_m=s.elevation_m, antenna_m=s.antenna_m, range_nm=s.range_nm, rotation_s=s.rotation_s,
-                phase_s=s.phase, max_elevation_deg=s.max_elevation_deg, operational=True,
-            )
-            for i, s in enumerate(self.sites)
-        ]
+        return sensor_statuses(self.sites, self.sac)
 
     # -- geometry --------------------------------------------------------
 

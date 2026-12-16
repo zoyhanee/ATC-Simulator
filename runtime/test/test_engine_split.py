@@ -397,19 +397,44 @@ def test_the_simulator_sends_the_plots_and_the_core_builds_the_picture() -> None
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     model = engine.observation_model
     calls = []
-    generate, track = model.generator.generate, model.track
+    generate, track = model.generator.generate, model.picture.track
     model.generator.generate = lambda *a, **k: (calls.append("plots"), generate(*a, **k))[1]
-    model.track = lambda *a: (calls.append("track"), track(*a))[1]
+    model.picture.track = lambda *a: (calls.append("track"), track(*a))[1]
     plots = engine.bus.reader(topics.PLOTS)
     for _ in range(3):
         engine.tick()
     assert calls == ["plots", "track"] * 3
     assert [batch.stamp.tick for batch in plots.take()] == [1, 2, 3]
     calls.clear()
-    model.track({}, engine.time)                     # the core's half alone: no plots of its own
+    model.picture.track({}, engine.time)             # the core's half alone: no plots of its own
     assert calls == ["track"]
     source = (ROOT / "runtime" / "simulation_engine.py").read_text(encoding="utf-8")
     assert ".observation_model.observe(" not in source
+
+
+def test_each_side_has_its_own_half_of_the_radar_network() -> None:
+    """Phase 0-6c5c: the simulator plots with its half, the core tracks with its own, built from the site records."""
+    import inspect
+
+    from operations.radar_sites import sensor_statuses
+    from runtime.observation_model import RadarPicture, RadarPlotting
+
+    bus = InProcessBus()
+    sites = bus.reader(topics.SENSOR_STATUS)
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
+    model = engine.observation_model
+    assert isinstance(engine.observation_plotting, RadarPlotting) and engine.observation_plotting is model.plotting
+    assert isinstance(engine.observation_picture, RadarPicture) and engine.observation_picture is model.picture
+    # the core's tracker knows the sites from the records, as the simulator announces them
+    announced = sites.take()
+    assert [(s.sac, s.sic, s.code) for s in announced] == [(s.sac, s.sic, s.code) for s in sensor_statuses(model.sites)]
+    alone = RadarPicture(sites=model.sites, bus=InProcessBus())
+    assert alone.tracker._sites == model.tracker._sites and alone.tracker._rotation_s == model.tracker._rotation_s
+    assert "generator" not in inspect.getsource(RadarPicture)
+    assert "tracker" not in inspect.getsource(RadarPlotting)
+    for _ in range(3):
+        engine.tick()
+    assert model.tracker.tracks                     # the core's half took the simulator's plots on the bus
 
 
 def test_the_instructors_runway_and_wind_go_through_the_simulator_also_in_a_replay() -> None:

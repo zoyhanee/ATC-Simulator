@@ -94,58 +94,131 @@ class PerfectObservationModel:
 
 
 @dataclass
-class RadarNetworkObservationModel:
+class RadarPlotting:
     """
-    Facade over the observation boundary (phase 0-2 slice A,
-    docs/architecture/21_phase0_engine_split.md):
-
-        ground truth -> sim.radar_plots.RadarPlotGenerator -> PlotBatch
-        -> message bus -> core.tracker.RadarTracker -> system tracks
-
-    The earlier API (observe, last_plots, covering, in_coverage,
-    site_geometry, sigma_at, sites) is unchanged. Since phase 0-6c4b the
-    two halves are two calls: the simulator publishes the plots
-    (publish_plots, sim.engine.SimulatorEngine.publish_plots) and the core
-    takes them and builds the picture (track, the engine's observation
-    step); observe() makes both, for a model used without an engine. The
-    picture is the per-flight observation from the core's tracks
-    (correlated by the SSR code, or identified as an ADS-B flight by the
-    Mode S address) and the core's flight data (set_flight_data). Truth
-    bridge left: T1 for scenarios without flight plans (T9) -
-    docs/architecture/21 section 5.
+    The simulator's half of the radar network (phase 0-6c5c): the
+    simulated sites plot the simulated aircraft and send the plots
+    (PlotBatch) on the bus; on a bus it announces its sites
+    (SensorStatus, the console's radar sites, phase 0-4). It knows each
+    aircraft's transponder code and Mode S address (set_transponders),
+    and keeps the plots of the last publish_plots() (the console's track
+    history) and the sites' detection geometry.
     """
 
     sites: tuple = ()
     range_sigma_nm: float = 0.03          # ASSUMED plot accuracy
     azimuth_sigma_deg: float = 0.03
     altitude_step_ft: float = 100.0
-    max_coast_s: float = 36.0             # three rotations without a plot
     geometry_refresh_s: float = 10.0      # which sites cover a target
-    vs_baseline_s: float = 8.0
     seed: int = 0
-    name: str = "RADAR_NET"
-    bus: Any = None                       # message bus (default: an InProcessBus of its own)
-    # the core's tracker publishes the system tracks itself (the engine does it for the other models)
-    publishes_system_tracks: ClassVar[bool] = True
+    bus: Any = None                       # set by the facade or attach_bus
 
     def __post_init__(self) -> None:
-        from bus import InProcessBus, topics
-        from core.tracker import RadarTracker
+        from bus import topics
         from sim.radar_plots import RadarPlotGenerator
 
         self.generator = RadarPlotGenerator(
             sites=self.sites, range_sigma_nm=self.range_sigma_nm, azimuth_sigma_deg=self.azimuth_sigma_deg,
             altitude_step_ft=self.altitude_step_ft, geometry_refresh_s=self.geometry_refresh_s, seed=self.seed,
         )
+        self._plots_topic = topics.PLOTS
+        self._announced = False
+
+    def attach_bus(self, bus) -> None:
+        """Plots travel on the engine's bus (InProcessBus or DdsBus); the sites are announced on it."""
+        from bus import topics
+
+        self.bus = bus
+        for status in self.generator.sensor_status():     # the radar sites, for the console (phase 0-4)
+            bus.publish(topics.SENSOR_STATUS, status)
+        self._announced = True
+
+    def detach_bus(self) -> None:
+        """The engine ends on a bus that outlives it (phase 0-4d2): its radar sites go."""
+        from bus import topics
+
+        if self._announced:
+            for status in self.generator.sensor_status():
+                self.bus.dispose(topics.SENSOR_STATUS, status)
+            self._announced = False
+
+    def reset(self) -> None:
+        self.generator.reset()
+
+    @property
+    def last_plots(self) -> list:
+        """Plots of the last publish_plots(): (aircraft id, RadarPlot), the console's track history."""
+        return self.generator.last_plots
+
+    def set_transponders(self, transponder: Callable[[Any], int | None] | None,
+                         mode_s: Callable[[Any], int | None] | None = None) -> None:
+        """
+        The Mode 3/A code each simulated aircraft's transponder replies
+        with, and its own Mode S address (ADS-B traffic: its ICAO address;
+        None: a simulated address).
+        """
+
+        self.generator.transponder = transponder
+        self.generator.mode_s = mode_s
+
+    def publish_plots(self, truth: dict, time: float) -> None:
+        """The sites' plots of the simulated aircraft (`truth`) at `time`, as a PlotBatch on the bus."""
+        self.bus.publish(self._plots_topic, self.generator.generate(truth, time, tick=round(time)))
+
+    # -- geometry (simulated sites) --------------------------------------
+
+    def site_geometry(self, index: int, location: Location) -> tuple[float, float]:
+        """(range NM, bearing deg) of a target from a site."""
+        return self.generator.site_geometry(index, location)
+
+    def covering(self, location: Location) -> list[tuple[int, float, float]]:
+        """Sites that can plot a target here: (index, bearing, range)."""
+        return self.generator.covering(location)
+
+    def sigma_at(self, range_nm: float) -> float:
+        return self.generator.sigma_at(range_nm)
+
+
+@dataclass
+class RadarPicture:
+    """
+    The core's half of the radar network (phase 0-6c5c): its tracker
+    takes the plots that come on the bus and builds the system tracks,
+    and the picture is the per-flight observation from them (correlated
+    by the SSR code, or identified as an ADS-B flight by the Mode S
+    address) and the core's flight data (set_flight_data). It knows the
+    sites from the same site records the simulator plots with
+    (operations.radar_sites.sensor_statuses), not from the simulator.
+
+    Truth bridge left: T1 for runs without flight plans (T9,
+    docs/architecture/21 section 5) - `aircraft_of` (Mode S address ->
+    simulated aircraft) is given only in one process, by the facade.
+    """
+
+    sites: tuple = ()
+    range_sigma_nm: float = 0.03          # ASSUMED plot accuracy
+    azimuth_sigma_deg: float = 0.03
+    max_coast_s: float = 36.0             # three rotations without a plot
+    vs_baseline_s: float = 8.0
+    bus: Any = None                       # None: an InProcessBus of its own until attach_bus
+    # T1: the simulated aircraft of a Mode S address (one process, runs without flight plans only)
+    aircraft_of: Callable[[int], Any] | None = None
+
+    def __post_init__(self) -> None:
+        from bus import topics
+        from core.tracker import RadarTracker
+        from operations.radar_sites import sensor_statuses
+
         self.tracker = RadarTracker(
             range_sigma_nm=self.range_sigma_nm, azimuth_sigma_deg=self.azimuth_sigma_deg,
             max_coast_s=self.max_coast_s, vs_baseline_s=self.vs_baseline_s,
         )
-        self.tracker.set_sensors(self.generator.sensor_status())
-        if self.bus is None:
-            self.bus = InProcessBus()
-        self._plots_topic = topics.PLOTS
+        self.tracker.set_sensors(sensor_statuses(self.sites))
         self._tracks_topic = topics.SYSTEM_TRACKS
+        if self.bus is None:
+            from bus import InProcessBus
+
+            self.bus = InProcessBus()     # until attached to an engine's bus
         self._plots = self.bus.reader(topics.PLOTS)
         self.flight_id = None
         self.cleared_of = None
@@ -159,50 +232,21 @@ class RadarNetworkObservationModel:
         self.unidentified = 0
 
     def attach_bus(self, bus) -> None:
-        """Plots travel on the engine's bus (InProcessBus or DdsBus) instead of an own one."""
+        """The plots come on the engine's bus (InProcessBus or DdsBus) instead of the facade's own."""
         from bus import topics
 
+        self._plots.close()               # no longer read on the bus it was built with
         self.bus = bus
         self._plots = bus.reader(topics.PLOTS)
-        for status in self.generator.sensor_status():     # the radar sites, for the console (phase 0-4)
-            bus.publish(topics.SENSOR_STATUS, status)
 
     def detach_bus(self) -> None:
-        """The engine ends on a bus that outlives it (phase 0-4d2): its radar sites go, plots no longer read."""
-        from bus import topics
-
-        for status in self.generator.sensor_status():
-            self.bus.dispose(topics.SENSOR_STATUS, status)
+        """The engine ends on a bus that outlives it (phase 0-4d2): plots no longer read."""
         self._plots.close()
 
-    @property
-    def last_plots(self) -> list:
-        """Plots of the last publish_plots(): (aircraft id, RadarPlot), the console's track history."""
-        return self.generator.last_plots
-
     def reset(self) -> None:
-        self.generator.reset()
         self.tracker.reset()
         self._plots.take()
         self.correlated = self.uncorrelated = self.unidentified = 0
-
-    # -- geometry (simulated sites) --------------------------------------
-
-    def site_geometry(self, index: int, location: Location) -> tuple[float, float]:
-        """(range NM, bearing deg) of a target from a site."""
-        return self.generator.site_geometry(index, location)
-
-    def covering(self, location: Location) -> list[tuple[int, float, float]]:
-        """Sites that can plot a target here: (index, bearing, range)."""
-        return self.generator.covering(location)
-
-    def in_coverage(self, location: Location) -> bool:
-        return bool(self.generator.covering(location))
-
-    def sigma_at(self, range_nm: float) -> float:
-        return self.generator.sigma_at(range_nm)
-
-    # -- observation -----------------------------------------------------
 
     def set_flight_data(self, flight_plans: dict | None, flight_id: Callable[[str], Any] | None,
                         cleared_of: Callable[[Any], Any] | None = None,
@@ -229,36 +273,12 @@ class RadarNetworkObservationModel:
         self.adsb_flight = adsb_flight
         self.callsign_of = callsign_of
 
-    def set_transponders(self, transponder: Callable[[Any], int | None] | None,
-                         mode_s: Callable[[Any], int | None] | None = None) -> None:
-        """
-        Simulator side: the Mode 3/A code each simulated aircraft's
-        transponder replies with, and its own Mode S address (ADS-B
-        traffic: its ICAO address; None: a simulated address).
-        """
-
-        self.generator.transponder = transponder
-        self.generator.mode_s = mode_s
-
-    def publish_plots(self, truth: dict, time: float) -> None:
-        """
-        The simulator's half (phase 0-6c4b): the sites' plots of the
-        simulated aircraft (`truth`) at `time`, as a PlotBatch on the bus.
-        """
-        self.bus.publish(self._plots_topic, self.generator.generate(truth, time, tick=round(time)))
-
-    def observe(self, truth: dict, time: float):
-        """Both halves in one call (a model without an engine, tests): the plots, then the core's picture."""
-        self.publish_plots(truth, time)
-        return self.track(truth, time)
-
     def track(self, truth: dict, time: float):
         """
-        The core's half (phase 0-6c4b): the plots that came on the bus
-        update the tracker, and the picture is built from the system
-        tracks and the core's flight data. `truth` is read only for the
-        scenarios without flight plans (T1: a track observed as its
-        aircraft, engine unit tests).
+        The plots that came on the bus update the tracker, and the picture
+        is built from the system tracks and the core's flight data.
+        `truth` is read only for the runs without flight plans (T1: a
+        track observed as its aircraft, engine unit tests).
         """
         for batch in self._plots.take():
             self.tracker.update(batch)
@@ -290,14 +310,14 @@ class RadarNetworkObservationModel:
                     names[address] = self.callsign_of(aircraft_id)
                 self.uncorrelated += 1
             else:
-                # T1, scenarios without flight plans (T9): the track is observed as its aircraft
-                aircraft_id = self.generator.aircraft_of(address)
+                # T1, runs without flight plans (T9): the track is observed as its aircraft
+                aircraft_id = self.aircraft_of(address) if self.aircraft_of is not None else None
                 if aircraft_id not in truth:
                     dropped.append(address)
                     continue
                 self.uncorrelated += 1
             # surveillance from the track, cleared values and fuel from the core's flight data (0-3b);
-            # a flight without flight data (live ADS-B, scenarios without plans) shows none
+            # a flight without flight data (live ADS-B, runs without plans) shows none
             cleared = self.cleared_of(aircraft_id) if self.cleared_of is not None else None
             observed[aircraft_id] = AircraftState(
                 location=Location(track.latitude, track.longitude, track.altitude_ft),
@@ -322,6 +342,139 @@ class RadarNetworkObservationModel:
         if self.bus.has_readers(self._tracks_topic):
             self.bus.publish(self._tracks_topic, self.tracker.batch(round(time), time, names))
         return observed, quality
+
+
+@dataclass
+class RadarNetworkObservationModel:
+    """
+    Facade over the observation boundary (phase 0-2 slice A,
+    docs/architecture/21_phase0_engine_split.md):
+
+        ground truth -> RadarPlotting (sim.radar_plots) -> PlotBatch
+        -> message bus -> RadarPicture (core.tracker) -> system tracks
+
+    Since phase 0-6c5c it is two objects, one for each side, built from
+    the same site records: `plotting` (the simulator's: plots, the
+    transponders, the sites' geometry) and `picture` (the core's: the
+    tracker, the flight data, the per-flight observation). The engine
+    calls each side's half; the earlier API (observe, last_plots,
+    covering, in_coverage, site_geometry, sigma_at, sites, generator,
+    tracker) stays for the scenarios (the sites), a model used without
+    an engine and tests.
+    observe() makes both calls. In one process the facade gives the
+    core's half the simulator's address -> aircraft map for the runs
+    without flight plans (truth bridge T1, T9 - docs/architecture/21
+    section 5).
+    """
+
+    sites: tuple = ()
+    range_sigma_nm: float = 0.03          # ASSUMED plot accuracy
+    azimuth_sigma_deg: float = 0.03
+    altitude_step_ft: float = 100.0
+    max_coast_s: float = 36.0             # three rotations without a plot
+    geometry_refresh_s: float = 10.0      # which sites cover a target
+    vs_baseline_s: float = 8.0
+    seed: int = 0
+    name: str = "RADAR_NET"
+    # the core's tracker publishes the system tracks itself (the engine does it for the other models)
+    publishes_system_tracks: ClassVar[bool] = True
+
+    def __post_init__(self) -> None:
+        from bus import InProcessBus
+
+        bus = InProcessBus()             # until the halves are attached to an engine's bus
+        self.plotting = RadarPlotting(
+            sites=self.sites, range_sigma_nm=self.range_sigma_nm, azimuth_sigma_deg=self.azimuth_sigma_deg,
+            altitude_step_ft=self.altitude_step_ft, geometry_refresh_s=self.geometry_refresh_s, seed=self.seed,
+            bus=bus,
+        )
+        self.picture = RadarPicture(
+            sites=self.sites, range_sigma_nm=self.range_sigma_nm, azimuth_sigma_deg=self.azimuth_sigma_deg,
+            max_coast_s=self.max_coast_s, vs_baseline_s=self.vs_baseline_s, bus=bus,
+            aircraft_of=self.plotting.generator.aircraft_of,
+        )
+
+    @property
+    def bus(self):
+        """The bus the core's half reads the plots on (the model's own, or the engine's once attached)."""
+        return self.picture.bus
+
+    @property
+    def generator(self):
+        return self.plotting.generator
+
+    @property
+    def tracker(self):
+        return self.picture.tracker
+
+    @property
+    def correlated(self) -> int:
+        return self.picture.correlated
+
+    @property
+    def uncorrelated(self) -> int:
+        return self.picture.uncorrelated
+
+    @property
+    def unidentified(self) -> int:
+        return self.picture.unidentified
+
+    def attach_bus(self, bus) -> None:
+        """Both halves on the engine's bus."""
+        self.picture.attach_bus(bus)
+        self.plotting.attach_bus(bus)
+
+    def detach_bus(self) -> None:
+        self.plotting.detach_bus()
+        self.picture.detach_bus()
+
+    @property
+    def last_plots(self) -> list:
+        """Plots of the last publish_plots(): (aircraft id, RadarPlot), the console's track history."""
+        return self.plotting.last_plots
+
+    def reset(self) -> None:
+        self.plotting.reset()
+        self.picture.reset()
+
+    # -- geometry (simulated sites) --------------------------------------
+
+    def site_geometry(self, index: int, location: Location) -> tuple[float, float]:
+        """(range NM, bearing deg) of a target from a site."""
+        return self.plotting.site_geometry(index, location)
+
+    def covering(self, location: Location) -> list[tuple[int, float, float]]:
+        """Sites that can plot a target here: (index, bearing, range)."""
+        return self.plotting.covering(location)
+
+    def in_coverage(self, location: Location) -> bool:
+        return bool(self.plotting.covering(location))
+
+    def sigma_at(self, range_nm: float) -> float:
+        return self.plotting.sigma_at(range_nm)
+
+    # -- observation -----------------------------------------------------
+
+    def set_flight_data(self, *args, **kwargs) -> None:
+        """The core's flight data (RadarPicture.set_flight_data)."""
+        self.picture.set_flight_data(*args, **kwargs)
+
+    def set_transponders(self, transponder, mode_s=None) -> None:
+        """The simulated aircraft's transponders (RadarPlotting.set_transponders)."""
+        self.plotting.set_transponders(transponder, mode_s)
+
+    def publish_plots(self, truth: dict, time: float) -> None:
+        """The simulator's half: the sites' plots of the simulated aircraft on the bus."""
+        self.plotting.publish_plots(truth, time)
+
+    def track(self, truth: dict, time: float):
+        """The core's half: the plots on the bus -> the picture."""
+        return self.picture.track(truth, time)
+
+    def observe(self, truth: dict, time: float):
+        """Both halves in one call (a model without an engine, tests): the plots, then the core's picture."""
+        self.publish_plots(truth, time)
+        return self.track(truth, time)
 
 
 OBSERVATION_KINDS = ("RADAR_NET",)

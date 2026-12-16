@@ -12,8 +12,8 @@ with the ATC_SIM_RADAR_SITES environment variable; either replaces the
 default list. Same format: {"sites": [{"code", "name", "lat", "lon",
 "elevation_m", ...}], "defaults": {...}}.
 
-Detection geometry (used by runtime.observation_model.RadarNetwork-
-ObservationModel):
+Detection geometry (used on the simulator side, sim.radar_plots via
+runtime.observation_model.RadarPlotting):
 
 * radar horizon with the 4/3 earth radius: 1.23 * (sqrt(h_radar_ft) +
   sqrt(h_target_ft)) NM - low targets far away are below the horizon.
@@ -138,3 +138,32 @@ def load_radar_sites(path: str | None = None) -> tuple[RadarSite, ...]:
 def sites_from_records(records) -> tuple[RadarSite, ...]:
     """Sites recorded with a session (header) - exactly as they were."""
     return tuple(RadarSite.from_record(record) for record in records)
+
+
+# The site network's identification on the bus (ASTERIX SAC / SIC): both sides of the observation
+# boundary name a site by it - the simulator's plots carry it, the core's tracker files the plots by it.
+SITE_SAC = 0                       # System Area Code of the site network
+
+
+def sic_of(index: int) -> int:
+    """System Identification Code of the site at `index` in the network's list."""
+    return index + 1
+
+
+def sensor_statuses(sites, sac: int = SITE_SAC) -> list:
+    """
+    The SensorStatus messages of a site network (interfaces/atc.idl):
+    what the simulator announces of its sites (console, phase 0-4) and
+    what the core's tracker knows of them (phase 0-6c5c) - built from
+    the same site records on either side.
+    """
+    from bus import v1
+
+    return [
+        v1.SensorStatus(
+            sac=sac, sic=sic_of(i), code=s.code, name=s.name, lat_deg=s.latitude, lon_deg=s.longitude,
+            elevation_m=s.elevation_m, antenna_m=s.antenna_m, range_nm=s.range_nm, rotation_s=s.rotation_s,
+            phase_s=s.phase, max_elevation_deg=s.max_elevation_deg, operational=True,
+        )
+        for i, s in enumerate(sites)
+    ]
