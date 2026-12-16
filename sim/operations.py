@@ -155,14 +155,12 @@ class SimulatedOperations:
         Sorties of other units already working in a MOA at the start (after
         the core's reservations; sent between ticks).
         """
-        self.core.sync()
         self.traffic.initial_occupants(world)
 
     def begin_tick(self, now: float, tick: int) -> None:
-        """The tick's clock and the core's state of the end of the last tick (phase 0-6c2)."""
+        """The tick's clock (the core's state of this point came just before: SimulatorEngine.take_core_state)."""
         self.now = now
         self.tick = tick
-        self.core.sync()
 
     def launch_sorties(self, world) -> None:
         """Late MOA occupants, sorties at their take-off time, the other WAOs' CDCM of their sorties."""

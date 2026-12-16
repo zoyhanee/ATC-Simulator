@@ -112,6 +112,45 @@ def find_direction(aerodrome: Aerodrome, label_or_ident: str) -> RunwayDirection
     return None
 
 
+def aerodrome_for(airspace, base_id: str) -> Aerodrome | None:
+    """The chart's aerodrome of a base (static data; None: no chart or no ICAO code)."""
+    base = airspace.bases.get(base_id)
+    chart = airspace.chart
+    if base is None or chart is None or not base.icao:
+        return None
+    return chart.aerodromes.get(base.icao)
+
+
+def departure_geometry(airspace, config, base_id: str, target: Location, active: RunwayDirection | None):
+    """
+    Where a departure from `active` (the base's active runway; None: its
+    departure fix) toward `target` is handed over: (location, heading,
+    climb limit ft, runway label). Static airspace and settings only, so
+    the core and the simulator (sim.core_view, phase 0-6c3c2) each work it out.
+    """
+    base = airspace.bases[base_id]
+    chart = airspace.chart
+    tca = chart.tca(base.tca_id) if chart is not None and base.tca_id else None
+    if active is not None:
+        from knowledge.atmosphere import turn_rate_dps
+        from operations.data.korea_mcrc import first_turn
+
+        # pattern exit at departure speed, 60 deg of bank
+        speed = config.departure_speed_kt
+        radius = speed / 3600.0 / math.radians(turn_rate_dps(speed, 60.0))
+        location, heading = departure_handoff_point(
+            active, target, tca, first_turn=first_turn(base_id), turn_radius_nm=radius,
+        )
+        limit = config.departure_climb_limit_ft
+        if tca is not None:
+            limit = max(6000.0, (tca.top_ft - 500.0) // 1000.0 * 1000.0)
+        return location, heading, limit, active.label
+    fix = base.departure_handoff
+    location = fix.location if fix is not None else base.location
+    heading = initial_bearing_deg(base.location, target)
+    return location, heading, config.departure_climb_limit_ft, None
+
+
 def inside_tca(location: Location, tca: Tca) -> bool:
     return any(location_in_polygon(location, s.polygon) for s in tca.sectors)
 

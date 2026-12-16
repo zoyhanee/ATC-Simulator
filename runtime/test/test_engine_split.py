@@ -121,30 +121,66 @@ def test_the_day_plan_and_the_world_relations_come_from_the_simulator_side() -> 
 
 
 def test_the_simulator_reads_a_copy_and_keeps_its_own_changes() -> None:
-    """Phase 0-6c2: the core's state reaches the simulator as a copy; what the simulator did since, it notes itself."""
+    """Phase 0-6c2: the core's state reaches the simulator as a copy (a message, 0-6c3c2); its own changes it notes."""
     from sim.core_view import CoreView
 
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     ops = engine.world.operations
     core = CoreView.of(ops)
-    core.sync()
+
+    def sync() -> None:                             # a hand-off: the core sends its state, the simulator takes it
+        engine.core.send_state(v1.CoreStatePoint.CSP_COMMANDS)
+        engine.simulator.take_core_state()
+
+    sync()
     free = next(m for m in core.moa_ids() if core.moa_status(m).occupant is None and core.moa_status(m).active)
     callsign = next(iter(ops.sorties))
 
     ops.board.occupy(free, "OTHER", 100.0)          # the core changes after the copy: not seen until the next one
     assert core.moa_status(free).occupant is None
-    core.sync()
+    sync()
     assert core.moa_status(free).occupant == "OTHER"
     ops.board.release(free)
-    core.sync()
+    sync()
 
     core.note_moa_filled(free, callsign, 500.0)     # the simulator's own change: seen at once, until the next copy
     assert core.moa_status(free).occupant == callsign
     assert core.moa_status(free).expected_release_time == 500.0
     assert core.release_time(callsign) == 500.0
     assert not core.can_enter(free, "SOMEONE ELSE") and core.can_enter(free, callsign)
-    core.sync()
+    sync()
     assert core.moa_status(free).occupant is None
+
+
+def test_the_core_sends_its_state_as_a_message_and_only_when_it_changed() -> None:
+    """Phase 0-6c3c2: the simulator builds its copy from the core's CoreSnapshot alone; an unchanged state is short."""
+    from sim.core_view import CoreView
+
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    ops = engine.world.operations
+    reader = engine.bus.reader(topics.CORE_STATE)
+    core = CoreView.of(ops)
+    free = next(m for m in core.moa_ids() if core.moa_status(m).occupant is None and core.moa_status(m).active)
+
+    engine.core.send_state(v1.CoreStatePoint.CSP_OPERATIONS)    # the state after the session start
+    engine.core.send_state(v1.CoreStatePoint.CSP_COMMANDS)      # nothing changed since
+    ops.board.occupy(free, "OTHER", 100.0)
+    engine.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
+    _start, same, changed = reader.take()
+    assert same.unchanged and not same.sorties and not same.moas
+    assert not changed.unchanged and changed.point == v1.CoreStatePoint.CSP_TICK_END
+    assert {m.moa_id: m.occupant for m in changed.moas}[free] == "OTHER"
+    assert [s.callsign for s in changed.sorties] == list(ops.sorties)
+
+    engine.simulator.take_core_state()
+    assert core.moa_status(free).occupant == "OTHER"
+    engine.core.send_state(v1.CoreStatePoint.CSP_OPERATIONS)    # unchanged: the simulator keeps the copy
+    engine.simulator.take_core_state()
+    assert core.moa_status(free).occupant == "OTHER"
+
+    source = (ROOT / "sim" / "core_view.py").read_text(encoding="utf-8")
+    calls = re.findall(r"self\._ops\.(\w+)", source)
+    assert set(calls) == {"ssr_code_for"}          # the SSR code is still a call (0-6c3c3)
 
 
 def test_the_pilot_flies_a_clearance_after_the_core_state_reaches_the_simulator() -> None:

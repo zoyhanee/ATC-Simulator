@@ -46,6 +46,8 @@ class SimulatorEngine:
         # the pseudo-pilot flies the core's clearances (ClearanceIssued) once they reach the simulator
         self.pilot = PseudoPilot(FlyingAircraft(world))
         self._clearances = bus.reader(topics.CLEARANCE) if bus is not None else None
+        # the core's state, at each hand-off of the tick (runtime.core_state, phase 0-6c3c2)
+        self._core_state = bus.reader(topics.CORE_STATE) if bus is not None else None
         self.conflict_detector = ConflictDetector()
         self.scoring_engine = ScoringEngine()
         self.scoring_enabled = True
@@ -55,14 +57,18 @@ class SimulatorEngine:
         self.history = StateHistory()
         self.last_conflicts: list = []
 
-    def take_core_state(self, engine=None) -> None:
+    def take_core_state(self) -> None:
         """
-        The core hands its state to the simulator (phase 0-6c2, a hand-off
-        of the lockstep: sim.core_view.CoreState); `engine` for its STCA alerts.
+        The core's state as it handed it to the simulator (phase 0-6c2, a
+        hand-off of the lockstep; a CoreSnapshot message since 0-6c3c2):
+        the simulator's copy (sim.core_view.CoreState) becomes the newest.
         """
         operations = self.world.operations
-        if operations is not None:
-            CoreView.of(operations).sync(engine)
+        if self._core_state is None or operations is None:
+            return
+        view = CoreView.of(operations)
+        for message in self._core_state.take():
+            view.take(message)
 
     def fly_clearances(self) -> None:
         """
@@ -101,6 +107,8 @@ class SimulatorEngine:
         """Stop reading the core's clearances and the filed plans (the engine ended on a bus that outlives it)."""
         if self._clearances is not None:
             self._clearances.close()
+        if self._core_state is not None:
+            self._core_state.close()
         if self.operations is not None:
             self.operations.close_readers()
 
@@ -209,3 +217,5 @@ class SimulatorEngine:
         self.scoring_engine.reset()
         if self._clearances is not None:
             self._clearances.take()
+        if self._core_state is not None:
+            self._core_state.take()

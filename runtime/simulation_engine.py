@@ -56,9 +56,9 @@ class SimulationEngine:
        simulated positions, traffic, encounters, live ADS-B) and the core's
        (operations.Operations: MOA board, hand-offs, CDCM, flight plans,
        ADS-B) in turn (slice C, phase 0-6c3a); the simulator reads a copy
-       of the core's state taken as the step starts (phase 0-6c2:
-       sim.core_view.CoreState; what it does itself in the step it keeps
-       on its side); after each of its steps the core takes the events
+       of the core's state that the core sends as the step starts (phase
+       0-6c3c2: a CoreSnapshot at CSP_OPERATIONS, sim.core_view.CoreState;
+       what it does itself in the step it keeps on its side); after each of its steps the core takes the events
        and coordination messages it sent (numbers the events, applies the
        messages; phase 0-6c3b2, runtime.simulator_link)
     4. core: control authority, position staffing
@@ -227,6 +227,7 @@ class SimulationEngine:
         processed_events = self.core.process_events()
 
         # lockstep hand-off (phase 0-6c2): the core's state after this tick's commands
+        self.core.send_state(v1.CoreStatePoint.CSP_COMMANDS)
         self.simulator.take_core_state()
         self.simulator.fly_clearances()
         self.simulator.move(dt)
@@ -241,7 +242,8 @@ class SimulationEngine:
         # entity relationships (every radar sweep)
         self.world.relationships.maybe_update(self)
         # lockstep hand-off (phase 0-6c2): the core's state at the end of the tick (with its STCA alerts)
-        self.simulator.take_core_state(self)
+        self.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
+        self.simulator.take_core_state()
         self.world.truth_relationships.maybe_update(self)
         self.core.publish_flight_data()
 
@@ -312,6 +314,9 @@ class SimulationEngine:
         operations = self.simulator.bind_operations()
         if operations is None:
             return
+        # the core's state as the session starts (phase 0-6c3c2)
+        self.core.send_state(v1.CoreStatePoint.CSP_START)
+        self.simulator.take_core_state()
         operations.initialize(self.world)
         self.take_between_ticks()
 
@@ -416,6 +421,9 @@ class SimulationEngine:
         take = self.core.take_from_simulator
         core.begin_tick(now, tick)
         take(v1.SimStep.SS_BETWEEN_TICKS)
+        # lockstep hand-off (phase 0-6c2): the core's state as this tick's operations steps start
+        self.core.send_state(v1.CoreStatePoint.CSP_OPERATIONS)
+        self.simulator.take_core_state()
         simulator.begin_tick(now, tick)
         core.reserve_upcoming()
         simulator.launch_sorties(world)

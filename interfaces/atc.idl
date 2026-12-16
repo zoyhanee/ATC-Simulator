@@ -539,6 +539,77 @@ module v1 {
     @optional SimOrder order;
   };
 
+  // 훈련 전용: 코어 상태 사본 (0-6c3c2). 시뮬레이터가 코어에서 읽는 사실(sim.core_view)을 한 메시지로
+  // 담아, 틱 안에서 코어 상태를 넘기는 자리마다 코어가 하나씩 보낸다. 키가 없어 틱마다 셀 수 있다.
+  // 항공기는 UUID 문자열(양쪽이 같은 규칙으로 만든 id)로 부른다. 지난 사본과 같으면 내용 없이
+  // unchanged만 보내고, 시뮬레이터는 지난 사본을 다시 받은 것으로 한다.
+  typedef string<36> AircraftId;
+
+  enum CoreStatePoint {
+    CSP_START,                          // 세션 시작 (시뮬레이터가 이미 임무 중인 출격을 놓기 전)
+    CSP_OPERATIONS,                     // 작전 단계 시작 (지난 틱 끝의 상태, 틱 사이 협조 반영)
+    CSP_COMMANDS,                       // 코어가 이번 틱의 명령을 처리한 뒤
+    CSP_TICK_END                        // 틱 끝 (코어의 관계·STCA 예측 뒤)
+  };
+
+  @appendable struct HandoffRef {       // 인계 기록 (FlightStrip의 owner·offered_to·offered_at_s)
+    AircraftId aircraft_id;
+    PositionId owner;
+    @optional PositionId offered_to;
+    @optional Seconds    offered_at_s;
+  };
+
+  @appendable struct SortieRef {        // 출격 하나 (FlightStrip)
+    Callsign      callsign;
+    FlightStatus  status;
+    MoaId         assigned_moa;
+    @optional Seconds    release_time_s;    // MOA를 비울 예정 시각
+    @optional AircraftId aircraft_id;       // 코어가 활성화한 항공기
+    @optional Seconds    airborne_time_s;
+    @optional string<8>  cdcm_expected;
+    @optional string<8>  cdcm_code;
+  };
+
+  @appendable struct CallsignRef { AircraftId aircraft_id; Callsign callsign; };
+
+  @appendable struct RunwayRef {        // 기지의 사용 활주로 이름 (AerodromeState.active_runway, "" 없음)
+    BaseId    base_id;
+    string<8> active_runway;
+  };
+
+  @appendable struct CatalogFlight {    // 코어 개체 목록의 비행 (relationships의 이름)
+    string<48> entity_id;
+    string<24> callsign;                // 개체 목록의 키: 같은 호출부호가 또 오면 "KAL123#1503"
+    string<12> kind;                    // FlightKind 값 (LIVE 포함)
+    string<12> phase;                   // FlightPhase 값
+    @optional AircraftId aircraft_id;
+  };
+
+  @appendable struct CatalogLink { AircraftId aircraft_id; string<48> entity_id; };   // 항공기의 마지막 비행
+
+  @appendable struct StcaPair {         // 코어의 STCA 예측 (항공기 id로)
+    AircraftId first;
+    AircraftId second;
+    Seconds    time_to_los_s;
+  };
+
+  // 코어 하나, 시뮬레이터 하나: 받는 쪽은 세션 시작(CSP_START) 전에 읽기를 시작해야 한다
+  // (VOLATILE이고 unchanged는 지난 사본을 가리키므로 늦게 온 쪽은 첫 사본이 없다).
+  @appendable struct CoreSnapshot {
+    Stamp                   stamp;
+    CoreStatePoint          point;
+    boolean                 unchanged;        // 지난 사본과 같음 (아래는 모두 비어 있음)
+    sequence<HandoffRef>    handoff;
+    sequence<MoaState>      moas;
+    sequence<SortieRef>     sorties;
+    sequence<CallsignRef>   callsigns;
+    sequence<AircraftId>    flights;          // 코어가 비행 중으로 쥔 항공기
+    sequence<RunwayRef>     runways;
+    sequence<StcaPair>      stca;             // 코어의 마지막 STCA 예측 (틱 끝에 새로 냄)
+    sequence<CatalogFlight> catalog_flights;
+    sequence<CatalogLink>   catalog_links;
+  };
+
   // ------------------------------------------------------------------ 시뮬레이터 제어 (콘솔·교관 → 시뮬레이터, 0-4d2)
   // 훈련 진행(정지·배속·재시작·시나리오 적재)과 교관 조작(활주로·바람·AI·교통)은 관제 입력(ControlInput)이
   // 아니라 시뮬레이터에 보내는 요청이다. 운용에는 없는 통로. 결과는 SimStatus의 last_request_*.

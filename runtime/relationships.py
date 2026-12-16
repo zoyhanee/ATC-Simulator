@@ -341,7 +341,7 @@ class TruthRelationships(RelationshipGraph):
 
         world = engine.world
         core = CoreView.of(world.operations)
-        refs = core.flight_refs(world.catalog)
+        refs = core.flight_refs()
         self._flights(world, refs, want)
         self._locations(world, world.operations, want)
         self._conflicts(engine, refs, core.stca_alerts(), want)

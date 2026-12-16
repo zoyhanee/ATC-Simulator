@@ -43,6 +43,8 @@ import json
 import os
 from typing import Any, TextIO
 
+from bus import v1
+
 PART_FORMAT = 1
 CORE, TRUTH = "core", "truth"
 TRUTH_ORIGIN = "sim"          # SimEvent.origin of the simulator's events
@@ -229,8 +231,11 @@ def truth_checkpoint(engine) -> dict[str, Any]:
     record = {"type": "checkpoint", "tick": engine.clock.tick, "time": round(engine.time, 3), "aircraft": aircraft}
     if world.operations is not None:
         # the relationships only the simulated world shows (T18). One process: the core's
-        # flight list of this tick first (the truth graph names flights as the core does)
+        # flight list of this tick first (the truth graph names flights as the core does),
+        # handed to the simulator as at the end of the tick (phase 0-6c3c2)
         world.relationships.update(engine)
+        engine.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
+        engine.simulator.take_core_state()
         world.truth_relationships.update(engine)
         record["relationships"] = world.truth_relationships.records(static=False)
     return record

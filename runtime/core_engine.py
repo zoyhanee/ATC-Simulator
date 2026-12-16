@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from bus import v1
+from bus import topics, v1
 from commands.authority import ControlAuthority
 from commands.base_command import BaseCommand
 from commands.command_processor import CommandProcessor
@@ -28,6 +28,7 @@ from conflict.prediction import ConflictPredictor, observed_tracks, system_track
 from core.stca import StcaMonitor
 from runtime.command_registry import CommandRegistry
 from runtime.control_boundary import ControlBoundary
+from runtime.core_state import CoreStateSender
 from runtime.event import BaseEvent
 from runtime.event_processor import EventProcessor
 from runtime.scheduler import Scheduler
@@ -81,6 +82,8 @@ class CoreEngine:
         self.stca_source = "OBSERVED"
         self.stca_hold_s = 8.0
         self.last_predictions: list = []
+        # the core's state for the simulator at each hand-off of the tick (phase 0-6c3c2)
+        self.state_sender = CoreStateSender()
         # the flight command each aircraft follows per axis (aircraft_id, axis) -> (event id, command, command id)
         # until the simulator reports it completed or cancelled: a newer one on the axis supersedes it (0-6c3c1)
         self._flown: dict = {}
@@ -90,6 +93,15 @@ class CoreEngine:
     def take_from_simulator(self, step: v1.SimStep) -> None:
         """The simulator's events (numbered here), coordination and progress of `step` (runtime.simulator_link)."""
         self.simulator_link.take(step)
+
+    def send_state(self, point: v1.CoreStatePoint) -> None:
+        """The core hands its state to the simulator, with its last STCA predictions (runtime.core_state)."""
+        operations = self.world.operations
+        if operations is None:
+            return
+        stamp = v1.Stamp(tick=self.clock.tick, time_s=self.clock.time)
+        message = self.state_sender.message(operations, self.world.catalog, self.last_predictions, stamp, point)
+        self.bus.publish(topics.CORE_STATE, message)
 
     def grant_scenario_authority(self, scenario) -> None:
         """
@@ -572,5 +584,6 @@ class CoreEngine:
         self._staffed_inside.clear()
         self.scheduled_staffing.clear()
         self.simulator_link.clear()
+        self.state_sender.reset()
         self._flown.clear()
         self.command_processor.authority.aircraft_ids.clear()

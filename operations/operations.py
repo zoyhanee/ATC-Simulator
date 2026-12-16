@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from bus import v1
 from core.flight_data import FlightDataStore
 from knowledge.aircraft_performance import get_performance
 from knowledge.flight_rules import FlightRules
-from knowledge.geodesy import initial_bearing_deg
 from knowledge.location import Location
 from knowledge.waypoint import Waypoint
 from operations.adiz import adiz_name_at, build_adiz_zones, civil_identity_at
@@ -15,7 +14,13 @@ from operations.adsb import AdsbFlights
 from operations.airspace import MOA, Airspace
 from operations.cdcm import CDCM_CODES, CDCM_DUE_S, assess_reported
 from operations.coordination import CoordinationLink
-from operations.flight_data import NAV_CODE, FlightDataPublisher, civil_plan_of, strip_fields, strip_for
+from operations.flight_data import (
+    NAV_CODE,
+    FlightDataPublisher,
+    civil_plan_of,
+    strip_fields,
+    strip_for,
+)
 from operations.flight_plans import FlightPlanInbox
 from operations.handoff import HandoffManager
 from operations.moa_board import MOABoard
@@ -27,7 +32,8 @@ from operations.position_names import (  # noqa: F401 (re-exported)
 from operations.runway import (
     RunwayDirection,
     SurfaceWind,
-    departure_handoff_point,
+    aerodrome_for,
+    departure_geometry,
     find_direction,
     select_active,
 )
@@ -776,11 +782,7 @@ class Operations:
     # ------------------------------------------------------------------
 
     def aerodrome_for(self, base_id: str):
-        base = self.airspace.bases.get(base_id)
-        chart = self.airspace.chart
-        if base is None or chart is None or not base.icao:
-            return None
-        return chart.aerodromes.get(base.icao)
+        return aerodrome_for(self.airspace, base_id)
 
     def _auto_runway(self, base_id, wind, current):
         aerodrome = self.aerodrome_for(base_id)
@@ -866,29 +868,7 @@ class Operations:
 
     def departure_geometry_on(self, base_id: str, target: Location, active):
         """Where a departure from `active` (the base's active runway; None: its departure fix) is handed over."""
-        base = self.airspace.bases[base_id]
-        chart = self.airspace.chart
-        tca = chart.tca(base.tca_id) if chart is not None and base.tca_id else None
-        if active is not None:
-            import math as _math
-
-            from knowledge.atmosphere import turn_rate_dps
-            from operations.data.korea_mcrc import first_turn
-
-            # pattern exit at departure speed, 60 deg of bank
-            speed = self.config.departure_speed_kt
-            radius = speed / 3600.0 / _math.radians(turn_rate_dps(speed, 60.0))
-            location, heading = departure_handoff_point(
-                active, target, tca, first_turn=first_turn(base_id), turn_radius_nm=radius,
-            )
-            limit = self.config.departure_climb_limit_ft
-            if tca is not None:
-                limit = max(6000.0, (tca.top_ft - 500.0) // 1000.0 * 1000.0)
-            return location, heading, limit, active.label
-        fix = base.departure_handoff
-        location = fix.location if fix is not None else base.location
-        heading = initial_bearing_deg(base.location, target)
-        return location, heading, self.config.departure_climb_limit_ft, None
+        return departure_geometry(self.airspace, self.config, base_id, target, active)
 
     # ------------------------------------------------------------------
     # Lifecycle

@@ -22,9 +22,11 @@ from atc.v1 import (  # noqa: E402  (generated)
     SimSetup, FlightEnded,
     TruthPair, TruthRoute,
     SetIdentityParams, SystemTrackBatch, TurnDirection, SimOrder, SimStep, CommandProgress, CommandStatus,
+    CoreSnapshot, CoreStatePoint, HandoffRef, SortieRef, CallsignRef, RunwayRef, CatalogFlight, CatalogLink, StcaPair,
 )
 
 S = Stamp(tick=1200, time_s=1200.0)
+A = "6f1d2c3b-1a2b-4c5d-8e9f-0a1b2c3d4e5f"
 N = 500
 
 
@@ -117,6 +119,20 @@ def samples() -> dict:
                              order=SimOrder(step=SimStep.SS_MOTION, seq=7)),
         "CommandProgress": CommandProgress(stamp=S, command_id="1200.c2", status=CommandStatus.CS_COMPLETED,
                                            order=SimOrder(step=SimStep.SS_MOTION, seq=8)),
+        "CoreSnapshot": CoreSnapshot(
+            stamp=S, point=CoreStatePoint.CSP_TICK_END, unchanged=False,
+            handoff=[HandoffRef(aircraft_id=A, owner="WAO1", offered_to="ACC", offered_at_s=1190.0)],
+            moas=[MoaState(moa_id="MOA 10", active=True, occupant="FALCON A", expected_release_s=4800.0,
+                           reserved_by=["EAGLE B"])],
+            sorties=[SortieRef(callsign="FALCON A", status=FlightStatus.FS_WAO, assigned_moa="MOA 10",
+                               release_time_s=4800.0, aircraft_id=A, airborne_time_s=900.0, cdcm_expected="1234",
+                               cdcm_code=None)],
+            callsigns=[CallsignRef(aircraft_id=A, callsign="FALCON A")], flights=[A],
+            runways=[RunwayRef(base_id="GANGNEUNG", active_runway="33")],
+            stca=[StcaPair(first=A, second=A.replace("1", "2"), time_to_los_s=95.0)],
+            catalog_flights=[CatalogFlight(entity_id="Flight:FALCON A", callsign="FALCON A", kind="MOA",
+                                           phase="ENROUTE", aircraft_id=A)],
+            catalog_links=[CatalogLink(aircraft_id=A, entity_id="Flight:FALCON A")]),
         "SimControl": SimControl(request_id="console.7", kind=SimControlKind.SC_SET_WIND, speed=0,
                                  base_id="GANGNEUNG", runway="", wind_direction_deg=330.0, wind_speed_kt=12.0,
                                  enabled=False, traffic="", note_kind="", data_json=""),

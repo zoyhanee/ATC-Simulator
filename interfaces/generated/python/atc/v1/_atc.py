@@ -711,6 +711,99 @@ class CommandProgress(idl.IdlStruct, typename="atc.v1.CommandProgress"):
     status: 'atc.v1.CommandStatus'
     order: Optional['atc.v1.SimOrder']
 
+AircraftId = types.typedef['atc.v1.AircraftId', types.bounded_str[36]]
+@annotate.final
+class CoreStatePoint(idl.IdlEnum, typename="atc.v1.CoreStatePoint", default="CSP_START"):
+    CSP_START = auto()
+    CSP_OPERATIONS = auto()
+    CSP_COMMANDS = auto()
+    CSP_TICK_END = auto()
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class HandoffRef(idl.IdlStruct, typename="atc.v1.HandoffRef"):
+    aircraft_id: 'atc.v1.AircraftId'
+    owner: 'atc.v1.PositionId'
+    offered_to: Optional['atc.v1.PositionId']
+    offered_at_s: Optional['atc.v1.Seconds']
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class SortieRef(idl.IdlStruct, typename="atc.v1.SortieRef"):
+    callsign: 'atc.v1.Callsign'
+    status: 'atc.v1.FlightStatus'
+    assigned_moa: 'atc.v1.MoaId'
+    release_time_s: Optional['atc.v1.Seconds']
+    aircraft_id: Optional['atc.v1.AircraftId']
+    airborne_time_s: Optional['atc.v1.Seconds']
+    cdcm_expected: Optional[types.bounded_str[8]]
+    cdcm_code: Optional[types.bounded_str[8]]
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class CallsignRef(idl.IdlStruct, typename="atc.v1.CallsignRef"):
+    aircraft_id: 'atc.v1.AircraftId'
+    callsign: 'atc.v1.Callsign'
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class RunwayRef(idl.IdlStruct, typename="atc.v1.RunwayRef"):
+    base_id: 'atc.v1.BaseId'
+    active_runway: types.bounded_str[8]
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class CatalogFlight(idl.IdlStruct, typename="atc.v1.CatalogFlight"):
+    entity_id: types.bounded_str[48]
+    callsign: types.bounded_str[24]
+    kind: types.bounded_str[12]
+    phase: types.bounded_str[12]
+    aircraft_id: Optional['atc.v1.AircraftId']
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class CatalogLink(idl.IdlStruct, typename="atc.v1.CatalogLink"):
+    aircraft_id: 'atc.v1.AircraftId'
+    entity_id: types.bounded_str[48]
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class StcaPair(idl.IdlStruct, typename="atc.v1.StcaPair"):
+    first: 'atc.v1.AircraftId'
+    second: 'atc.v1.AircraftId'
+    time_to_los_s: 'atc.v1.Seconds'
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class CoreSnapshot(idl.IdlStruct, typename="atc.v1.CoreSnapshot"):
+    stamp: 'atc.v1.Stamp'
+    point: 'atc.v1.CoreStatePoint'
+    unchanged: bool
+    handoff: types.sequence['atc.v1.HandoffRef']
+    moas: types.sequence['atc.v1.MoaState']
+    sorties: types.sequence['atc.v1.SortieRef']
+    callsigns: types.sequence['atc.v1.CallsignRef']
+    flights: types.sequence['atc.v1.AircraftId']
+    runways: types.sequence['atc.v1.RunwayRef']
+    stca: types.sequence['atc.v1.StcaPair']
+    catalog_flights: types.sequence['atc.v1.CatalogFlight']
+    catalog_links: types.sequence['atc.v1.CatalogLink']
+
 @annotate.final
 class SimControlKind(idl.IdlEnum, typename="atc.v1.SimControlKind", default="SC_PAUSE"):
     SC_PAUSE = auto()
