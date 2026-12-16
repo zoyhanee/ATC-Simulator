@@ -172,3 +172,34 @@ def test_keyed_topics_are_not_counted() -> None:
 
     with pytest.raises(ValueError, match="keyed"):
         LockstepSimulator(InProcessBus(), [topics.FLIGHT_STRIPS])
+
+
+def test_keyed_topics_match_the_dds_qos() -> None:
+    from bus.dds import QOS_TABLE
+
+    assert topics.KEYED == {topic for topic, qos in QOS_TABLE.items() if qos[3]}
+
+
+def test_a_side_counts_its_unkeyed_messages_until_its_marker() -> None:
+    from bus.counting import CountingBus
+
+    class Shared:
+        def __init__(self) -> None:
+            self.published, self.disposed = [], []
+
+        def publish(self, topic, message) -> None:
+            self.published.append(topic)
+
+        def dispose(self, topic, message) -> None:
+            self.disposed.append(topic)
+
+    shared = Shared()
+    side = CountingBus(shared)
+    for topic in (topics.EVENTS, topics.EVENTS, topics.STCA, topics.TIME):     # STCA keyed, TIME the markers
+        side.publish(topic, None)
+    side.dispose(topics.STCA, None)
+    assert shared.published == [topics.EVENTS, topics.EVENTS, topics.STCA, topics.TIME]
+    assert shared.disposed == [topics.STCA]                    # delegated to the shared bus
+    assert side.pending() == {topics.EVENTS: 2}
+    assert [(entry.topic, entry.count) for entry in side.take_sent()] == [(topics.EVENTS, 2)]
+    assert side.take_sent() == []

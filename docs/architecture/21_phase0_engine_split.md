@@ -235,7 +235,7 @@ SimulationEngine (조정자: 틱 순서 고정, 예전 속성 이름은 양쪽�
 * `SimulationEngine`은 조정자다. 틱마다 양쪽 단계를 예전과 같은 순서로 부르므로 이벤트 순서와 id가 그대로다. 예전 속성 이름(`command_queue`, `stca_hold_s`, `scoring_enabled`, `last_conflicts` 등)은 담당 쪽 속성으로 위임한다(읽기·쓰기). 그래서 화면·도구·시험은 바뀌지 않았다.
 * `CoreEngine`은 시뮬레이터 패키지(`sim`, `scenario`, `physics`, `navigation`, `scoring`)를, `SimulatorEngine`은 코어 쪽(`commands`, `core`, `runtime.core_engine`)을 import하지 않는다(`runtime/test/test_engine_split.py`).
 * **이벤트 id 일원화**: id(`"<틱>.<n>"`)는 `World.emit` 한 곳에서 틱마다 하나의 번호로 붙는다. 시뮬레이터 이벤트(분리 상실, 상태 변화)와 코어 이벤트가 일어난 순서대로 번호를 받는다. `EventStream`은 틱 끝에 그 이벤트를 세션 로그와 같은 id로 `Event`(`atc_v1_events`) 메시지로 낸다(구독자가 있을 때만 만든다). 프로세스를 나누는 F에서는 시뮬레이터 이벤트도 코어가 번호를 붙이도록 코어로 보낸다. 0-6c3b2에서 이렇게 바꿨다(사용자 결정 2026-12-16 "코어가 번호", 16.3).
-* **TimeSync**: 관측·에이전트 결정까지 끝나면 `PHASE_INPUT_COMPLETE`(sender `sim`), 틱 끝에 `PHASE_TICK_DONE`(sender `core`). 0-6c5l부터 명령 처리 뒤 `PHASE_COMMANDS_DONE`(core), 비행 단계 뒤 `PHASE_FLIGHT_DONE`(sim)도 낸다. 지금은 표시일 뿐이고 F에서 lockstep 신호가 된다.
+* **TimeSync**: 관측·에이전트 결정까지 끝나면 `PHASE_INPUT_COMPLETE`(sender `sim`), 틱 끝에 `PHASE_TICK_DONE`(sender `core`). 0-6c5l부터 명령 처리 뒤 `PHASE_COMMANDS_DONE`(core), 비행 단계 뒤 `PHASE_FLIGHT_DONE`(sim)도 낸다. 0-6c5m부터 표시마다 보낸 쪽이 지난 표시 뒤 보낸 키 없는 토픽 메시지 수를 싣지만, 한 프로세스에서는 아무도 기다리지 않는다. F에서 lockstep 신호가 된다.
 * 아직 남은 직접 연결(F에서 메시지로):
   * `CoreEngine.on_command_executed` → `SimulatorEngine.state_events.command_executed`: 실행된 비행 명령을 시뮬레이터가 따라가며 상태 변화·명령 완료 이벤트의 원인으로 잇는다. F에서는 `ClearanceIssued.command_id`로 잇는다. **0-6b3a**: 이제 기록 대신 `command_id`만 넘긴다. **0-6c3c1 제거**: 시뮬레이터는 지시(`ClearanceIssued.executed_event`)로 잇고, 명령 대체는 코어가 낸다.
   * `SimulatorEngine.state_events.drain_progress` → `CoreEngine.apply_command_progress`: 조정자가 틱마다 두 번(명령 처리 뒤, 상태 기록 뒤) 시뮬레이터의 명령 진행 보고를 코어 기록에 넘긴다(0-6b3a). **0-6c3c1 제거**: `CommandProgress` 메시지로.
@@ -784,7 +784,7 @@ python -m tools.golden_check compare --tolerant <기준선 폴더> /tmp/golden_a
 #### 0-6c3b1: lockstep 표시에 토픽별 메시지 수 (구현과 검증, 2026-12-16, 클라우드 VM)
 
 * **IDL**(사용자 허락 2026-12-16: idlc를 Cyclone DDS 11.1.0 소스로 클라우드 작업 공간에 빌드): `TimeSync` 끝에 `sequence<TopicCount> sent`(토픽 이름과 수)를 더했다(`@appendable`이라 끝에 추가). 기존 IDL의 `@optional Callsign encounter_for`는 같은 구조체의 `callsign` 필드와 대소문자만 달라 idlc가 거부했으므로 파일 머리의 주석대로 `::atc::v1::Callsign`으로 고쳤다. 생성 코드는 공백 말고는 손으로 고친 것과 같았다.
-* **프로토콜**(`bus/lockstep.py`): 각 쪽은 그 틱의 메시지를 lockstep 객체의 `publish`로 보내 토픽별로 세고, 다음 표시에 싣는다. 받는 쪽은 상대 표시를 받은 뒤 자기가 읽는 토픽마다 그 수만큼 받을 때까지 기다리고, 앞쪽 그 수만큼을 그 틱의 메시지로 넘긴다(먼저 온 다음 틱 메시지는 남김). 시뮬레이터 → 코어(입력과 `PHASE_INPUT_COMPLETE`)와 코어 → 시뮬레이터(출력과 `PHASE_TICK_DONE`, `LockstepSimulator.wait_done`이 출력을 돌려줌) 모두 같다. 한 번에 여러 표시가 와도 차례로 쓰고, 메시지를 기다리다 시간이 넘으면 그 표시를 다음 호출에 다시 쓴다. 시뮬레이터가 기다리지 않은 틱은 그 출력과 함께 버린다. 키 있는 상태 토픽은 키마다 마지막 표본만 남아 셀 수 없으므로 lockstep으로 읽지 않는다(만들 때 거부). 토픽마다 쪽당 writer 하나, 자기가 보내는 토픽은 읽지 않음, 세션 첫 메시지 전에 만듦이 전제다. 한 프로세스 엔진의 표시(`runtime/event_stream.py`)는 수를 싣지 않는다.
+* **프로토콜**(`bus/lockstep.py`): 각 쪽은 그 틱의 메시지를 lockstep 객체의 `publish`로 보내 토픽별로 세고, 다음 표시에 싣는다. 받는 쪽은 상대 표시를 받은 뒤 자기가 읽는 토픽마다 그 수만큼 받을 때까지 기다리고, 앞쪽 그 수만큼을 그 틱의 메시지로 넘긴다(먼저 온 다음 틱 메시지는 남김). 시뮬레이터 → 코어(입력과 `PHASE_INPUT_COMPLETE`)와 코어 → 시뮬레이터(출력과 `PHASE_TICK_DONE`, `LockstepSimulator.wait_done`이 출력을 돌려줌) 모두 같다. 한 번에 여러 표시가 와도 차례로 쓰고, 메시지를 기다리다 시간이 넘으면 그 표시를 다음 호출에 다시 쓴다. 시뮬레이터가 기다리지 않은 틱은 그 출력과 함께 버린다. 키 있는 상태 토픽은 키마다 마지막 표본만 남아 셀 수 없으므로 lockstep으로 읽지 않는다(만들 때 거부). 토픽마다 쪽당 writer 하나, 자기가 보내는 토픽은 읽지 않음, 세션 첫 메시지 전에 만듦이 전제다. 한 프로세스 엔진의 표시(`runtime/event_stream.py`)는 수를 싣지 않는다(0-6c5m부터 싣는다).
 * **검증**: 부하(바쁜 루프 8개, 코어 4개) 아래 두 프로세스 시험 60/60 통과(고치기 전 30번에 1번 실패). 틱당 왕복 0.69 ms. 새 시험: 표시가 입력보다 먼저 와도 표시에 실린 수만큼 기다림, 시간 초과 뒤 다시 기다리면 같은 틱, 기다리지 않은 틱은 출력과 함께 버림, 키 있는 토픽은 거부. 골든 e50 대 e44 완전 일치 10/10(한 프로세스 엔진은 그대로). 전체 시험 721 통과(2 건너뜀), DDS 버스 부분 110 통과. ruff 추가 오류 없음.
 
 #### 0-6c3b2: 이벤트 번호는 코어가, 시뮬레이터 메시지에 틱 안의 자리 (구현과 검증, 2026-12-16, 클라우드 VM)
@@ -881,7 +881,7 @@ python -m tools.golden_check compare --tolerant <기준선 폴더> /tmp/golden_a
 * **엔진을 넘기는 곳**: 관계 그래프에 조정자 대신 그 쪽 엔진을 넘긴다(0-6c5a). 틱 결과는 쪽마다 따로(**0-6c5f에서 구현**), 점수는 이벤트 메시지에서(**0-6c5g에서 구현**; 시뮬레이터 이벤트의 id를 시뮬레이터가 알도록 이벤트에 순번을 다시 싣는 것은 **0-6c5h에서 구현**), 검사점의 관계 갱신은 코어 2단계 안으로(**0-6c5e에서 구현**).
 * **함께 쓰는 객체**: `World`(코어: 운영·목록·관계·이벤트, 시뮬레이터: 항공기·상태·실제값 관계), 관측 모델 객체(플롯 생성기와 추적기), 시계(조정자만 돌림), 시나리오 초기화(코어 `Operations`와 시뮬레이터 몫을 함께 만듦), 녹화기(두 부분을 바로 합침)를 쪽마다 하나씩으로. `World`와 시나리오 초기화는 **0-6c5b에서**, 관측 모델은 **0-6c5c에서 구현**(아래).
 * **세션 시작·재설정·끝과 틱 사이 입력**: 시작 때의 왕복, 정지 중 교관 입력, `bus.clear()`(프로세스 안에서만), 세션 끝 판정.
-* **lockstep**: 지금 한 틱에 코어 → 시뮬레이터 전달이 세 번(`CSP_OPERATIONS`, `CSP_COMMANDS`와 허가, `CSP_TICK_END`와 이벤트)이다. `CSP_OPERATIONS`는 틱 사이 입력 뒤에만 바뀐다(WAO1 1500틱에 한 번). 표시(`TickPhase`)는 둘뿐이고, 부품들이 버스에 직접 내므로 lockstep이 세지 못한다. 버스 앞에 세는 층을 두고 틱 중간 표시를 더한다. 틱 중간 표시는 **0-6c5l에서 더했다**(수는 아직 싣지 않음). 틱마다의 `CSP_OPERATIONS`는 **0-6c5d에서 없앴다**(아래).
+* **lockstep**: 지금 한 틱에 코어 → 시뮬레이터 전달이 세 번(`CSP_OPERATIONS`, `CSP_COMMANDS`와 허가, `CSP_TICK_END`와 이벤트)이다. `CSP_OPERATIONS`는 틱 사이 입력 뒤에만 바뀐다(WAO1 1500틱에 한 번). 표시(`TickPhase`)는 둘뿐이고, 부품들이 버스에 직접 내므로 lockstep이 세지 못한다. 버스 앞에 세는 층을 두고 틱 중간 표시를 더한다. 틱 중간 표시는 **0-6c5l에서 더했고**, 세는 층과 네 표시의 수는 **0-6c5m에서 구현했다**. 틱마다의 `CSP_OPERATIONS`는 **0-6c5d에서 없앴다**(아래).
 * **조정자를 쪽마다의 호출로**: 틱의 운영 단계를 쪽마다 한 번에 부른다(**0-6c5i에서 구현**), 비행 단계도(**0-6c5j에서 구현**), 틱 끝 단계도(**0-6c5k에서 구현**).
 * **마지막 조각**: 코어 프로세스 진입점, 시뮬레이터가 틱을 몰고, 쪽마다 녹화 부분을 남겨 `recording.merge`로 합친 뒤 골든과 비교한다.
 
@@ -965,9 +965,17 @@ python -m tools.golden_check compare --tolerant <기준선 폴더> /tmp/golden_a
 #### 0-6c5l: 틱 중간 표시 두 단계 (구현과 검증, 2026-12-17, 클라우드 VM)
 
 * **결정**: 한 틱의 왕복 두 번(사용자 결정 "왕복 두 번") 가운데 틱 중간의 두 전달을 알리는 방법으로, 기존 메시지에 수를 싣는 대신 `TickPhase`에 새 값을 더한다(사용자 결정 2026-12-17 "새 표시 단계 추가").
-* **무엇이 바뀌었나**: `TickPhase` 끝에 `PHASE_COMMANDS_DONE`(2), `PHASE_FLIGHT_DONE`(3)을 더했다(옛 값 0·1은 그대로). idlc가 없어 생성 코드는 손으로 고쳤고, 왕복 검사(`interfaces/check_roundtrip.py`)에 `TimeSync` 견본을 더했다. 엔진은 틱마다 네 표시를 낸다: 결정 뒤 `PHASE_INPUT_COMPLETE`(sim), 허가와 `CSP_COMMANDS` 상태 뒤 `PHASE_COMMANDS_DONE`(core), `SimulatorEngine.fly`의 시뮬레이터 이벤트·명령 진행 뒤 코어가 받기 전에 `PHASE_FLIGHT_DONE`(sim), 마지막에 `PHASE_TICK_DONE`(core). 한 프로세스라 모두 수(`sent`)는 비어 있다. `bus/lockstep.py`는 아직 두 표시만 주고받고 틱 중간 표시는 단계로 걸러 버린다.
+* **무엇이 바뀌었나**: `TickPhase` 끝에 `PHASE_COMMANDS_DONE`(2), `PHASE_FLIGHT_DONE`(3)을 더했다(옛 값 0·1은 그대로). idlc가 없어 생성 코드는 손으로 고쳤고, 왕복 검사(`interfaces/check_roundtrip.py`)에 `TimeSync` 견본을 더했다. 엔진은 틱마다 네 표시를 낸다: 결정 뒤 `PHASE_INPUT_COMPLETE`(sim), 허가와 `CSP_COMMANDS` 상태 뒤 `PHASE_COMMANDS_DONE`(core), `SimulatorEngine.fly`의 시뮬레이터 이벤트·명령 진행 뒤 코어가 받기 전에 `PHASE_FLIGHT_DONE`(sim), 마지막에 `PHASE_TICK_DONE`(core). 한 프로세스라 모두 수(`sent`)는 비어 있다(0-6c5m부터 싣는다). `bus/lockstep.py`는 아직 두 표시만 주고받고 틱 중간 표시는 단계로 걸러 버린다.
 * **왜 같은가**: 표시는 자료를 싣지 않는다. TIME을 읽는 쪽은 `PHASE_TICK_DONE`만 보거나(에이전트, lockstep) 같은 틱 안에서 시계만 옮긴다(콘솔). DDS의 TIME은 모두 보관(keep-all)이고 TIME 메시지 수를 세는 코드나 시험은 없다. 틱마다 `TimeSync`를 두 번 더 낸다.
 * **호환**: 열거형은 final이라 `TimeSync`의 타입이 바뀌었다. 이전 IDL로 만든 프로세스와는 `atc_v1_time`에서 통신되지 않는다(모든 프로세스가 같은 저장소에서 돌면 문제없음). `interfaces/README.md` 규칙 4에 적었다.
 * **lockstep에 수를 실을 때**: 틱 중간 표시도 수를 실으면 받는 쪽은 상대의 모든 표시를 차례로 받아야 한다(`_next`는 다른 단계의 표시를 버리므로, 건너뛴 표시의 수를 잃는다).
 * **검증**: 골든 10개 경우가 기준(e44)과 모두 같다(e79). 전체 시험 743건 통과(1건은 부하 중 `fc-list` 시간 초과로 글꼴을 못 읽은 화면 설정 시험으로, 다시 돌리면 통과하고 이 변경과 무관), DDS 버스 시험 175건 통과(에이전트 시험 포함). 틱 표시 시험은 네 표시의 틱·단계·보낸 쪽 순서를 본다.
+
+#### 0-6c5m: 쪽마다 보낸 메시지를 세어 틱 표시에 싣는다 (구현과 검증, 2026-12-17, 클라우드 VM)
+
+* **무엇을 하나**: 한 프로세스 엔진의 네 틱 표시가 lockstep 표시처럼 보낸 쪽이 지난 표시 뒤 보낸 메시지 수를 토픽별로 싣는다(`TimeSync.sent`). 두 프로세스로 나누면 받는 쪽이 이 수만큼 기다린다.
+* **세는 층**(`bus/counting.py` `CountingBus`): 공유 버스를 감싼 한 쪽의 창. `publish`만 토픽별로 세고 나머지(읽기, dispose, clear ...)는 공유 버스로 넘긴다. 키 있는 토픽(`topics.KEYED`, DDS QoS 표와 같은지 시험)과 표시 토픽(`atc_v1_time`)은 세지 않는다. 엔진은 코어와 시뮬레이터에 각자의 창을 주고(`core_bus`, `sim_bus`), 부품들(코어의 제어 경계·STCA·비행자료·추적기, 시뮬레이터의 송신함·레이더 플롯·ADS-B·조우 계획)은 모르는 채 그 창으로 낸다. 코어 이벤트와 표시는 코어 창으로, 레이더 모델의 두 반쪽은 각 쪽 창에 붙인다(반쪽 없는 모델은 시뮬레이터 쪽). 비행장 상태는 코어 창, 하루 계획은 시뮬레이터 창, `SessionInfo`는 엔진 수준이라 공유 버스로 낸다. 세션이 끝나면 남은 수를 버린다. `bus/lockstep.py`의 쪽도 같은 층을 쓴다.
+* **어느 표시가 무엇을 세나**: `PHASE_INPUT_COMPLETE`(sim)는 지난 틱 끝부터 운영 단계·관측까지 시뮬레이터가 보낸 것, `PHASE_COMMANDS_DONE`(core)는 지난 틱 끝부터 운영 단계·추적기·명령·허가·`CSP_COMMANDS`까지 코어가 보낸 것, `PHASE_FLIGHT_DONE`(sim)은 비행 단계의 것, `PHASE_TICK_DONE`(core)은 코어의 틱 끝과 이벤트. 한 프로세스에서는 시뮬레이터의 틱 끝이 `PHASE_TICK_DONE`보다 앞이라 그 메시지는 다음 틱의 `PHASE_INPUT_COMPLETE`가 센다. 제어 경계가 내는 콘솔 입력(`atc_v1_control_input`)은 한 프로세스의 제어기 입력이라 코어 쪽 수에 들어간다(에이전트를 어느 프로세스에 둘지는 D4).
+* **왜 같은가**: 녹화는 `atc_v1_time`을 기록하지 않고, 표시의 수를 읽는 곳은 `bus/lockstep.py`뿐이다. 메시지 내용과 순서는 바뀌지 않는다.
+* **검증**: 골든 10개 경우가 기준(e44)과 모두 같다(e81). 새 시험: 600틱 동안 엔진이 낸 키 없는 메시지가 모두 정확히 한 쪽 표시에 세어지고 토픽마다 한 쪽만 쓴다, `CountingBus`가 키 있는 토픽·표시·dispose를 세지 않는다, `topics.KEYED`가 DDS QoS 표와 같다. 코어 운영이 엔진 버스를 쓴다는 기존 시험은 코어 창과 그 밑의 공유 버스를 보게 고쳤다. 전체 시험 747건, DDS 버스 시험 178건 통과(에이전트 포함).
 

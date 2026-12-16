@@ -19,9 +19,10 @@ docs/architecture/21_phase0_engine_split.md).
   PHASE_COMMANDS_DONE (the core has sent its clearances and state after
   the commands), PHASE_FLIGHT_DONE (the simulator has sent its flight
   steps' messages; the two mid-tick markers since 0-6c5l) and
-  PHASE_TICK_DONE (the core has finished the tick). Until then the
-  coordinator calls both sides and the markers only say where the tick
-  stands.
+  PHASE_TICK_DONE (the core has finished the tick). Each carries its
+  sender's messages per topic since that sender's last marker (the
+  sides' bus.counting views, phase 0-6c5m). In one process the
+  coordinator still calls both sides, so nobody waits for the counts.
 """
 
 from __future__ import annotations
@@ -112,12 +113,13 @@ class EventStream:
             if getattr(event, "id", ""):
                 self.bus.publish(topics.EVENTS, event_message(event))
 
-    def time_sync(self, tick: int, time: float, phase, sender: str) -> None:
+    def time_sync(self, tick: int, time: float, phase, sender: str, sent: list | None = None) -> None:
+        """A tick marker; `sent`: the sender's messages per topic since its last marker (bus.counting)."""
         self.bus.publish(topics.TIME, v1.TimeSync(
             stamp=v1.Stamp(tick=tick, time_s=time),
             mode=v1.ClockMode.CLOCK_LOCKSTEP,
             speed=1.0,
             phase=phase,
             sender=sender,
-            sent=[],        # one process: the coordinator calls both sides, nothing to wait for
+            sent=list(sent or []),
         ))

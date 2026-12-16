@@ -6,6 +6,7 @@ and the core's steps; events and tick markers go on the bus.
 import ast
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -250,6 +251,40 @@ def test_events_and_tick_markers_on_the_bus() -> None:
     assert {"HANDOFF_OFFERED", "DECISION_MADE", "COMMAND_EXECUTED"} <= kinds
     categories = {m.kind: m.category for m in messages}
     assert categories["DECISION_MADE"] == v1.EventCategory.EC_DECISION
+
+
+def test_each_tick_marker_counts_what_its_side_published() -> None:
+    """
+    Phase 0-6c5m: every message the engine publishes during the ticks is
+    counted by exactly one side's marker, the side that sent it (the
+    sides' bus.counting views).
+    """
+
+    bus = InProcessBus()
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
+    engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
+    events, marks = bus.reader(topics.EVENTS), bus.reader(topics.TIME)       # the core's events are published
+    sides = {"core": engine.core_bus, "sim": engine.sim_bus}
+    before = Counter({topic: n for topic, n in bus.published.items() if topic != topics.TIME})
+    pending_before = {sender: Counter(side.pending()) for sender, side in sides.items()}
+    counted = {"core": Counter(), "sim": Counter()}
+    for _ in range(600):
+        engine.tick()
+        for mark in marks.take():
+            counted[mark.sender].update({entry.topic: entry.count for entry in mark.sent})
+    events.take()
+    for sender, side in sides.items():
+        counted[sender].update(side.pending())
+        counted[sender].subtract(pending_before[sender])
+    published = Counter({topic: n for topic, n in bus.published.items() if topic != topics.TIME})
+    published.subtract(before)
+    # nothing published past the counts (keyed topics are not counted; a publish that raised is counted by
+    # the bus and not by the side, which this session does not do)
+    published = Counter({topic: n for topic, n in published.items() if topic not in topics.KEYED})
+    assert +published == +(counted["core"] + counted["sim"])
+    assert {topics.CLEARANCE, topics.CORE_STATE, topics.EVENTS} <= set(+counted["core"])
+    assert {topics.PLOTS, topics.SIM_EVENTS, topics.COMMAND_PROGRESS} <= set(+counted["sim"])
+    assert not set(+counted["core"]) & set(+counted["sim"])                # one side writes each topic
 
 
 def _delay(text: str) -> v1.Coordination:

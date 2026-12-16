@@ -6,6 +6,7 @@ from typing import Any, Callable
 from uuid import UUID
 
 from bus import default_bus, topics, v1
+from bus.counting import CountingBus
 from commands.base_command import BaseCommand
 from controller.base_controller import BaseController
 from controller.controller_runner import ControllerRunner
@@ -128,6 +129,9 @@ class SimulationEngine:
     # the two sides of a tick
     simulator: SimulatorEngine = field(init=False)
     core: CoreEngine = field(init=False)
+    # each side's view of `bus`, counting what the side publishes for its next tick marker (0-6c5m)
+    core_bus: CountingBus = field(init=False)
+    sim_bus: CountingBus = field(init=False)
     # Event / TimeSync messages on the bus
     events: EventStream = field(init=False)
     day_plan: DayPlanPublisher = field(init=False)            # the session's day plan on the bus (0-4b3)
@@ -175,10 +179,11 @@ class SimulationEngine:
             self.bus = default_bus()
         if self.core_world is None:
             self.core_world = World() if getattr(self.scenario, "builds_session_plan", False) else self.world
-        self.core = CoreEngine(self.core_world, self.clock, self.bus, route_lookup=self.route_lookup,
+        self.core_bus, self.sim_bus = CountingBus(self.bus), CountingBus(self.bus)
+        self.core = CoreEngine(self.core_world, self.clock, self.core_bus, route_lookup=self.route_lookup,
                                truth=self.world)
-        self.simulator = SimulatorEngine(self.world, self.scenario, self.bus, clock=self.clock)
-        self.events = EventStream(self.bus)
+        self.simulator = SimulatorEngine(self.world, self.scenario, self.sim_bus, clock=self.clock)
+        self.events = EventStream(self.core_bus)        # the core's events and the tick markers
         self.day_plan = DayPlanPublisher()
 
         try:
@@ -246,16 +251,17 @@ class SimulationEngine:
         if self.operations is not None:
             self.operations.set_picture(observation)     # core air picture for validation
         # the core has this tick's inputs (coordination, plots, control inputs)
-        self.events.time_sync(tick, now, v1.TickPhase.PHASE_INPUT_COMPLETE, "sim")
+        self.events.time_sync(tick, now, v1.TickPhase.PHASE_INPUT_COMPLETE, "sim", self.sim_bus.take_sent())
         self.core.process_commands()
         processed_events = self.core.process_events()
 
         # lockstep hand-off (phase 0-6c2): the core's state after this tick's commands
         self.core.send_state(v1.CoreStatePoint.CSP_COMMANDS)
-        self.events.time_sync(tick, now, v1.TickPhase.PHASE_COMMANDS_DONE, "core")     # mid-tick marker (0-6c5l)
+        self.events.time_sync(tick, now, v1.TickPhase.PHASE_COMMANDS_DONE, "core",     # mid-tick marker (0-6c5l)
+                              self.core_bus.take_sent())
         # the simulator flies the tick (phase 0-6c5j: one call per side), then the core takes its messages
         conflicts = self.simulator.fly(dt, tick, now)
-        self.events.time_sync(tick, now, v1.TickPhase.PHASE_FLIGHT_DONE, "sim")
+        self.events.time_sync(tick, now, v1.TickPhase.PHASE_FLIGHT_DONE, "sim", self.sim_bus.take_sent())
         self.core.take_flight()
         # STCA. Only a session without flight plans or a TRUTH comparison reads the ground
         # truth's losses (bridge T16, one process only); the core of a session never gets them
@@ -279,7 +285,7 @@ class SimulationEngine:
             self.simulator.step_result(events, conflicts, score_result, scenario_result, record=record),
             events,
         )
-        self.events.time_sync(tick, now, v1.TickPhase.PHASE_TICK_DONE, "core")
+        self.events.time_sync(tick, now, v1.TickPhase.PHASE_TICK_DONE, "core", self.core_bus.take_sent())
 
         if self.recorder is not None:
             self.recorder(result)
@@ -325,11 +331,12 @@ class SimulationEngine:
             raise ValueError(f"scenario {type(self.scenario).__name__} gives no radar observation "
                              "(IDEAL / single RADAR were retired, phase 0-6b4b)")
         self._reset_observation()
-        # radar plots travel on the engine's bus (slice F1): each side's half of the model on it (0-6c5c)
+        # radar plots travel on the engine's bus (slice F1): each side's half of the model on it (0-6c5c),
+        # through that side's counting view (0-6c5m; a model without halves publishes as the simulator)
         for half in self._observation_halves(core_first=True):
             attach = getattr(half, "attach_bus", None)
             if callable(attach):
-                attach(self.bus)
+                attach(self.sim_bus if half is self.observation_plotting else self.core_bus)
         operations = self.operations
         self.world.state.metadata.update({
             "scenario": type(self.scenario).__name__,
@@ -410,10 +417,10 @@ class SimulationEngine:
         )
         self.bus.publish(topics.SESSION, self._session_info)
         # the bases' runways and winds (0-4d), right after the session: a console draws them before the first tick
-        operations.flight_data.publish_aerodromes(self.bus)
+        operations.flight_data.publish_aerodromes(self.core_bus)
         # the day plan (phase 0-4b3): the sorties not yet airborne have no strip; the simulator
         # files it from its own copy of the plan (phase 0-6b4a, not the core's sortie objects)
-        self.day_plan.publish(self.bus, self.simulator.operations.script.sorties.values())
+        self.day_plan.publish(self.sim_bus, self.simulator.operations.script.sorties.values())
 
     @property
     def observation_plotting(self):
@@ -553,6 +560,9 @@ class SimulationEngine:
             flight_data.withdraw(self.bus, keep=(topics.AERODROMES, topics.FLIGHT_ENDED))
         # undelivered messages of the old session go; the new session's readers start empty
         self.bus.clear()
+        # and the old session's counts: the next session's first markers count its own messages (0-6c5m)
+        self.core_bus.take_sent()
+        self.sim_bus.take_sent()
         # its day plan too (phase 0-4b3), after the clear: a console keeps the plan across a
         # SessionInfo (it may come first on DDS), so the disposes must reach it
         self.day_plan.withdraw(self.bus)

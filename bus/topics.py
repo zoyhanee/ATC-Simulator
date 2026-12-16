@@ -68,6 +68,14 @@ TYPES: dict[str, type] = {
     INSTRUCTOR: v1.InstructorPicture,
 }
 
+# Topics with a key (DDS KEEP_LAST per instance, bus.dds.QOS_TABLE): a reader keeps
+# the last sample of each key, so their messages cannot be counted for the lockstep
+# (bus.counting, bus.lockstep).
+KEYED: frozenset[str] = frozenset({
+    SESSION, HEARTBEAT, SENSOR_STATUS, DAY_PLAN, FLIGHT_STRIPS, FLIGHT_ENDED, MOA_BOARD, AERODROMES, STCA,
+    COMMAND_STATE, SIM_STATUS, SIM_SETUP,
+})
+
 # Session-scoped topics a reader created later still gets (DDS
 # TRANSIENT_LOCAL, KEEP_LAST 1 per key; bus.dds.QOS_TABLE): the key of an
 # instance. The in-process bus keeps the last sample of each instance of

@@ -47,7 +47,8 @@ def _offered_sortie(events: list | None = None):
 
 def test_departure_offer_travels_on_the_engine_bus() -> None:
     engine, ops, sortie = _offered_sortie()
-    assert ops.coordination.bus is engine.bus
+    # the core's side publishes through its counting view of the engine's bus (phase 0-6c5m)
+    assert ops.coordination.bus is engine.core_bus and engine.core_bus.bus is engine.bus
     assert engine.bus.published[topics.COORDINATION] >= 1
     assert ops.coordination.stats["CO_HANDOFF_OFFER"] >= 1
     assert ops.handoff.owner(sortie.aircraft_id).startswith("DEP-")

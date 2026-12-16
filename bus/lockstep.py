@@ -19,7 +19,8 @@ tick; the engine's sides use all four markers once they run apart.
 DDS keeps one writer's samples of one topic in write order, but not the
 order across topics: a marker on the TIME topic can arrive before the
 inputs sent ahead of it (phase 0-6c3b). So each side publishes through
-its lockstep object, which counts the messages per topic, and the marker
+its lockstep object, which counts the messages per topic (bus.counting,
+the same counting the engine's sides use, phase 0-6c5m), and the marker
 carries the counts since the last marker (TimeSync.sent). The receiver
 takes the marker, then waits until it has that many messages of each
 topic it reads; the first `count` messages of a topic are the tick's
@@ -34,9 +35,10 @@ would hand a late reader the writer's history, uncounted). Keyed state
 topics (strips, MOA board, STCA ...) keep the last sample per key and
 cannot be counted: read them as state, not through the lockstep. A
 one-process engine on the same partition would mix its own markers in.
-Once the mid-tick markers carry counts, a receiver must take every marker
-of the other side in order: _next drops markers of other phases, and a
-skipped marker's count would be lost.
+The engine's mid-tick markers carry counts too (phase 0-6c5m): a
+receiver of them must take every marker of the other side in order,
+since _next drops markers of other phases and a skipped marker's count
+would be lost.
 
 Across processes this needs a bus that reaches the other process (DdsBus
 with a shared partition). In one process the coordinator
@@ -51,10 +53,10 @@ import argparse
 import json
 import sys
 import time
-from collections import Counter
 from collections.abc import Iterable
 
 from bus import topics, v1
+from bus.counting import CountingBus
 from bus.dds import QOS_TABLE
 
 INPUT_COMPLETE = v1.TickPhase.PHASE_INPUT_COMPLETE
@@ -80,7 +82,7 @@ class _Side:
             raise ValueError(f"keyed topics keep one sample per key and cannot be counted: {keyed}")
         self.bus = bus
         self.sender = sender
-        self._sent: Counter[str] = Counter()
+        self._counting = CountingBus(bus)
         self._time = bus.reader(topics.TIME)
         self._marks: list = []          # the other side's markers, oldest first; [0] is the one being taken
         self._readers = {topic: bus.reader(topic) for topic in read_topics}
@@ -88,12 +90,10 @@ class _Side:
 
     def publish(self, topic: str, message) -> None:
         """Publish a message of this tick (counted for the next marker)."""
-        self.bus.publish(topic, message)
-        self._sent[topic] += 1
+        self._counting.publish(topic, message)
 
     def _mark(self, tick: int, time_s: float, phase: v1.TickPhase) -> None:
-        sent = [v1.TopicCount(topic=topic, count=count) for topic, count in sorted(self._sent.items())]
-        self._sent.clear()
+        sent = self._counting.take_sent()
         self.bus.publish(topics.TIME, v1.TimeSync(
             stamp=v1.Stamp(tick=tick, time_s=time_s), mode=v1.ClockMode.CLOCK_LOCKSTEP,
             speed=1.0, phase=phase, sender=self.sender, sent=sent,

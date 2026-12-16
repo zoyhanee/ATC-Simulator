@@ -76,12 +76,13 @@
   ├─ 실제값 관계·점수 → 틱 N+1
 ```
 
-그림은 두 프로세스의 순서다. 지금 한 프로세스 엔진(`runtime/simulation_engine.py`)은 추적기와 에이전트 결정 뒤에 `PHASE_INPUT_COMPLETE`를, 시뮬레이터의 틱 끝(실제값 관계·점수) 뒤에 `PHASE_TICK_DONE`을 낸다.
+그림은 두 프로세스의 순서다. 지금 한 프로세스 엔진(`runtime/simulation_engine.py`)은 추적기와 에이전트 결정 뒤에 `PHASE_INPUT_COMPLETE`를, 시뮬레이터의 틱 끝(실제값 관계·점수) 뒤에 `PHASE_TICK_DONE`을 낸다. 그래서 시뮬레이터의 틱 끝에 보낸 메시지는 다음 틱의 `PHASE_INPUT_COMPLETE`가 센다.
 
-DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 시간 표시가 그 앞에 보낸 다른 토픽 메시지보다 먼저 도착할 수 있다. 그래서 `TimeSync.sent`에 지난 표시 뒤에 보낸 메시지 수를 토픽별로 싣고, 받는 쪽은 표시를 받은 뒤 자기가 읽는 토픽마다 그 수만큼 받을 때까지 기다린다(0-6c3b1). 코어 → 시뮬레이터(`PHASE_TICK_DONE`과 그 틱의 출력)도 같다. 틱 중간의 두 표시(`PHASE_COMMANDS_DONE`, `PHASE_FLIGHT_DONE`, 0-6c5l; 사용자 결정 "왕복 두 번", "새 표시 단계 추가")도 같은 방식으로 수를 싣는다(지금 `bus/lockstep.py`는 `PHASE_INPUT_COMPLETE`·`PHASE_TICK_DONE`만 쓰고, 한 프로세스 엔진의 표시에는 수가 없다). 한 토픽의 앞쪽 `count`개가 그 틱의 메시지다(토픽마다 쪽당 writer 하나). 먼저 온 다음 틱의 메시지는 다음 표시까지 남는다. 셀 수 있는 것은 키 없는 토픽이다. 키 있는 상태 토픽(스트립·MOA 현황판·STCA ...)은 키마다 마지막 표본만 남으므로 상태로 읽는다.
+DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 시간 표시가 그 앞에 보낸 다른 토픽 메시지보다 먼저 도착할 수 있다. 그래서 `TimeSync.sent`에 지난 표시 뒤에 보낸 메시지 수를 토픽별로 싣고, 받는 쪽은 표시를 받은 뒤 자기가 읽는 토픽마다 그 수만큼 받을 때까지 기다린다(0-6c3b1). 코어 → 시뮬레이터(`PHASE_TICK_DONE`과 그 틱의 출력)도 같다. 틱 중간의 두 표시(`PHASE_COMMANDS_DONE`, `PHASE_FLIGHT_DONE`, 0-6c5l; 사용자 결정 "왕복 두 번", "새 표시 단계 추가")도 같은 방식으로 수를 싣는다. 한 프로세스 엔진도 0-6c5m부터 네 표시 모두에 보낸 쪽의 수를 싣는다(쪽마다 `bus/counting.py`의 `CountingBus`로 세며, 아직 아무도 기다리지 않는다). `bus/lockstep.py`는 지금 `PHASE_INPUT_COMPLETE`·`PHASE_TICK_DONE`만 쓴다. 한 토픽의 앞쪽 `count`개가 그 틱의 메시지다(토픽마다 쪽당 writer 하나). 먼저 온 다음 틱의 메시지는 다음 표시까지 남는다. 셀 수 있는 것은 키 없는 토픽이다. 키 있는 상태 토픽(스트립·MOA 현황판·STCA ...)은 키마다 마지막 표본만 남으므로 세지 않고(`sent`에 없음) 상태로 읽는다.
 
 ### 구현 (0-2 조각 F1)
 
+* `bus/counting.py`: `CountingBus`. 공유 버스 위에 한 쪽이 보낸 키 없는 토픽 메시지를 세는 층(0-6c5m). 엔진의 두 쪽과 `bus/lockstep.py`가 쓴다.
 * `bus/lockstep.py`: `LockstepSimulator`·`LockstepCore`. 각 쪽은 그 틱의 메시지를 `publish`로 보내 수를 세고, 표시에 싣는다. 자기가 보내는 토픽은 읽지 않는다. 두 프로세스 시험은 `bus/test/test_lockstep.py`(틱당 왕복 약 0.7 ms, Python 양쪽).
 * `bus/dds.py` `DdsBus`가 위 표의 QoS를 쓴다. 엔진은 `ATC_BUS=dds`로 DDS 버스를 쓰고, 여러 프로세스가 한 세션을 이루려면 `ATC_BUS_PARTITION`에 같은 이름을 준다.
 
