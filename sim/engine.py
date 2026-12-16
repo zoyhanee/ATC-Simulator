@@ -6,7 +6,8 @@ The simulator's part of the operations (sim.operations: counterpart
 positions, scripted and real traffic, encounters), scenario updates,
 guidance and aircraft dynamics, the state-change events of the
 manoeuvres (runtime.state_events), the training evaluation on the
-ground truth (loss of separation, score) and the scenario result. Its
+ground truth (loss of separation, score), the scenario result and the
+radar sites' plots for the core's tracker (publish_plots, phase 0-6c4b). Its
 events and coordination messages go to the core through its outbox
 (sim.outbox, phase 0-6c3b2); the core numbers the events. The
 coordinator (runtime.simulation_engine.SimulationEngine) calls these
@@ -73,6 +74,14 @@ class SimulatorEngine:
             return
         for message in self._core_state.take():
             view.take(message)
+
+    def publish_plots(self, model, truth: dict, time: float) -> None:
+        """
+        The radar sites' plots of the simulated aircraft (`truth`: their
+        states now) on the bus, for the core's tracker (phase 0-6c4b; the
+        observation model's simulator half, runtime.observation_model).
+        """
+        model.publish_plots(truth, time)
 
     def fly_clearances(self) -> None:
         """

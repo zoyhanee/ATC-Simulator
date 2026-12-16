@@ -69,8 +69,8 @@ def test_engine_stca_uses_the_observation_and_holds_alerts() -> None:
 
     # the radar loses b: the alert is held for stca_hold_s, then dropped
     engine.observation_model = SimpleNamespace(
-        name="TEST", reset=lambda: None,
-        observe=lambda truth, time: ({k: v for k, v in truth.items() if k != b.id},
+        name="TEST", reset=lambda: None, publish_plots=lambda truth, time: None,
+        track=lambda truth, time: ({k: v for k, v in truth.items() if k != b.id},
                                      {k: TrackQuality("TEST", 0.0, 0.0, True) for k in truth if k != b.id}),
     )
     engine.tick()

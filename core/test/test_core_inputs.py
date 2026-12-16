@@ -94,8 +94,8 @@ def test_stca_input_and_coverage_from_the_core() -> None:
     assert pair in engine.stca.alerts
     # b (no flight plan, not managed) loses its track: its alert ends with it
     engine.observation_model = SimpleNamespace(
-        name="TEST", reset=lambda: None,
-        observe=lambda truth, time: ({k: v for k, v in truth.items() if k != b.id},
+        name="TEST", reset=lambda: None, publish_plots=lambda truth, time: None,
+        track=lambda truth, time: ({k: v for k, v in truth.items() if k != b.id},
                                      {k: TrackQuality("TEST", 0.0, 0.0, True) for k in truth if k != b.id}),
     )
     engine.tick()

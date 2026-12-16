@@ -62,7 +62,8 @@ class SimulationEngine:
        and coordination messages it sent (numbers the events, applies the
        messages; phase 0-6c3b2, runtime.simulator_link)
     4. core: control authority, position staffing
-    5. observation (sim plots -> core tracks) -> agents decide ->
+    5. observation: sim plots (publish_plots) -> core tracks (the
+       observation model's track, phase 0-6c4b) -> agents decide ->
        core: decisions; TimeSync PHASE_INPUT_COMPLETE
     6. core: commands (validate, authorize, record; a cleared flight
        command is published as ClearanceIssued with its COMMAND_EXECUTED
@@ -604,7 +605,9 @@ class SimulationEngine:
         """
 
         operations = self.world.operations
-        perceived, quality = self.observation_model.observe(aircraft_states, self.clock.time)
+        # the simulator sends the plots of the aircraft it flies, the core's tracker takes them (phase 0-6c4b)
+        self.simulator.publish_plots(self.observation_model, aircraft_states, self.clock.time)
+        perceived, quality = self.observation_model.track(aircraft_states, self.clock.time)
         model = getattr(self.observation_model, "name", "IDEAL")
 
         if operations is None:

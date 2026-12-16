@@ -390,3 +390,23 @@ def test_a_session_plan_names_each_sortie_once() -> None:
                     planned_moa="MOA 88", takeoff_time=60.0, mission_duration_s=2400.0)
     with pytest.raises(ValueError, match="twice"):
         SessionPlan(airspace=None, trainee_position="WAO1", sorties=(sortie, sortie))
+
+
+def test_the_simulator_sends_the_plots_and_the_core_builds_the_picture() -> None:
+    """Phase 0-6c4b: the observation model's two halves are two calls, one on each side."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    model = engine.observation_model
+    calls = []
+    generate, track = model.generator.generate, model.track
+    model.generator.generate = lambda *a, **k: (calls.append("plots"), generate(*a, **k))[1]
+    model.track = lambda *a: (calls.append("track"), track(*a))[1]
+    plots = engine.bus.reader(topics.PLOTS)
+    for _ in range(3):
+        engine.tick()
+    assert calls == ["plots", "track"] * 3
+    assert [batch.stamp.tick for batch in plots.take()] == [1, 2, 3]
+    calls.clear()
+    model.track({}, engine.time)                     # the core's half alone: no plots of its own
+    assert calls == ["track"]
+    source = (ROOT / "runtime" / "simulation_engine.py").read_text(encoding="utf-8")
+    assert ".observation_model.observe(" not in source

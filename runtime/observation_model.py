@@ -34,7 +34,7 @@ sim.radar_plots -> PlotBatch -> core.tracker, docs/architecture/21):
   completed) goes at once; any other correlated track coasts until
   max_coast_s (phase 0-3d, T4).
 * every plot (time, position, site, range / bearing from the site) is
-  listed in last_plots after observe() - the console's track history.
+  listed in last_plots after publish_plots() - the console's track history.
 * the core numbers its tracks and correlates them with the flight plans
   by the SSR code (phase 0-3a); a correlated track is observed as its
   flight. An uncorrelated track is observed as the ADS-B flight of its
@@ -82,9 +82,15 @@ class PerfectObservationModel:
     def reset(self) -> None:
         pass
 
-    def observe(self, truth: dict, time: float):
+    def publish_plots(self, truth: dict, time: float) -> None:
+        """No radar: nothing for the simulator to send."""
+
+    def track(self, truth: dict, time: float):
         quality = {i: TrackQuality("TRUTH", 0.0, 0.0, True) for i in truth}
         return dict(truth), quality
+
+    def observe(self, truth: dict, time: float):
+        return self.track(truth, time)
 
 
 @dataclass
@@ -96,12 +102,17 @@ class RadarNetworkObservationModel:
         ground truth -> sim.radar_plots.RadarPlotGenerator -> PlotBatch
         -> message bus -> core.tracker.RadarTracker -> system tracks
 
-    The public API (observe, last_plots, covering, in_coverage,
-    site_geometry, sigma_at, sites) is unchanged. observe() builds the
-    per-flight observation from the core's tracks (correlated by the SSR
-    code, or identified as an ADS-B flight by the Mode S address) and the
-    core's flight data (set_flight_data). Truth bridge left: T1 for
-    scenarios without flight plans (T9) - docs/architecture/21 section 5.
+    The earlier API (observe, last_plots, covering, in_coverage,
+    site_geometry, sigma_at, sites) is unchanged. Since phase 0-6c4b the
+    two halves are two calls: the simulator publishes the plots
+    (publish_plots, sim.engine.SimulatorEngine.publish_plots) and the core
+    takes them and builds the picture (track, the engine's observation
+    step); observe() makes both, for a model used without an engine. The
+    picture is the per-flight observation from the core's tracks
+    (correlated by the SSR code, or identified as an ADS-B flight by the
+    Mode S address) and the core's flight data (set_flight_data). Truth
+    bridge left: T1 for scenarios without flight plans (T9) -
+    docs/architecture/21 section 5.
     """
 
     sites: tuple = ()
@@ -141,7 +152,7 @@ class RadarNetworkObservationModel:
         self.ended = None
         self.adsb_flight = None
         self.callsign_of = None
-        # tracks per observe(): correlated with a plan / uncorrelated (ADS-B flight, or T1 without
+        # tracks per track(): correlated with a plan / uncorrelated (ADS-B flight, or T1 without
         # flight data) / dropped without a flight the core knows
         self.correlated = 0
         self.uncorrelated = 0
@@ -166,7 +177,7 @@ class RadarNetworkObservationModel:
 
     @property
     def last_plots(self) -> list:
-        """Plots of the last observe(): (aircraft id, RadarPlot), the console's track history."""
+        """Plots of the last publish_plots(): (aircraft id, RadarPlot), the console's track history."""
         return self.generator.last_plots
 
     def reset(self) -> None:
@@ -229,8 +240,26 @@ class RadarNetworkObservationModel:
         self.generator.transponder = transponder
         self.generator.mode_s = mode_s
 
-    def observe(self, truth: dict, time: float):
+    def publish_plots(self, truth: dict, time: float) -> None:
+        """
+        The simulator's half (phase 0-6c4b): the sites' plots of the
+        simulated aircraft (`truth`) at `time`, as a PlotBatch on the bus.
+        """
         self.bus.publish(self._plots_topic, self.generator.generate(truth, time, tick=round(time)))
+
+    def observe(self, truth: dict, time: float):
+        """Both halves in one call (a model without an engine, tests): the plots, then the core's picture."""
+        self.publish_plots(truth, time)
+        return self.track(truth, time)
+
+    def track(self, truth: dict, time: float):
+        """
+        The core's half (phase 0-6c4b): the plots that came on the bus
+        update the tracker, and the picture is built from the system
+        tracks and the core's flight data. `truth` is read only for the
+        scenarios without flight plans (T1: a track observed as its
+        aircraft, engine unit tests).
+        """
         for batch in self._plots.take():
             self.tracker.update(batch)
 
