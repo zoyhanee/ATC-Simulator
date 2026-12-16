@@ -67,7 +67,8 @@ class TruthStepResult:
 
     time: float
 
-    # the simulator's events, in the order the core numbered them (one process for now)
+    # the simulator's events, in the order the core numbered them (in a session its own, with the ids read
+    # back from EVENTS, phase 0-6c5h)
     events: list[BaseEvent] = field(default_factory=list)
 
     conflicts: list[ConflictResult] = field(default_factory=list)

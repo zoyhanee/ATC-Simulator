@@ -392,7 +392,7 @@ module v1 {
     string<24>    target;
     Id            cause;              // 없으면 ""
     string        data_json;          // 세션 로그의 data 그대로
-    @optional SimOrder order;         // 시뮬레이터 이벤트 (topics.SIM_EVENTS, event_id ""), 0-6c3b2 끝에 추가
+    @optional SimOrder order;         // 시뮬레이터 이벤트 (topics.SIM_EVENTS, event_id ""), 0-6c3b2 끝에 추가. 코어가 번호를 매긴 시뮬레이터 이벤트의 EVENTS 메시지에도 그대로 (0-6c5h)
   };
 
   // ------------------------------------------------------------------ 관제 입력 (화면·에이전트 → 코어)

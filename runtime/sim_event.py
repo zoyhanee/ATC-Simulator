@@ -81,6 +81,12 @@ class SimEvent(BaseEvent):
     # (recording.parts, phase 0-6a) files the event in that part.
     origin: str = "core"
 
+    # a simulator event's place in the tick as the simulator sent it
+    # (v1.SimOrder's step and seq): the core keeps it when it numbers the
+    # event and sends it back on its Event message, so the simulator
+    # learns the id it gave (phase 0-6c5h). Not written to the log.
+    order: tuple[Any, int] | None = None
+
     def to_record(self) -> dict[str, Any]:
         record = {
             "type": "event",

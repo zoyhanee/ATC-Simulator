@@ -17,6 +17,13 @@ they had while both sides were one object.
 A message sent outside a tick's steps (the MOA occupants placed at the
 start of a session, the instructor's runway and wind) has the step
 SS_BETWEEN_TICKS.
+
+In a session the outbox keeps the events it sent (`sent`, by sequence
+number) until the core's Event message of each comes back on EVENTS with
+the same order and the id the core gave it (phase 0-6c5h,
+sim.engine.SimulatorEngine.take_core_events). The sequence starts again
+at 1 with each outbox, so a message matches a kept event only with the
+same step and kind as well.
 """
 
 from __future__ import annotations
@@ -37,6 +44,10 @@ class SimOutbox:
         self.bus = bus
         self._step = v1.SimStep.SS_BETWEEN_TICKS
         self._seq = 0
+        # the events sent and not numbered yet with their step, by sequence number, while the simulator
+        # reads their ids back from the core's Event messages (SimulatorEngine in a session, phase
+        # 0-6c5h); None: not kept
+        self.sent: dict[int, tuple[v1.SimStep, SimEvent]] | None = None
 
     @contextmanager
     def step(self, step: v1.SimStep) -> Iterator[None]:
@@ -53,7 +64,10 @@ class SimOutbox:
 
     def emit(self, event: SimEvent) -> None:
         """An event of the simulator, for the core to number."""
-        self.bus.publish(topics.SIM_EVENTS, event_message(event, order=self._order()))
+        order = self._order()
+        if self.sent is not None:
+            self.sent[order.seq] = (order.step, event)
+        self.bus.publish(topics.SIM_EVENTS, event_message(event, order=order))
 
     def coordinate(self, message: v1.Coordination) -> None:
         """A coordination message (its `order` is set here)."""

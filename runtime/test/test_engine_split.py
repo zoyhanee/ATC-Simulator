@@ -583,3 +583,28 @@ def test_a_new_session_scores_none_of_the_last_ones_events_on_dds() -> None:
     second = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
     assert second.simulator.take_core_events() == []
     second.close()
+
+
+def test_the_simulator_learns_its_events_ids_from_the_cores_messages() -> None:
+    """Phase 0-6c5h: the core's Event message of a simulator event carries its order; the truth part's are its own."""
+    from recording.test.test_session_recorder import LiveScheduledFeed
+    from runtime.simulation_step_result import is_simulator_event
+    from sim.live_traffic import LiveTrafficManager
+    from traffic.test.test_live_traffic import SAMPLE, FakeProvider
+
+    manager = LiveTrafficManager(LiveScheduledFeed(FakeProvider([SAMPLE]), interval_s=10.0), clock=lambda: 1000.0)
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7, live_traffic=manager))
+    sent = []
+    emit = engine.simulator.outbox.emit
+    engine.simulator.outbox.emit = lambda event: (sent.append(event), emit(event))[1]
+    messages = engine.bus.reader(topics.EVENTS)
+    own = []
+    for _ in range(60):
+        result = engine.tick()
+        published = messages.take()
+        assert [m.event_id for m in published if m.order is not None] == [e.id for e in result.truth.events]
+        assert [e.id for e in result.events if is_simulator_event(e)] == [e.id for e in result.truth.events]
+        assert all(m.order is None for m in published if m.event_id not in {e.id for e in result.truth.events})
+        own += result.truth.events
+    assert own and all(any(e is s for s in sent) for e in own)          # the very events it sent, numbered
+    assert engine.simulator.outbox.sent == {}                             # none left waiting for an id

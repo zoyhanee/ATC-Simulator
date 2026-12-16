@@ -11,7 +11,9 @@ docs/architecture/21_phase0_engine_split.md).
   (`sim_event_of`, runtime.simulator_link, phase 0-6c3b2), so they and
   the core's are numbered in the order they happened. Encoded only when
   someone reads the topic (in a session the simulator does: its score
-  reads the core's events from these messages, `event_of`, phase 0-6c5g).
+  reads the core's events from these messages, `event_of`, phase 0-6c5g,
+  and it learns its own events' ids from the messages that carry their
+  `order`, phase 0-6c5h).
 * `time_sync(...)`: the lockstep markers of slice F - PHASE_INPUT_COMPLETE
   (the simulator has given the core this tick's inputs) and
   PHASE_TICK_DONE (the core has finished the tick). Until then the
@@ -40,8 +42,15 @@ CATEGORY = {
 
 
 def event_message(event, order: v1.SimOrder | None = None) -> v1.Event:
-    """An event as a message; `order`: its place in the tick, for a simulator event (not numbered yet)."""
+    """
+    An event as a message; `order`: its place in the tick, for a simulator
+    event (not numbered yet). A simulator event the core numbered carries
+    the place it was sent with (SimEvent.order, phase 0-6c5h).
+    """
     _name, category, _meaning = EVENT_CATALOG.get(event.kind, ("", "Operational", ""))
+    kept = getattr(event, "order", None)
+    if order is None and kept is not None:
+        order = v1.SimOrder(step=kept[0], seq=kept[1])
     return v1.Event(
         stamp=v1.Stamp(tick=event.tick, time_s=event.sim_time),
         event_id=event.id,
@@ -64,13 +73,17 @@ def sim_event_of(message: v1.Event) -> SimEvent:
     return event_of(message, origin="sim")
 
 
-def event_of(message: v1.Event, origin: str = "core") -> SimEvent:
+def event_of(message: v1.Event, origin: str | None = None) -> SimEvent:
     """
     An event from its message, with the id it carries (an EVENTS message:
-    the one the core gave it; "" on SIM_EVENTS). The simulator scores the
-    core's events from these (sim.engine.SimulatorEngine.take_core_events,
-    phase 0-6c5g).
+    the one the core gave it; "" on SIM_EVENTS) and its place in the tick
+    if the simulator sent it (`order`; origin "sim", else the core's). The
+    simulator scores the core's events from these and learns the ids of
+    its own (sim.engine.SimulatorEngine.take_core_events, phases 0-6c5g/h).
     """
+    order = message.order
+    if origin is None:
+        origin = "sim" if order is not None else "core"
     return SimEvent(
         tick=message.stamp.tick,
         kind=message.kind,
@@ -81,6 +94,7 @@ def event_of(message: v1.Event, origin: str = "core") -> SimEvent:
         id=message.event_id,
         cause=message.cause or None,
         origin=origin,
+        order=(order.step, order.seq) if order is not None else None,
     )
 
 

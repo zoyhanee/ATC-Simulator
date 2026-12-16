@@ -57,6 +57,8 @@ class SimulatorEngine:
         self._core_state = bus.reader(topics.CORE_STATE) if bus is not None else None
         # the core's numbered events (topics.EVENTS) the score reads, in a session (bind_operations, phase 0-6c5g)
         self._core_events = None
+        # the simulator's own events the core numbered this tick, with their ids (take_core_events, phase 0-6c5h)
+        self._numbered: list = []
         self.conflict_detector = ConflictDetector()
         self.scoring_engine = ScoringEngine()
         self.scoring_enabled = True
@@ -121,6 +123,7 @@ class SimulatorEngine:
         if self._core_events is not None:
             self._core_events.close()
             self._core_events = None
+        self.outbox.sent, self._numbered = None, []
         plan = getattr(self.scenario, "plan", None)
         if plan is None:
             return None
@@ -129,6 +132,7 @@ class SimulatorEngine:
             # a transient-local topic (DDS) hands a new reader the writer's history, an earlier session's events
             # on a bus that outlives sessions; this session's core has published none yet (it does in its tick)
             self._core_events.take()
+            self.outbox.sent = {}
         self.operations = SimulatedOperations(
             plan,
             self.outbox,
@@ -210,13 +214,25 @@ class SimulatorEngine:
         """
         Every event the core published this tick (topics.EVENTS, with their
         ids; phase 0-6c5g): what the score reads of the core's work (hand-offs,
-        CDCM, rejected commands). The simulator's own events, numbered by the
-        core, are among them, not told apart yet (they read as the core's).
-        None read without a session.
+        CDCM, rejected commands). The simulator's own are among them, with the
+        place in the tick it sent them (origin "sim"); the simulator takes
+        their ids for the events it sent (phase 0-6c5h: step_result). None
+        read without a session.
         """
         if self._core_events is None:
             return []
-        return [event_of(message) for message in self._core_events.take()]
+        events = [event_of(message) for message in self._core_events.take()]
+        sent = self.outbox.sent if self.outbox.sent is not None else {}
+        for event in events:
+            kept = sent.get(event.order[1]) if event.order is not None else None
+            # a sequence number of an earlier outbox (DDS history of another session) fits no step and kind
+            if kept is None or kept[0] != event.order[0] or kept[1].kind != event.kind:
+                continue
+            del sent[event.order[1]]
+            own = kept[1]
+            own.id, own.origin = event.id, event.origin
+            self._numbered.append(own)
+        return events
 
     def score(
         self,
@@ -268,10 +284,12 @@ class SimulatorEngine:
     def step_result(self, events: list, conflicts: list, score_result=None, scenario_result=None, *,
                     record: bool = False) -> TruthStepResult:
         """
-        The simulator's side of this tick (phase 0-6c5f): its own of the
-        tick's `events`, the losses of separation, every aircraft's true state
-        and, for a recorder (`record`) in a session, its simulated data
-        (recording.track_info.simulated_track_info), the score and the
+        The simulator's side of this tick (phase 0-6c5f): its own events (in
+        a session the ones it sent that the core numbered this tick, with the
+        ids it read back, phase 0-6c5h; without one, one process only, those
+        of the tick's `events`), the losses of separation, every aircraft's
+        true state and, for a recorder (`record`) in a session, its simulated
+        data (recording.track_info.simulated_track_info), the score and the
         scenario result.
         """
         track_info = {}
@@ -279,10 +297,15 @@ class SimulatorEngine:
             from recording.track_info import simulated_track_info
 
             track_info = {aircraft.id: simulated_track_info(aircraft) for aircraft in self.world.aircraft()}
+        if self._core_events is not None:
+            # in a session, the events it sent that the core numbered this tick (take_core_events), in its order
+            own, self._numbered = self._numbered, []
+        else:
+            own = [event for event in events if is_simulator_event(event)]      # one process only
         return TruthStepResult(
             tick=self.clock.tick,
             time=self.clock.time,
-            events=[event for event in events if is_simulator_event(event)],
+            events=own,
             conflicts=conflicts,
             aircraft_states=self.aircraft_states(),
             track_info=track_info,
@@ -305,3 +328,6 @@ class SimulatorEngine:
             self._core_state.take()
         if self._core_events is not None:
             self._core_events.take()
+        if self.outbox.sent is not None:
+            self.outbox.sent.clear()
+        self._numbered = []
