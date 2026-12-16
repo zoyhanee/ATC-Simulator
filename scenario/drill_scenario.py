@@ -24,9 +24,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from operations.data.korea_mcrc import build_airspace
-from operations.operations import Operations
 from operations.runway import SurfaceWind
 from operations.sortie import Sortie
+from scenario.session_plan import SessionPlan
 from scenario.wao_scenario import WAOScenario
 
 DRILLS = ("TRANSIT", "CONFLICT")
@@ -48,7 +48,7 @@ class DrillScenario(WAOScenario):
 
         self.observation_model = make_observation_model(self.observation, seed=self.seed, radar_sites=self.radar_sites)
 
-    def build_operations(self) -> Operations:
+    def build_plan(self) -> SessionPlan:
         from sim.encounters import EncounterInjector
 
         airspace = build_airspace(["MOA 88"])
@@ -56,21 +56,19 @@ class DrillScenario(WAOScenario):
             callsign="FALCON01", base_id="SUWON", aircraft_type="F5E", formation_size=2,
             planned_moa="MOA 88", takeoff_time=60.0, mission_duration_s=2400.0,
         )
-        operations = Operations(
-            airspace=airspace,
-            sorties=[sortie],
-            trainee_position=self.position,
-            civil_flights=[],
-            seed=self.seed,
-            winds={base_id: SurfaceWind(320.0, 10.0) for base_id in airspace.bases},
-            adsb_routes=getattr(self.live_traffic, "routes", None),
-        )
-        operations.session_config = {
+        session_config = {
             "drill": self.drill, "position": self.position, "seed": self.seed, "observation": self.observation,
             "radar_sites": [site.to_record() for site in getattr(self.observation_model, "sites", ())],
         }
         self.encounters = None
         if self.drill == "CONFLICT":
             self.encounters = EncounterInjector(seed=f"drill/{self.seed}", **self.encounter_params)
-            operations.session_config["encounter_params"] = self.encounters.params()
-        return operations
+            session_config["encounter_params"] = self.encounters.params()
+        return SessionPlan(
+            airspace=airspace,
+            trainee_position=self.position,
+            sorties=(sortie,),
+            seed=self.seed,
+            winds={base_id: SurfaceWind(320.0, 10.0) for base_id in airspace.bases},
+            session_config=session_config,
+        )

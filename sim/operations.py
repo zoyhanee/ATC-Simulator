@@ -34,6 +34,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from bus import v1
+from operations.adiz import build_adiz_zones
 from operations.airspace import MOA
 from operations.operations import OperationsConfig, planned_flight_id
 from runtime.sim_event import SimEvent
@@ -82,31 +83,35 @@ class CoordinationSender:
 class SimulatedOperations:
     def __init__(
         self,
-        core,
+        plan,
         outbox: SimOutbox,
         live_traffic=None,
         encounters=None,
     ) -> None:
         """
-        `core`: the session's operations.Operations, at the start of the
-        session - its plan (copied into the exercise script) and static
-        data; afterwards the simulator reads it only through `self.core`.
+        `plan`: the session's plan (scenario.session_plan.SessionPlan, phase
+        0-6c4a), the same one the core is built from - copied into the
+        exercise script, with the static data; the core's state the
+        simulator reads only through `self.core`, from the core's messages.
         `outbox`: the simulator's (sim.engine.SimulatorEngine.outbox).
         """
 
-        self.airspace = core.airspace
-        self.config: OperationsConfig = core.config
-        self.trainee_position: str = core.trainee_position
-        self.seed = core.seed
+        self.plan = plan
+        self.airspace = plan.airspace
+        self.config: OperationsConfig = plan.config
+        self.trainee_position: str = plan.trainee_position
+        self.seed = plan.seed
+        # ADIZ zones (static, from the airspace), for the simulated world's relationships
+        self.adiz_zones = build_adiz_zones(self.airspace.adiz)
         self.now = 0.0
         self.tick = 0
         self.bus = None
         self.outbox = outbox
-        # the core's state, as the simulator may read it (T20; a copy since 0-6c2)
-        self.core = CoreView.of(core)
+        # the core's state, as the simulator may read it (T20; a copy since 0-6c2, of its messages since 0-6c3c2)
+        self.core = CoreView(self.airspace, self.config)
         self.coordination = CoordinationSender(self)
         # the simulator's own copy of the plan (T12, phase 0-6b3c)
-        self.script = ExerciseScript(core.sorties.values(), core.civil_flights, core.delays)
+        self.script = ExerciseScript(plan.sorties, plan.civil_flights, plan.delays)
         self.positions = SimulatedPositions(self, self.script)
         self.traffic = SimulatedTraffic(self, self.script)
         # sim.encounters.EncounterInjector (separation training), optional
@@ -125,6 +130,19 @@ class SimulatedOperations:
 
     def moa_for_controller(self, position: str) -> MOA | None:
         return self._moa_by_controller.get(position)
+
+    def is_trainee_sortie(self, sortie) -> bool:
+        """
+        A sortie of the script (sim.exercise_script.SortiePlan) the trainee
+        WAO controls: a departure of its bases to a MOA / test area, or a
+        transit with the trainee on its hand-off chain (the core's rule,
+        operations.Operations.is_trainee_sortie).
+        """
+        if sortie.initial_moa_occupant:
+            return False
+        if sortie.kind == "TRANSIT":
+            return self.trainee_position in sortie.handoff_chain
+        return self.airspace.position_for_base(sortie.base_id) == self.trainee_position
 
     def emit(self, kind: str, source: str | None = None, **data) -> None:
         """An event of the simulated traffic, for the core to number."""

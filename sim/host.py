@@ -487,10 +487,10 @@ class SimulatorHost:
         score, and the AI WAO's last reason per flight.
         """
 
-        engine, operations = self.engine, self.operations
+        engine = self.engine
+        core = engine.simulator.core_view if engine is not None else None
         pairs, routes = [], []
-        if operations is not None:
-            core = CoreView.of(operations)
+        if core is not None:
 
             def label(aircraft_id: UUID) -> str:
                 return (core.callsign(aircraft_id) or str(aircraft_id)[:8])[:16]

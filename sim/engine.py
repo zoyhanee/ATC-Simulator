@@ -44,7 +44,7 @@ class SimulatorEngine:
         # the simulator's part of the session's operations (bind_operations, phase 0-6c3a)
         self.operations: SimulatedOperations | None = None
         # the pseudo-pilot flies the core's clearances (ClearanceIssued) once they reach the simulator
-        self.pilot = PseudoPilot(FlyingAircraft(world))
+        self.pilot = PseudoPilot(FlyingAircraft(world, lambda: self.core_view))
         self._clearances = bus.reader(topics.CLEARANCE) if bus is not None else None
         # the core's state, at each hand-off of the tick (runtime.core_state, phase 0-6c3c2)
         self._core_state = bus.reader(topics.CORE_STATE) if bus is not None else None
@@ -57,16 +57,20 @@ class SimulatorEngine:
         self.history = StateHistory()
         self.last_conflicts: list = []
 
+    @property
+    def core_view(self) -> CoreView | None:
+        """The simulator's copy of the core's state (sim.core_view); None without a session's operations."""
+        return self.operations.core if self.operations is not None else None
+
     def take_core_state(self) -> None:
         """
         The core's state as it handed it to the simulator (phase 0-6c2, a
         hand-off of the lockstep; a CoreSnapshot message since 0-6c3c2):
         the simulator's copy (sim.core_view.CoreState) becomes the newest.
         """
-        operations = self.world.operations
-        if self._core_state is None or operations is None:
+        view = self.core_view
+        if self._core_state is None or view is None:
             return
-        view = CoreView.of(operations)
         for message in self._core_state.take():
             view.take(message)
 
@@ -83,24 +87,28 @@ class SimulatorEngine:
     def bind_operations(self) -> SimulatedOperations | None:
         """
         The simulator's part of the session that just started: built from
-        the core's plan (world.operations) with the scenario's real traffic
+        the scenario's plan of the session (scenario.session_plan.SessionPlan,
+        the one the core was built from, phase 0-6c4a) with its real traffic
         and encounters, on the engine's bus. The coordinator then calls
         `operations.initialize` and takes what it sent (take_between_ticks).
+        A scenario without a plan (engine unit tests) has no operations.
         """
 
         if self.operations is not None:
             self.operations.close_readers()
             self.operations = None
-        core = self.world.operations
-        if core is None:
+        plan = getattr(self.scenario, "plan", None)
+        if plan is None:
             return None
         self.operations = SimulatedOperations(
-            core,
+            plan,
             self.outbox,
             live_traffic=getattr(self.scenario, "live_traffic", None),
             encounters=getattr(self.scenario, "encounters", None),
         )
         self.operations.attach_bus(self.bus)
+        # the scenario's result is judged on the simulator's side (its copy of the core's state)
+        self.scenario.bind_simulator(self.operations)
         return self.operations
 
     def close(self) -> None:
@@ -136,8 +144,7 @@ class SimulatorEngine:
 
     def record_state(self, tick: int, time: float) -> None:
         """State-change events of this tick's motion, and the state history."""
-        operations = self.world.operations
-        core = CoreView.of(operations) if operations is not None else None
+        core = self.core_view
         with self.outbox.step(v1.SimStep.SS_MOTION):
             self.state_events.update(self.world, core, tick, time, self.outbox.emit)
             # the clearances' progress (and those for no flying aircraft, cancelled when flown)
@@ -162,10 +169,9 @@ class SimulatorEngine:
         (runtime.core_engine.CoreEngine.excluded_pairs).
         """
 
-        operations = self.world.operations
-        if operations is None:
+        core = self.core_view
+        if core is None:
             return set()
-        core = CoreView.of(operations)
         mission = [a.id for a in self.world.aircraft() if str(core.owner(a.id) or "").startswith("WC-")]
         return {frozenset((a, b)) for index, a in enumerate(mission) for b in mission[index + 1:]}
 
@@ -175,7 +181,7 @@ class SimulatorEngine:
         events: list[Any] | None = None,
         dt: float = 1.0,
     ):
-        operations = self.world.operations
+        operations = self.operations
 
         if operations is None:
             return self.scoring_engine.evaluate(
@@ -183,7 +189,7 @@ class SimulatorEngine:
             )
 
         trainee = operations.trainee_position
-        core = CoreView.of(operations)
+        core = operations.core
         holding = sum(
             1
             for aircraft in self.world.aircraft()

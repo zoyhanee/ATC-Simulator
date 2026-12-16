@@ -5,7 +5,9 @@ docs/architecture/21_phase0_engine_split.md 16.2).
 The simulated positions and traffic (sim.positions, sim.traffic,
 sim.encounters), the training score and the loss of separation
 evaluation (sim.engine), the pseudo-pilot (sim.pilot), the
-instructor's picture (sim.host) and the simulated world's relationships
+instructor's picture (sim.host), the WAO scenarios' result
+(scenario.wao_scenario, scenario.wao_training_scenario, phase 0-6c4a)
+and the simulated world's relationships
 (runtime.relationships.TruthRelationships, phase 0-6b4a) read the core's
 operational state only through this object. Each read names the bus
 message that carries the same fact, so that the list here is the list
@@ -52,8 +54,9 @@ reported (`note_release`, a delay or an extension) as reported until
 the next copy; the sorties it launched are in
 `sim.traffic.SimulatedTraffic.launched`. The instructor's picture while
 the session is paused reads the last copy.
-`CoreView.of(operations)` gives the one view of a session, so that
-`reads` counts every read per kind. The SSR codes are the simulator's
+The session's one view is the simulator's (sim.operations.SimulatedOperations.core,
+built from the session's plan, phase 0-6c4a), so that `reads` counts every
+read per kind. The SSR codes are the simulator's
 own (sim.exercise_script, phase 0-6c3c3), so nothing here calls into the
 core.
 The departure geometry comes from the base's runway in use in the copy
@@ -74,7 +77,6 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 from uuid import UUID
-from weakref import WeakKeyDictionary
 
 from bus import v1
 from knowledge.flight import FlightKind, FlightPhase
@@ -83,7 +85,6 @@ from operations.runway import aerodrome_for, departure_geometry, find_direction
 from operations.sortie import SortieStatus
 from runtime.entity_catalog import FlightRef, FlightRefs
 
-_VIEWS: WeakKeyDictionary = WeakKeyDictionary()
 # a sortie's phase as the message carries it (operations.flight_data.STATUS, which brings in more of the core)
 SORTIE_STATUS = {getattr(v1.FlightStatus, f"FS_{status.value}"): status for status in SortieStatus}
 
@@ -163,10 +164,10 @@ def _uuid(text: str | None) -> UUID | None:
 
 
 class CoreView:
-    def __init__(self, operations) -> None:
+    def __init__(self, airspace, config) -> None:
         # static: the airspace and settings the departure geometry is worked out from
-        self._airspace = operations.airspace
-        self._config = operations.config
+        self._airspace = airspace
+        self._config = config
         self._runways: dict[tuple[str, str], Any] = {}
         self._state: CoreState | None = None
         self.reads: Counter[str] = Counter()
@@ -174,14 +175,6 @@ class CoreView:
         # MOA -> {"occupant" / "expected_release_time": value}, and sortie -> release time
         self._moa_notes: dict[str, dict[str, Any]] = {}
         self._release_notes: dict[str, float] = {}
-
-    @classmethod
-    def of(cls, operations) -> CoreView:
-        """The session's view of this core (one per Operations, so that `reads` counts all of them)."""
-        view = _VIEWS.get(operations)
-        if view is None:
-            view = _VIEWS[operations] = cls(operations)
-        return view
 
     def take(self, message: v1.CoreSnapshot) -> None:
         """

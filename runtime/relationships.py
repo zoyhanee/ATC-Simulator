@@ -170,8 +170,7 @@ class RelationshipGraph:
         return True
 
     def update(self, engine) -> None:
-        world = engine.world
-        if world.operations is None:
+        if not self._has_session(engine):
             return
         tick, time = engine.clock.tick, engine.clock.time
         if tick == self._tick:
@@ -185,6 +184,11 @@ class RelationshipGraph:
 
         self._build(engine, want)
         self._apply(desired, tick, time)
+
+    @staticmethod
+    def _has_session(engine) -> bool:
+        """The graph is built for a session's operations (the core's here)."""
+        return engine.world.operations is not None
 
     def _build(self, engine, want) -> None:
         raise NotImplementedError
@@ -336,14 +340,17 @@ class TruthRelationships(RelationshipGraph):
     `since`.
     """
 
-    def _build(self, engine, want) -> None:
-        from sim.core_view import CoreView
+    @staticmethod
+    def _has_session(engine) -> bool:
+        """The simulator's operations of a session (phase 0-6c4a: not the core's)."""
+        return engine.simulator.operations is not None
 
-        world = engine.world
-        core = CoreView.of(world.operations)
+    def _build(self, engine, want) -> None:
+        world, operations = engine.world, engine.simulator.operations
+        core = operations.core
         refs = core.flight_refs()
         self._flights(world, refs, want)
-        self._locations(world, world.operations, want)
+        self._locations(world, operations, want)
         self._conflicts(engine, refs, core.stca_alerts(), want)
 
     @staticmethod

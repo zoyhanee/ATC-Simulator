@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -242,6 +243,34 @@ class Operations:
         self._moa_by_controller: dict[str, MOA] = {
             moa.controller_position: moa for moa in airspace.moas.values()
         }
+
+    @classmethod
+    def from_plan(cls, plan, adsb_routes=None) -> Operations:
+        """
+        The core of a session from its plan (scenario.session_plan.SessionPlan,
+        phase 0-6c4a): copies of its sorties, civil flights, delays, settings
+        and session config (the core changes its flight plans as the session
+        runs); the plan itself stays as built (the simulator builds its side
+        from it). The airspace, the winds and the day plan are read only.
+        `adsb_routes`: the live feed's route database (origin / destination of
+        the ADS-B flights).
+        """
+
+        operations = cls(
+            airspace=plan.airspace,
+            sorties=copy.deepcopy(list(plan.sorties)),
+            trainee_position=plan.trainee_position,
+            civil_flights=copy.deepcopy(list(plan.civil_flights)),
+            delays=copy.deepcopy(list(plan.delays)),
+            seed=plan.seed,
+            config=copy.deepcopy(plan.config),
+            winds=plan.winds,
+            adsb_routes=adsb_routes,
+        )
+        operations.clock_offset_s = plan.clock_offset_s
+        operations.session_config = copy.deepcopy(plan.session_config)
+        operations.day_plan = plan.day_plan
+        return operations
 
     # ------------------------------------------------------------------
     # Lookup helpers
@@ -1136,13 +1165,6 @@ class Operations:
     def publish_flight_data(self, world: World) -> None:
         """End of tick: changed flight strips, MOA states and runways on the engine bus."""
         self.flight_data.publish(world, self.coordination.bus)
-
-    def all_sorties_done(self) -> bool:
-        return all(
-            sortie.status in (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE, SortieStatus.HANDED_OFF)
-            for sortie in self.sorties.values()
-            if self.is_trainee_sortie(sortie)
-        )
 
     def is_trainee_sortie(self, sortie: Sortie) -> bool:
         """

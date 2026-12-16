@@ -21,6 +21,7 @@ from operations.sortie import SortieStatus
 from runtime.world import World
 from scenario.base_scenario import BaseScenario
 from scenario.scenario_result import ScenarioResult
+from scenario.session_plan import SessionPlan
 from scenario.sortie_generator import generate_day_plan, session_sorties
 from scenario.sortie_plan import DIFFICULTIES, WAOSessionConfig
 from scenario.traffic_generator import generate_civil
@@ -48,8 +49,11 @@ class WAOTrainingScenario(BaseScenario):
     _world_time: float = field(default=0.0, init=False)
     # what the trainee / AI perceives (runtime.observation_model)
     observation_model: object | None = field(default=None, init=False)
-    # sim.encounters.EncounterInjector of the session (simulator side; set by build_operations)
+    # sim.encounters.EncounterInjector of the session (simulator side; set by build_plan)
     encounters: object | None = field(default=None, init=False)
+    # the session's plan (initialize), and the simulator's operations built from it (bind_simulator)
+    plan: SessionPlan | None = field(default=None, init=False, repr=False, compare=False)
+    simulated: object | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def position(self) -> str:
@@ -59,7 +63,7 @@ class WAOTrainingScenario(BaseScenario):
     def time_limit_s(self) -> float:
         return self.config.duration_s
 
-    def build_operations(self) -> Operations:
+    def build_plan(self) -> SessionPlan:
         cfg = self.config
         rng = random.Random(f"{cfg.position}/{cfg.difficulty}/{cfg.seed}")
         airspace = build_airspace(WAO_MOA_POOLS[cfg.position], test_areas=TEST_AREAS.get(cfg.position))
@@ -87,27 +91,30 @@ class WAOTrainingScenario(BaseScenario):
                 round(rng.uniform(4.0, 16.0)),
             )
 
-        operations = Operations(
-            airspace=airspace,
-            sorties=sorties,
-            trainee_position=cfg.position,
-            civil_flights=civil,
-            seed=cfg.seed,
-            config=OperationsConfig(reservation_lead_s=RESERVATION_LEAD_S),
-            winds=winds,
-            adsb_routes=getattr(self.live_traffic, "routes", None),
-        )
-        operations.clock_offset_s = cfg.start_clock_s
         self.encounters = None
         if cfg.encounters:
             from sim.encounters import EncounterInjector
 
             self.encounters = EncounterInjector(seed=f"{cfg.position}/{cfg.seed}", **(cfg.encounter_params or {}))
-        operations.session_config = cfg.to_record(wao.base_ids, plan)
+        session_config = cfg.to_record(wao.base_ids, plan)
         if self.encounters is not None:
-            operations.session_config["encounter_params"] = self.encounters.params()
-        operations.day_plan = plan
-        return operations
+            session_config["encounter_params"] = self.encounters.params()
+        sites = getattr(self.observation_model, "sites", None)
+        if sites:
+            # recorded with the session: a replay sees the same radars
+            session_config["radar_sites"] = [site.to_record() for site in sites]
+        return SessionPlan(
+            airspace=airspace,
+            trainee_position=cfg.position,
+            sorties=tuple(sorties),
+            civil_flights=tuple(civil),
+            seed=cfg.seed,
+            config=OperationsConfig(reservation_lead_s=RESERVATION_LEAD_S),
+            winds=winds,
+            clock_offset_s=cfg.start_clock_s,
+            session_config=session_config,
+            day_plan=plan,
+        )
 
     # ------------------------------------------------------------------
 
@@ -119,42 +126,46 @@ class WAOTrainingScenario(BaseScenario):
         self.observation_model = make_observation_model(
             self.config.observation, seed=self.config.seed, radar_sites=self.config.radar_sites,
         )
-        operations = self.build_operations()
-        sites = getattr(self.observation_model, "sites", None)
-        if sites and operations.session_config is not None:
-            # recorded with the session: a replay sees the same radars
-            operations.session_config["radar_sites"] = [site.to_record() for site in sites]
+        # the session's plan: the core is built from it here, the simulator's side from the same plan
+        # (sim.engine.SimulatorEngine.bind_operations, phase 0-6c4a)
+        self.plan = self.build_plan()
+        operations = Operations.from_plan(self.plan, adsb_routes=getattr(self.live_traffic, "routes", None))
         world.operations = operations
         operations.initialize(world)
 
     def update(self, world: World, simulation_time: float) -> None:
         self._world_time = simulation_time
 
+    def bind_simulator(self, operations) -> None:
+        self.simulated = operations
+
     def reset(self, world: World) -> None:
         self._world_time = 0.0
         world.operations = None
+        self.simulated = None
 
     def completed(self, world: World) -> bool:
-        operations = world.operations
-        if operations is None:
+        if self.simulated is None:
             return False
         return self._world_time >= self.config.duration_s
 
     def result(self, world: World) -> ScenarioResult:
-        operations = world.operations
-        if operations is None:
+        simulated = self.simulated
+        if simulated is None:
             return ScenarioResult(completed=False, success=False, reason="not loaded")
         completed = self.completed(world)
+        # the sorties' phase as the simulator's copy of the core's state shows it (phase 0-6c4a)
+        status = simulated.core.sortie_status
         mine = [
-            s for s in operations.sorties.values()
-            if operations.is_trainee_sortie(s) and s.takeoff_time <= self._world_time
+            s for s in simulated.script.sorties.values()
+            if simulated.is_trainee_sortie(s) and s.takeoff_time <= self._world_time
         ]
         done = (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE, SortieStatus.HANDED_OFF)
-        handed = sum(1 for s in mine if s.status in done)
+        handed = sum(1 for s in mine if status(s.callsign) in done)
         # airborne for more than 30 min without reaching weapons control
         overdue = sum(
             1 for s in mine
-            if s.status not in done
+            if status(s.callsign) not in done
             and self._world_time - s.takeoff_time > (3600.0 if s.kind == "TRANSIT" else 1800.0)
         )
         return ScenarioResult(

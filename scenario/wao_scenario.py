@@ -12,6 +12,7 @@ from operations.sortie import Sortie, SortieStatus
 from runtime.world import World
 from scenario.base_scenario import BaseScenario
 from scenario.scenario_result import ScenarioResult
+from scenario.session_plan import SessionPlan
 
 
 def route_waypoints(chart, route_id: str, start: str, end: str) -> list[Waypoint]:
@@ -69,12 +70,15 @@ class WAOScenario(BaseScenario):
     # radar network's picture (RADAR_NET, phase 0-6b4b: the IDEAL default is retired)
     radar_sites: list | None = None
     observation_model: object | None = field(default=None, init=False)
-    # sim.encounters.EncounterInjector of the session (simulator side; set by DrillScenario.build_operations, None here)
+    # sim.encounters.EncounterInjector of the session (simulator side; set by DrillScenario.build_plan, None here)
     encounters: object | None = field(default=None, init=False)
+    # the session's plan (initialize), and the simulator's operations built from it (bind_simulator)
+    plan: SessionPlan | None = field(default=None, init=False, repr=False, compare=False)
+    simulated: object | None = field(default=None, init=False, repr=False, compare=False)
     grants_authority_on_spawn = False
     _world_time: float = field(default=0.0, init=False)
 
-    def build_operations(self) -> Operations:
+    def build_plan(self) -> SessionPlan:
         rng = random.Random(self.seed)
         jitter = lambda spread: rng.uniform(-spread, spread)  # noqa: E731
 
@@ -172,15 +176,19 @@ class WAOScenario(BaseScenario):
                 base_id, SurfaceWind(300.0 + jitter(40), 8.0 + rng.uniform(0, 10))
             )
 
-        return Operations(
+        return SessionPlan(
             airspace=airspace,
-            sorties=sorties,
             trainee_position=self.position,
-            civil_flights=civil,
-            delays=delays,
+            sorties=tuple(sorties),
+            civil_flights=tuple(civil),
+            delays=tuple(delays),
             seed=self.seed,
             winds=winds,
-            adsb_routes=getattr(self.live_traffic, "routes", None),
+            # recorded with the session: a replay sees the same radars (and tells it from an IDEAL log)
+            session_config={
+                "observation": "RADAR_NET",
+                "radar_sites": [site.to_record() for site in getattr(self.observation_model, "sites", ())],
+            },
         )
 
     # ------------------------------------------------------------------
@@ -192,46 +200,53 @@ class WAOScenario(BaseScenario):
             from runtime.observation_model import make_observation_model
 
             self.observation_model = make_observation_model("RADAR_NET", seed=self.seed, radar_sites=self.radar_sites)
-        operations = self.build_operations()
-        if operations.session_config is None:
-            # recorded with the session: a replay sees the same radars (and tells it from an IDEAL log)
-            operations.session_config = {
-                "observation": "RADAR_NET",
-                "radar_sites": [site.to_record() for site in getattr(self.observation_model, "sites", ())],
-            }
+        # the session's plan: the core is built from it here, the simulator's side from the same plan
+        # (sim.engine.SimulatorEngine.bind_operations, phase 0-6c4a)
+        self.plan = self.build_plan()
+        operations = Operations.from_plan(self.plan, adsb_routes=getattr(self.live_traffic, "routes", None))
         world.operations = operations
         operations.initialize(world)
 
     def update(self, world: World, simulation_time: float) -> None:
         self._world_time = simulation_time
 
+    def bind_simulator(self, operations) -> None:
+        self.simulated = operations
+
     def reset(self, world: World) -> None:
         self._world_time = 0.0
         world.operations = None
+        self.simulated = None
 
     def completed(self, world: World) -> bool:
-        operations = world.operations
-        if operations is None:
+        simulated = self.simulated
+        if simulated is None:
             return False
         if self._world_time >= self.time_limit_s:
             return True
-        return operations.all_sorties_done()
+        # every sortie of the trainee handed on, as the simulator's copy of the core's state shows (phase 0-6c4a)
+        done = (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE, SortieStatus.HANDED_OFF)
+        return all(
+            simulated.core.sortie_status(sortie.callsign) in done
+            for sortie in simulated.script.sorties.values()
+            if simulated.is_trainee_sortie(sortie)
+        )
 
     def result(self, world: World) -> ScenarioResult:
-        operations = world.operations
+        simulated = self.simulated
         completed = self.completed(world)
 
-        if operations is None:
+        if simulated is None:
             return ScenarioResult(completed=False, success=False, reason="not loaded")
 
         mine = [
-            s for s in operations.sorties.values()
+            s for s in simulated.script.sorties.values()
             if not s.initial_moa_occupant
-            and operations.airspace.position_for_base(s.base_id) == self.position
+            and simulated.airspace.position_for_base(s.base_id) == self.position
         ]
         handed = sum(
             1 for s in mine
-            if s.status in (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE)
+            if simulated.core.sortie_status(s.callsign) in (SortieStatus.WEAPONS_CONTROL, SortieStatus.COMPLETE)
         )
         reason = f"{handed}/{len(mine)} sorties handed to weapons control"
 

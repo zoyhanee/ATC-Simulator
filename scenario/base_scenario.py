@@ -52,6 +52,19 @@ class BaseScenario(ABC):
         """
         raise NotImplementedError
 
+    def bind_simulator(
+        self,
+        operations,
+    ) -> None:
+        """
+        The simulator's operations of the session that just started
+        (sim.operations.SimulatedOperations, built from the scenario's
+        plan): a scenario that judges its result from the flights' state
+        reads it there, the simulator's copy of the core's state (phase
+        0-6c4a): the scenario then judges the session of the engine that
+        bound it last, whatever world it is given. Nothing by default.
+        """
+
     def result(
         self,
         world: World,

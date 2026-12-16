@@ -94,7 +94,6 @@ def test_the_simulator_leaves_out_the_same_pairs_as_the_core() -> None:
 
 def test_the_day_plan_and_the_world_relations_come_from_the_simulator_side() -> None:
     """Phase 0-6b4a: the day plan is filed from the simulator's copy, the truth graph reads the core through its view."""
-    from sim.core_view import CoreView
 
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     ops = engine.world.operations
@@ -113,7 +112,7 @@ def test_the_day_plan_and_the_world_relations_come_from_the_simulator_side() -> 
     engine.set_controllers([RuleBasedWAO(ops.airspace, "WAO1")])
     for _ in range(300):
         engine.tick()
-    reads = CoreView.of(ops).reads
+    reads = engine.simulator.core_view.reads
     assert reads["flight_refs"] > 0 and reads["stca_alerts"] > 0
     source = (ROOT / "runtime" / "relationships.py").read_text(encoding="utf-8")
     truth = source[source.index("class TruthRelationships"):]
@@ -122,11 +121,10 @@ def test_the_day_plan_and_the_world_relations_come_from_the_simulator_side() -> 
 
 def test_the_simulator_reads_a_copy_and_keeps_its_own_changes() -> None:
     """Phase 0-6c2: the core's state reaches the simulator as a copy (a message, 0-6c3c2); its own changes it notes."""
-    from sim.core_view import CoreView
 
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     ops = engine.world.operations
-    core = CoreView.of(ops)
+    core = engine.simulator.core_view
 
     def sync() -> None:                             # a hand-off: the core sends its state, the simulator takes it
         engine.core.send_state(v1.CoreStatePoint.CSP_COMMANDS)
@@ -154,12 +152,11 @@ def test_the_simulator_reads_a_copy_and_keeps_its_own_changes() -> None:
 
 def test_the_core_sends_its_state_as_a_message_and_only_when_it_changed() -> None:
     """Phase 0-6c3c2: the simulator builds its copy from the core's CoreSnapshot alone; an unchanged state is short."""
-    from sim.core_view import CoreView
 
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     ops = engine.world.operations
     reader = engine.bus.reader(topics.CORE_STATE)
-    core = CoreView.of(ops)
+    core = engine.simulator.core_view
     free = next(m for m in core.moa_ids() if core.moa_status(m).occupant is None and core.moa_status(m).active)
 
     engine.core.send_state(v1.CoreStatePoint.CSP_OPERATIONS)    # the state after the session start
@@ -345,3 +342,51 @@ def test_earlier_engine_attributes_reach_their_side() -> None:
     assert engine.command_queue is engine.core.command_queue
     assert engine.last_conflicts is engine.simulator.last_conflicts
     assert engine.result().final_score is None
+
+
+def test_both_sides_are_built_from_the_session_plan_and_the_result_reads_the_copy() -> None:
+    """Phase 0-6c4a: the core and the simulator each build their side from the scenario's plan, not from each other."""
+    from operations.sortie import SortieStatus
+
+    scenario = WAOScenario(seed=7)
+    engine = SimulationEngine(world=World(), scenario=scenario)
+    ops, simulated = engine.world.operations, engine.simulator.operations
+    plan = scenario.plan
+    assert simulated.plan is plan and scenario.simulated is simulated
+    assert list(simulated.script.sorties) == [s.callsign for s in plan.sorties] == list(ops.sorties)
+    # the core changes its own copies; the plan stays as built
+    callsign = next(iter(ops.sorties))
+    assert all(ops.sorties[s.callsign] is not s for s in plan.sorties)
+    ops.sorties[callsign].planned_moa = "MOA TEST"
+    assert next(s for s in plan.sorties if s.callsign == callsign).planned_moa != "MOA TEST"
+    # nothing on the simulator's side reads the core's object
+    for path in ("sim/engine.py", "sim/operations.py", "sim/pilot.py", "sim/core_view.py"):
+        assert "world.operations" not in (ROOT / path).read_text(encoding="utf-8"), path
+    source = (ROOT / "runtime" / "relationships.py").read_text(encoding="utf-8")
+    assert "world.operations" not in source[source.index("class TruthRelationships"):]
+    for path in ("scenario/wao_scenario.py", "scenario/wao_training_scenario.py"):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        assert ".sorties.values()" not in text.replace("script.sorties.values()", ""), path
+
+    # the result: the trainee's sorties as the simulator's copy of the core's state shows them
+    mine = [s.callsign for s in simulated.script.sorties.values()
+            if not s.initial_moa_occupant and simulated.airspace.position_for_base(s.base_id) == "WAO1"]
+    assert scenario.result(engine.world).reason == f"0/{len(mine)} sorties handed to weapons control"
+    for name in mine:
+        ops.sorties[name].status = SortieStatus.COMPLETE
+    assert scenario.result(engine.world).reason.startswith("0/")        # not until the core sends its state
+    engine.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
+    engine.simulator.take_core_state()
+    assert scenario.result(engine.world).reason == f"{len(mine)}/{len(mine)} sorties handed to weapons control"
+    assert scenario.completed(engine.world)
+
+
+def test_a_session_plan_names_each_sortie_once() -> None:
+    """Phase 0-6c4a: the core keeps the sorties by callsign and the script lists them, so a plan names each once."""
+    from operations.sortie import Sortie
+    from scenario.session_plan import SessionPlan
+
+    sortie = Sortie(callsign="FALCON01", base_id="SUWON", aircraft_type="F5E", formation_size=2,
+                    planned_moa="MOA 88", takeoff_time=60.0, mission_duration_s=2400.0)
+    with pytest.raises(ValueError, match="twice"):
+        SessionPlan(airspace=None, trainee_position="WAO1", sorties=(sortie, sortie))

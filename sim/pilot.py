@@ -15,6 +15,8 @@ aircraft a clearance names by the core's callsign of the flight
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from bus import v1
 from knowledge.geodesy import initial_bearing_deg
 from knowledge.location import Location
@@ -125,15 +127,18 @@ class FlyingAircraft:
     so (sim.core_view.CoreView, the FlightStrip's callsign; an aircraft the
     core has no callsign for goes by its id's first 8 hex digits). Without
     an operational core (engine unit tests) its own callsign (T9). The
-    first one on a duplicate.
+    first one on a duplicate. `core_view`: the simulator's copy of the
+    core's state now (sim.engine.SimulatorEngine.core_view; None without
+    a session's operations).
     """
 
-    def __init__(self, world):
+    def __init__(self, world, core_view: Callable[[], CoreView | None]):
         self.world = world
+        self.core_view = core_view
 
     def __call__(self, callsign: str):
         world = self.world
-        core = CoreView.of(world.operations) if world.operations is not None else None
+        core = self.core_view()
         for aircraft in world.aircraft():
             named = core.callsign(aircraft.id) if core is not None else aircraft.callsign
             if (named or str(aircraft.id)[:8]) == callsign:
