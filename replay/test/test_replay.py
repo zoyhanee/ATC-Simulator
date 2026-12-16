@@ -101,6 +101,80 @@ def test_human_commands_and_instructor_inputs_replay(tmp_path) -> None:
     assert report.commands_replayed == sum(1 for e in log if e["kind"].startswith("COMMAND_") and e["kind"] in ("COMMAND_EXECUTED", "COMMAND_REJECTED"))
 
 
+def test_the_core_inputs_are_fed_from_the_core_alone(tmp_path) -> None:
+    """
+    Phase 0-6c5n (user decision "코어 쪽에서 직접"): the recorded staffing,
+    decisions and commands go into the core by the replay's core feed,
+    which reads only the core engine (a core process of its own has no
+    simulator); the session still replays exactly.
+    """
+
+    path = tmp_path / "ai.jsonl"
+    cfg = WAOSessionConfig(position="WAO1", start_clock_s=10 * H, duration_s=900, seed=3)
+    record(path, WAOTrainingScenario(config=cfg))
+    session = ReplaySession(str(path))
+    feed_before_tick = session.feed.before_tick
+    seen = set()
+
+    class CoreOnly:
+        """The core engine's parts the feed may use; anything else fails the test."""
+
+        def __init__(self, core) -> None:
+            self._core = core
+
+        def __getattr__(self, name):
+            assert name in ("world", "scheduled_staffing", "submit_decision", "submit_command"), name
+            seen.add(name)
+            return getattr(self._core, name)
+
+    def core_only(core, tick):
+        assert not list(core.world.aircraft())          # the session's core has no simulated aircraft
+        feed_before_tick(CoreOnly(core), tick)
+
+    session.feed.before_tick = core_only
+    report = session.verify()
+    assert report.ok, report
+    assert report.commands_replayed > 0 and {"submit_decision", "submit_command"} <= seen
+
+
+def test_a_command_on_live_traffic_replays_on_the_same_flight(tmp_path) -> None:
+    """
+    Phase 0-6c5n: the core feed finds a live ADS-B flight by its callsign
+    among the core's ADS-B flights (its id is the address's, not a planned one).
+    """
+
+    from sim.live_traffic import LiveTrafficManager
+    from traffic.feed import ScheduledFeed
+    from traffic.test.test_live_traffic import SAMPLE, FakeProvider
+
+    class LiveFeed(ScheduledFeed):
+        live = True
+
+    path = tmp_path / "live.jsonl"
+    manager = LiveTrafficManager(LiveFeed(FakeProvider([SAMPLE]), interval_s=10.0), clock=lambda: 1000.0)
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(live_traffic=manager))
+    engine.recorder = SessionRecorder(str(path), scenario="WAO1", seed=7, position="WAO1", controller="HUMAN",
+                                      metadata={"civil_traffic": "LIVE", "session": engine.operations.session_config})
+    for _ in range(30):
+        if engine.time == 15:
+            flight = next(f for f in engine.operations.adsb if f.callsign == "QTR807")
+            command = SetIdentityCommand(aircraft_id=flight.flight_id, code="F", issuer="WAO1")
+            command.origin = "HUMAN"
+            engine.submit_command(command)
+        engine.tick()
+    engine.recorder.close(engine.result())
+    recorded = [(e["kind"], e["data"].get("callsign"), e["data"].get("aircraft_id"))
+                for e in events(path) if e["kind"].startswith("COMMAND_")]
+    assert recorded[0][:2] == ("COMMAND_EXECUTED", "QTR807")
+
+    session = ReplaySession(str(path))
+    replayed = []
+    session.run(on_step=lambda _, result: replayed.extend(
+        (e.kind, e.data.get("callsign"), e.data.get("aircraft_id"))
+        for e in result.events if getattr(e, "kind", "").startswith("COMMAND_")))
+    assert replayed == recorded and session.commands_replayed >= 1
+
+
 def test_scripted_scenario_replays(tmp_path) -> None:
     path = tmp_path / "script.jsonl"
     record(path, WAOScenario(seed=7), name="WAO1-SCRIPT")

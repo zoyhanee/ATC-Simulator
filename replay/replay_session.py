@@ -16,6 +16,14 @@ ticks (no controllers run) and steps the deterministic simulation;
 every other event, radar sweep and checkpoint is reproduced. verify()
 compares the replay with the recorded radar sweeps and checkpoints.
 
+The inputs go to the side that takes them live (phase 0-6c5n, user
+decision 2026-12-17 "코어 쪽에서 직접"): the instructor's runway and wind
+through the simulator (as a simulator host sends them), the recorded
+staffing, decisions and commands straight into the core by
+`CoreInputFeed`, which reads them from the log itself. Once the core
+runs as a process of its own, that process runs the feed with the log
+and the simulator process replays the instructor and the live traffic.
+
     session = ReplaySession("logs/session_WAO1_....jsonl")
     engine = session.run(until_time=1800)      # state at T+30 min
     report = session.verify()
@@ -80,6 +88,93 @@ class ReplayReport:
         )
 
 
+class CoreInputFeed:
+    """
+    The core's side of a replay (phase 0-6c5n): the recorded staffing,
+    decisions and commands, read from the log's events and put into the
+    core engine at their ticks, as the consoles' and agents' inputs were
+    taken live. It reads only the core's own state (its operations and
+    world) to rebuild the commands, so it can run in a core process of its own.
+    """
+
+    def __init__(self, events: list[dict]) -> None:
+        # by the tick they are applied before
+        self.commands: dict[int, list[dict]] = {}
+        self.decisions: dict[int, list[dict]] = {}
+        self.staffing: dict[int, list[dict]] = {}
+        for event in events:
+            if event["kind"] == "DECISION_MADE":
+                self.decisions.setdefault(event["tick"] - 1, []).append(event)
+            elif event["kind"] == "CONTROLLER_STAFFED":
+                self.staffing.setdefault(event["tick"] - 1, []).append(event)
+            elif event["kind"] in COMMAND_EVENTS and event["data"].get("command") in COMMANDS:
+                self.commands.setdefault(event["tick"] - 1, []).append(event)
+        self.commands_replayed = 0
+
+    def before_tick(self, core, tick: int) -> None:
+        """The core's inputs due before `tick` (runtime.core_engine.CoreEngine)."""
+        for record in self.staffing.get(tick, []):
+            core.scheduled_staffing.append((record["data"]["position"], record["data"]["agent"]))
+        for record in self.decisions.get(tick, []):
+            from runtime.decision import Decision
+
+            core.submit_decision(Decision.from_data(record["data"], record["tick"], record["time"]))
+        for record in self.commands.get(tick, []):
+            core.submit_command(self._command(core, record))
+            self.commands_replayed += 1
+
+    @staticmethod
+    def _aircraft_id(core, callsign: str):
+        # a run without flight plans shares the simulated world with its core (engine-level use: the
+        # replay builds only sessions, whose core has a world of its own without aircraft)
+        for aircraft in core.world.aircraft():
+            if aircraft.callsign == callsign:
+                return aircraft.id
+        operations = core.world.operations
+        if operations is None:
+            return None
+        planned = operations.aircraft_id_for(callsign)
+        if operations.flight_known(planned):
+            return planned
+        # live traffic: the core's ADS-B flight with that callsign (its id is the address's, not a planned one)
+        for flight in operations.adsb:
+            if flight.callsign == callsign:
+                return flight.flight_id
+        return planned
+
+    def _command(self, core, record: dict):
+        data = record["data"]
+        cls = COMMANDS[data["command"]]
+        params = dict(data.get("params") or {})
+        for key in ("fix",):
+            value = params.get(key)
+            if isinstance(value, dict):
+                params[key] = Waypoint(identifier=value["identifier"], location=Location(value["lat"], value["lon"]))
+            elif isinstance(value, str):
+                params[key] = self._fix_by_name(core, value)
+        command = cls(aircraft_id=self._aircraft_id(core, data.get("callsign") or record.get("target")),
+                      issuer=record.get("source"), **params)
+        command.origin = data.get("origin")
+        if data.get("decision"):
+            command.decision_id = data["decision"]
+        return command
+
+    @staticmethod
+    def _fix_by_name(core, identifier: str) -> Waypoint:
+        # the core's airspace: built from the session's plan (CoreEngine.open_session)
+        operations = core.world.operations
+        if operations is not None:
+            airspace = operations.airspace
+            for moa in airspace.moas.values():
+                for fix in (moa.entry, moa.holding_fix):
+                    if fix.identifier == identifier:
+                        return fix
+            for base in airspace.bases.values():
+                if identifier in (base.icao, base.identifier):
+                    return Waypoint(identifier=identifier, location=base.location)
+        raise ValueError(f"cannot rebuild fix {identifier} (log schema 1.0)")
+
+
 class ReplaySession:
     def __init__(self, path: str) -> None:
         self.path = path
@@ -102,22 +197,17 @@ class ReplaySession:
                     self.checkpoints.append(record)
                 elif kind == "footer":
                     self.footer = record
-        # inputs by the tick they are applied before
-        self.commands: dict[int, list[dict]] = {}
+        # the simulator's inputs by the tick they are applied before; the core's are the feed's
         self.instructor: dict[int, list[dict]] = {}
-        self.decisions: dict[int, list[dict]] = {}
-        self.staffing: dict[int, list[dict]] = {}
         for event in self.events:
-            if event["kind"] == "DECISION_MADE":
-                self.decisions.setdefault(event["tick"] - 1, []).append(event)
-            elif event["kind"] == "CONTROLLER_STAFFED":
-                self.staffing.setdefault(event["tick"] - 1, []).append(event)
-            elif event["kind"] in COMMAND_EVENTS and event["data"].get("command") in COMMANDS:
-                self.commands.setdefault(event["tick"] - 1, []).append(event)
-            elif event.get("source") == "INSTRUCTOR" and event["kind"] in ("ACTIVE_RUNWAY_CHANGED", "WIND_CHANGED"):
+            if event.get("source") == "INSTRUCTOR" and event["kind"] in ("ACTIVE_RUNWAY_CHANGED", "WIND_CHANGED"):
                 self.instructor.setdefault(event["tick"], []).append(event)
+        self.feed = CoreInputFeed(self.events)
         self.engine: SimulationEngine | None = None
-        self.commands_replayed = 0
+
+    @property
+    def commands_replayed(self) -> int:
+        return self.feed.commands_replayed
 
     # -- building ---------------------------------------------------------
 
@@ -191,53 +281,15 @@ class ReplaySession:
         self.engine.auto_staffing = False     # recorded CONTROLLER_STAFFED
         # sessions recorded before scoring could be switched off were scored
         self.engine.scoring_enabled = bool((self.header.get("metadata") or {}).get("scoring", True))
-        self.commands_replayed = 0
+        self.feed.commands_replayed = 0
         return self.engine
 
     # -- stepping ---------------------------------------------------------
 
-    def _aircraft_id(self, engine, callsign: str):
-        for aircraft in engine.world.aircraft():
-            if aircraft.callsign == callsign:
-                return aircraft.id
-        operations = engine.operations
-        if operations is not None:
-            return operations.aircraft_id_for(callsign)
-        return None
-
-    def _command(self, engine, record: dict):
-        data = record["data"]
-        cls = COMMANDS[data["command"]]
-        params = dict(data.get("params") or {})
-        for key in ("fix",):
-            value = params.get(key)
-            if isinstance(value, dict):
-                params[key] = Waypoint(identifier=value["identifier"], location=Location(value["lat"], value["lon"]))
-            elif isinstance(value, str):
-                params[key] = self._fix_by_name(engine, value)
-        command = cls(aircraft_id=self._aircraft_id(engine, data.get("callsign") or record.get("target")),
-                      issuer=record.get("source"), **params)
-        command.origin = data.get("origin")
-        if data.get("decision"):
-            command.decision_id = data["decision"]
-        return command
-
-    @staticmethod
-    def _fix_by_name(engine, identifier: str) -> Waypoint:
-        plan = getattr(engine.scenario, "plan", None)
-        if plan is not None:
-            for moa in plan.airspace.moas.values():
-                for fix in (moa.entry, moa.holding_fix):
-                    if fix.identifier == identifier:
-                        return fix
-            for base in plan.airspace.bases.values():
-                if identifier in (base.icao, base.identifier):
-                    return Waypoint(identifier=identifier, location=base.location)
-        raise ValueError(f"cannot rebuild fix {identifier} (log schema 1.0)")
-
     def before_tick(self, engine) -> None:
         """
-        Apply the recorded inputs due before the next tick.
+        Apply the recorded inputs due before the next tick: the instructor's
+        through the simulator, then the core's by the feed (phase 0-6c5n).
         """
 
         tick = engine.clock.tick
@@ -250,15 +302,7 @@ class ReplaySession:
             else:
                 simulated.instructor_runway(engine.world, data["base"], data["active"] if data.get("manual") else None)
             engine.take_between_ticks()
-        for record in self.staffing.get(tick, []):
-            engine.scheduled_staffing.append((record["data"]["position"], record["data"]["agent"]))
-        for record in self.decisions.get(tick, []):
-            from runtime.decision import Decision
-
-            engine.submit_decision(Decision.from_data(record["data"], record["tick"], record["time"]))
-        for record in self.commands.get(tick, []):
-            engine.submit_command(self._command(engine, record))
-            self.commands_replayed += 1
+        self.feed.before_tick(engine.core, tick)
 
     def step(self):
         engine = self.engine or self.build_engine()
