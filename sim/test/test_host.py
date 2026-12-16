@@ -194,7 +194,7 @@ def test_the_host_runs_the_session_as_the_engine_alone_does() -> None:
         while host.step():
             pass
         engine = SimulationEngine(world=World(), scenario=DrillScenario(drill="CONFLICT"))
-        ops = engine.world.operations
+        ops = engine.operations
         engine.set_controllers([RuleBasedWAO(ops.airspace, ops.trainee_position)])
         while not engine.is_finished():
             engine.tick()
@@ -209,7 +209,7 @@ def test_a_session_setup_round_trips_with_its_day_plan() -> None:
 
     config = WAOSessionConfig(position="WAO2", difficulty="SURGE", seed=11, daily_sorties={"SEOSAN": 40.0})
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=config))
-    plan = engine.world.operations.day_plan
+    plan = engine.operations.day_plan
     config.day_plan = plan
     assert plan is not None
     plan.confirmed = True

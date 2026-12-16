@@ -71,7 +71,7 @@ def _civil(world, ops, lat, lon, heading=270.0):
 def test_identity_follows_the_aircraft_across_the_adiz_boundary() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     engine.observation_model = PerfectObservationModel()     # aircraft without flight plans: a truth picture (test only)
-    world, ops = engine.world, engine.world.operations
+    world, ops = engine.world, engine.operations
     # in JADIZ just east of the KADIZ line (36.0N 130.5E - 37.28N 133E), westbound
     aircraft = _civil(world, ops, 36.3, 131.5)
     # the core re-identifies the civil flights it has a plan for, at their system track (phase 0-3d)
@@ -89,7 +89,7 @@ def test_identity_follows_the_aircraft_across_the_adiz_boundary() -> None:
 def test_manual_identity_is_kept_until_auto() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     engine.observation_model = PerfectObservationModel()     # aircraft without flight plans: a truth picture (test only)
-    world, ops = engine.world, engine.world.operations
+    world, ops = engine.world, engine.operations
     aircraft = _civil(world, ops, 37.0, 127.0)
     ops.civil_flights.append(CivilFlight(aircraft.callsign, "A320", 0.0, [], 33000.0, 480.0,
                                          spawned=True, aircraft_id=aircraft.id))
@@ -107,7 +107,7 @@ def test_manual_identity_is_kept_until_auto() -> None:
 def test_auto_identification_after_a_manual_id_uses_the_system_track() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     engine.observation_model = PerfectObservationModel()     # aircraft without flight plans: a truth picture (test only)
-    world, ops = engine.world, engine.world.operations
+    world, ops = engine.world, engine.operations
     aircraft = _civil(world, ops, 37.0, 127.0)
     ops.civil_flights.append(CivilFlight(aircraft.callsign, "A320", 0.0, [], 33000.0, 480.0,
                                          spawned=True, aircraft_id=aircraft.id))
@@ -123,7 +123,7 @@ def test_auto_identification_after_a_manual_id_uses_the_system_track() -> None:
 def test_a_flight_the_core_does_not_know_keeps_its_identity_on_auto() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     engine.observation_model = PerfectObservationModel()     # aircraft without flight plans: a truth picture (test only)
-    world, ops = engine.world, engine.world.operations
+    world, ops = engine.world, engine.operations
     aircraft = _civil(world, ops, 36.3, 131.5)                  # in JADIZ; no flight plan, no ADS-B flight
     for _ in range(20):
         engine.tick()

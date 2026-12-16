@@ -12,10 +12,11 @@ by deterministic replay; the events that change each relationship are
 listed in docs/ontology/02.
 
 Two graphs (phase 0-6b2, docs/architecture/21 T18), one per part of the
-session record: world.relationships (CoreRelationships) holds what the
-operational core knows - the structural relationships, staffing and the
+session record, each kept in its side's World (phase 0-6c5b: the core's
+world and the simulated world in a session): relationships
+(CoreRelationships) holds what the operational core knows - the structural relationships, staffing and the
 flights' plans, MOAs, commits, pilots, aircraft and controlling
-positions; world.truth_relationships (TruthRelationships) holds what
+positions; truth_relationships (TruthRelationships) holds what
 only the simulated world shows - locatedIn, holdsAt, navigatesTo,
 follows / Route contains and conflictsWith. Their keys never overlap,
 so the session log's relationships are the two record lists joined in

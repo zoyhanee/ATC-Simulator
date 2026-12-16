@@ -62,7 +62,7 @@ def test_system_track_batch_crosses_the_bus() -> None:
 def test_session_tracks_are_correlated_with_their_flight_plans() -> None:
     cfg = WAOSessionConfig(position="WAO6", difficulty="HARD", start_clock_s=13 * 3600, duration_s=900, seed=3)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=cfg))
-    ops = engine.world.operations
+    ops = engine.operations
     reader = engine.bus.reader(topics.SYSTEM_TRACKS)
     while not engine.is_finished():
         engine.tick()

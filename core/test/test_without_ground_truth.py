@@ -75,7 +75,7 @@ def test_stca_alerts_a_pair_already_in_loss_of_separation() -> None:
     b = fighter(36.0, 127.03, 270.0)                         # about 1.5 NM apart, same level
     for aircraft in (a, b):
         engine.world.add_entity(aircraft)
-        engine.world.operations.handoff.assign(aircraft.id, "ACC")
+        engine.operations.handoff.assign(aircraft.id, "ACC")
     step = engine.tick()
     pair = frozenset((a.id, b.id))
     assert any(frozenset((c.first_aircraft_id, c.second_aircraft_id)) == pair for c in step.conflicts)
@@ -121,7 +121,7 @@ def test_the_ai_does_not_move_a_sortie_back_and_forth_between_moas() -> None:
     )
     scenario, _name = make_scenario(args, 1)
     engine = SimulationEngine(world=World(), scenario=scenario)
-    operations = engine.world.operations
+    operations = engine.operations
     engine.set_controllers([RuleBasedWAO(operations.airspace, operations.trainee_position)])
     left: dict[str, set] = {}
     while not engine.is_finished():

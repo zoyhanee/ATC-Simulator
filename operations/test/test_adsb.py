@@ -28,7 +28,7 @@ KADIZ = (36.5, 127.5)        # inside the KADIZ only
 def ops():
     engine = SimulationEngine(world=World(), scenario=WAOScenario())
     engine.tick()
-    return engine.world.operations, engine.world
+    return engine.operations, engine.world
 
 
 def report(ops, world, hex_id="71c011", callsign="KAL1201", at=KADIZ, registration="HL8011", age=0.0):

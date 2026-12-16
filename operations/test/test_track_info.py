@@ -19,7 +19,7 @@ from scenario.wao_scenario import WAOScenario
 
 def _airborne():
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     while not any(ops.sortie_for(a.id) is not None for a in engine.world.aircraft()):
         engine.tick()
     for _ in range(30):
@@ -50,7 +50,7 @@ def test_strips_go_to_the_flights_the_core_manages_only() -> None:
                      state=AircraftState(location=Location(36.0, 128.0, 20000.0)))
     engine.world.add_entity(stray)
     reader = engine.bus.reader(topics.FLIGHT_STRIPS)
-    ops.publish_flight_data(engine.world)
+    ops.publish_flight_data(engine.core_world)
     callsigns = {strip.callsign for strip in reader.take()}
     assert ops.callsign_for(aircraft.id) in callsigns and "STRAY1" not in callsigns
     assert ops.track_info(stray.id) is None

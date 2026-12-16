@@ -81,7 +81,7 @@ def test_a_reassignment_is_one_decision_and_three_commands(started) -> None:
     engine.tick()
     picture.update()
     results.take()
-    moa = next(m for m in engine.world.operations.airspace.moas.values()
+    moa = next(m for m in engine.operations.airspace.moas.values()
                if m.identifier != picture.strip_of(callsign).assigned_moa)
     console.send([
         control.reassign_moa(callsign, moa.identifier, reason="trainee decision"),
@@ -125,7 +125,7 @@ def test_an_outside_input_that_comes_during_a_tick_waits_for_the_next(started) -
     console.send([control.accept_handoff(callsign)])
     boundary = engine.core.control
     from commands.heading_command import HeadingCommand
-    aircraft_id = engine.world.operations.flight_id_of(callsign)
+    aircraft_id = engine.operations.flight_id_of(callsign)
     queued = HeadingCommand(aircraft_id=aircraft_id, heading=90.0, issuer="WAO1")
     decoded = boundary.receive(queued)                  # the core's own input comes back, the console's waits
     assert decoded is not queued and boundary.stats["unencodable"] == 0
@@ -184,7 +184,7 @@ def test_the_console_goes_before_the_ai(started) -> None:
     from controller.rule_based_wao import RuleBasedWAO
 
     engine, picture, console, callsign, _ = started
-    ops = engine.world.operations
+    ops = engine.operations
     engine.set_controllers([RuleBasedWAO(ops.airspace, ops.trainee_position)])
     for _ in range(600):
         console.send([control.heading(callsign, 90.0)])

@@ -35,7 +35,7 @@ def engine() -> SimulationEngine:
 
 def test_a_filed_civil_plan_becomes_a_core_flight_plan_and_flies() -> None:
     eng = engine()
-    ops = eng.world.operations
+    ops = eng.operations
     before = len(ops.civil_flights)
     eng.bus.publish(topics.FLIGHT_PLAN_FILED, plan())
     while ops.now < 31.0:
@@ -55,7 +55,7 @@ def test_the_simulator_allocates_the_ssr_codes_and_the_core_takes_the_filed_one(
     code, and the transponder of the flight replies with it.
     """
     eng = engine()
-    ops, script = eng.world.operations, eng.simulator.operations.script
+    ops, script = eng.operations, eng.simulator.operations.script
     planned = {s.callsign: s.ssr_code for s in script.sorties.values()}
     planned |= {f.callsign: f.ssr_code for f in script.civil_flights}
     assert planned and planned == {callsign: ops.ssr.code_of(callsign) for callsign in planned}
@@ -74,7 +74,7 @@ def test_the_simulator_allocates_the_ssr_codes_and_the_core_takes_the_filed_one(
 
 def test_a_code_either_side_cannot_take_is_replaced_by_the_same_code_on_both() -> None:
     eng = engine()
-    ops, script = eng.world.operations, eng.simulator.operations.script
+    ops, script = eng.operations, eng.simulator.operations.script
     taken = next(iter(ops.ssr.by_code))
     eng.bus.publish(topics.FLIGHT_PLAN_FILED, plan(ssr_code=taken))                     # another flight's
     eng.bus.publish(topics.FLIGHT_PLAN_FILED, plan("ENC02", ssr_code=0o7700))           # emergency, never given
@@ -90,7 +90,7 @@ def test_a_code_either_side_cannot_take_is_replaced_by_the_same_code_on_both() -
 
 def test_a_plan_the_core_cannot_clear_or_already_has_is_not_filed() -> None:
     eng = engine()
-    ops = eng.world.operations
+    ops = eng.operations
     before = len(ops.civil_flights)
     bus = eng.bus
     bus.publish(topics.FLIGHT_PLAN_FILED, plan("ENC01"))
@@ -105,7 +105,7 @@ def test_a_plan_the_core_cannot_clear_or_already_has_is_not_filed() -> None:
 
 def test_plans_are_filed_in_order_and_a_refiled_callsign_is_ignored() -> None:
     eng = engine()
-    ops, script = eng.world.operations, eng.simulator.operations.script
+    ops, script = eng.operations, eng.simulator.operations.script
     before, planned = len(ops.civil_flights), len(script.civil_flights)
     bus = eng.bus
     bus.publish(topics.FLIGHT_PLAN_FILED, plan("ENC02"))
@@ -128,7 +128,7 @@ def test_an_encounter_reaches_the_core_at_its_step_and_is_counted_by_the_lockste
 
     assert topics.FLIGHT_PLAN_FILED not in topics.LATCHED and QOS_TABLE[topics.FLIGHT_PLAN_FILED][3] is False
     eng = engine()
-    ops, simulated = eng.world.operations, eng.simulator.operations
+    ops, simulated = eng.operations, eng.simulator.operations
     simulated.encounters = EncounterInjector(seed="test")
     filed = plan("ENC01", takeoff_time_s=ops.now)
     seen: list = []
@@ -157,7 +157,7 @@ def test_an_encounter_reaches_the_core_at_its_step_and_is_counted_by_the_lockste
 
 def test_plans_filed_in_a_session_are_not_filed_again_after_a_reset() -> None:
     eng = engine()
-    ops = eng.world.operations
+    ops = eng.operations
     eng.simulator.operations.encounters = EncounterInjector(seed="test")   # the simulator files it
     console = eng.bus.reader(topics.DAY_PLAN)                              # an open console's copy
     eng.simulator.operations.encounters.file(eng.simulator.operations, plan("ENC01"))
@@ -167,4 +167,4 @@ def test_plans_filed_in_a_session_are_not_filed_again_after_a_reset() -> None:
     eng.reset()
     assert any(isinstance(m, Disposed) and m.message.callsign == "ENC01" for m in console.take())
     eng.tick()
-    assert "ENC01" not in [f.callsign for f in eng.world.operations.civil_flights]
+    assert "ENC01" not in [f.callsign for f in eng.operations.civil_flights]

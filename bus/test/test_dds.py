@@ -95,7 +95,7 @@ def test_buses_are_isolated_unless_they_share_a_partition() -> None:
 def test_engine_runs_the_same_on_dds() -> None:
     def run(bus):
         engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
-        engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+        engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
         events = []
         for _ in range(900):
             events.extend((e.id, e.kind, e.source) for e in engine.tick().events if getattr(e, "id", ""))

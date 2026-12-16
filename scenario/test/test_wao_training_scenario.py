@@ -109,7 +109,7 @@ def test_session_expectation_counts_only_flying_hours() -> None:
 def test_ai_wao_runs_every_position(position) -> None:
     scenario = WAOTrainingScenario(config=WAOSessionConfig(position=position, difficulty="HARD", duration_s=3600, seed=2))
     engine = SimulationEngine(world=World(), scenario=scenario)
-    operations = engine.world.operations
+    operations = engine.operations
     assert operations.trainee_position == position
     assert operations.clock_offset_s == 9 * 3600
     engine.set_controllers([RuleBasedWAO(operations.airspace, position)])
@@ -126,7 +126,7 @@ def test_ai_wao_runs_every_position(position) -> None:
 def test_overruns_and_reservation_lead() -> None:
     config = WAOSessionConfig(position="WAO1", difficulty="SURGE", duration_s=7200, seed=4)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=config))
-    operations = engine.world.operations
+    operations = engine.operations
     late = [s for s in operations.sorties.values() if not s.initial_moa_occupant and s.takeoff_time > 2400]
     assert late
     reserved = {c for st in operations.board.snapshot().values() for c in st.reserved_by}

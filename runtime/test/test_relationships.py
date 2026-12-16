@@ -21,7 +21,7 @@ def _engine(position="WAO6", ai=True, start=13 * H, duration=3600, seed=3):
     cfg = WAOSessionConfig(position=position, difficulty="HARD", start_clock_s=start, duration_s=duration, seed=seed)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=cfg))
     if ai:
-        ops = engine.world.operations
+        ops = engine.operations
         engine.set_controllers([RuleBasedWAO(ops.airspace, ops.trainee_position)])
     return engine
 
@@ -35,8 +35,8 @@ def _run(engine, seconds):
 def test_static_catalog() -> None:
     engine = _engine()
     engine.tick()
-    catalog = engine.world.catalog
-    graph = engine.world.relationships
+    catalog = engine.core_world.catalog
+    graph = engine.core_world.relationships
     assert catalog.built
     daegu = catalog.airport("DAEGU")
     assert daegu and catalog.get(daegu).attributes["military"]
@@ -54,7 +54,7 @@ def test_static_catalog() -> None:
 def test_agent_staffs_controller_and_ai_toggle() -> None:
     engine = _engine()
     engine.tick()
-    graph = engine.world.relationships
+    graph = engine.core_world.relationships
     assert graph.subjects("staffs", "Controller:WAO6") == ["Agent:RuleBasedWAO@WAO6"]
     assert graph.subjects("staffs", "Controller:WAO5") == ["Agent:SIM"]
     engine.controllers[0].enabled = False          # trainee takes over
@@ -66,8 +66,8 @@ def test_agent_staffs_controller_and_ai_toggle() -> None:
 def test_flight_operates_aircraft_and_lifecycle() -> None:
     engine = _engine()
     _run(engine, 2400)
-    catalog = engine.world.catalog
-    graph = engine.world.relationships
+    catalog = engine.core_world.catalog
+    graph = engine.core_world.relationships
     sorties = [f for f in catalog.flights.values() if f.kind.value == "SORTIE"]
     assert sorties
     seen_phases = {p for f in sorties for p, _t in f.phase_history}
@@ -78,7 +78,7 @@ def test_flight_operates_aircraft_and_lifecycle() -> None:
         aircraft = engine.world.get_entity(flight.aircraft_id)
         assert graph.objects(flight.entity_id, "operates") == [f"Aircraft:{aircraft.id}"]
         assert graph.subjects("flies", flight.entity_id) == [f"Pilot:{flight.callsign}"]
-        owner = engine.world.operations.handoff.owner(aircraft.id)
+        owner = engine.operations.handoff.owner(aircraft.id)
         assert f"Controller:{owner}" in graph.subjects("controls", flight.entity_id)
         assert graph.objects(flight.entity_id, "departsFrom") == [catalog.airport(flight.origin)]
     mission = [f for f in sorties if f.phase is FlightPhase.MISSION]
@@ -94,14 +94,14 @@ def test_flight_operates_aircraft_and_lifecycle() -> None:
 
 def test_handoff_offer_is_assigned_control(tmp_path) -> None:
     engine = _engine(position="WAO1", ai=False, start=10 * H, duration=900)
-    ops = engine.world.operations
-    graph = engine.world.relationships
+    ops = engine.operations
+    graph = engine.core_world.relationships
     found = False
     while engine.time < 900 and not found:
         engine.tick()
         for aircraft in engine.world.aircraft():
             if ops.handoff.offered_to(aircraft.id) == "WAO1" and engine.time % 4 == 0:
-                flight = engine.world.catalog.flight_for(aircraft.id)
+                flight = engine.core_world.catalog.flight_for(aircraft.id)
                 if flight is None:
                     continue
                 rel = graph.find(subject="Controller:WAO1", predicate="controls", object=flight.entity_id)

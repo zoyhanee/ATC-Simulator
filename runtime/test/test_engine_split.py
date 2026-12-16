@@ -64,7 +64,7 @@ def test_the_simulator_flies_its_own_copy_of_the_plan() -> None:
         source = (ROOT / "sim" / name).read_text(encoding="utf-8")
         assert not [m.group(0) for m in plans.finditer(source)], name
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops, simulated = engine.world.operations, engine.simulator.operations
+    ops, simulated = engine.operations, engine.simulator.operations
     script = simulated.script
     assert script is simulated.positions.script is simulated.traffic.script
     assert list(script.sorties) == list(ops.sorties)
@@ -81,7 +81,7 @@ def test_the_simulator_flies_its_own_copy_of_the_plan() -> None:
 def test_the_simulator_leaves_out_the_same_pairs_as_the_core() -> None:
     """Phase 0-6b3d (T20): the loss of separation evaluation's own rule matches the core's STCA exclusion."""
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+    engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
     seen = 0
     for _ in range(1800):
         engine.tick()
@@ -96,7 +96,7 @@ def test_the_day_plan_and_the_world_relations_come_from_the_simulator_side() -> 
     """Phase 0-6b4a: the day plan is filed from the simulator's copy, the truth graph reads the core through its view."""
 
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     script = engine.simulator.operations.script
     plans = engine.bus.reader(topics.DAY_PLAN)
     plans.take()                                # the plan latched at the session start
@@ -123,7 +123,7 @@ def test_the_simulator_reads_a_copy_and_keeps_its_own_changes() -> None:
     """Phase 0-6c2: the core's state reaches the simulator as a copy (a message, 0-6c3c2); its own changes it notes."""
 
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     core = engine.simulator.core_view
 
     def sync() -> None:                             # a hand-off: the core sends its state, the simulator takes it
@@ -154,7 +154,7 @@ def test_the_core_sends_its_state_as_a_message_and_only_when_it_changed() -> Non
     """Phase 0-6c3c2: the simulator builds its copy from the core's CoreSnapshot alone; an unchanged state is short."""
 
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     reader = engine.bus.reader(topics.CORE_STATE)
     core = engine.simulator.core_view
     free = next(m for m in core.moa_ids() if core.moa_status(m).occupant is None and core.moa_status(m).active)
@@ -182,7 +182,7 @@ def test_the_core_sends_its_state_as_a_message_and_only_when_it_changed() -> Non
 def test_the_pilot_flies_a_clearance_after_the_core_state_reaches_the_simulator() -> None:
     """Phase 0-6c2: the clearances of a tick are flown with the core's state of hand-off 2, in the tick they are issued."""
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+    engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
     order: list[str] = []
     simulator = engine.simulator
     take, fly = simulator.take_core_state, simulator.fly_clearances
@@ -202,7 +202,7 @@ def test_the_pilot_flies_a_clearance_after_the_core_state_reaches_the_simulator(
 
 def test_events_and_tick_markers_on_the_bus() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+    engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
     events = engine.bus.reader(topics.EVENTS)
     marks = engine.bus.reader(topics.TIME)
     logged = []
@@ -295,7 +295,7 @@ def test_the_simulator_sends_its_events_unnumbered_and_the_core_numbers_them() -
     for path in simulator_side:
         assert "world.emit(" not in path.read_text(encoding="utf-8"), path.name
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+    engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
     sent = engine.bus.reader(topics.SIM_EVENTS)
     numbered = []
     for _ in range(600):
@@ -313,7 +313,7 @@ def test_the_simulator_sends_its_events_unnumbered_and_the_core_numbers_them() -
 def test_the_core_supersedes_its_commands_and_the_simulator_reports_their_progress() -> None:
     """Phase 0-6c3c1: a clearance names its COMMAND_EXECUTED; the progress comes back as messages."""
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+    engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
     clearances = engine.bus.reader(topics.CLEARANCE)
     progress = engine.bus.reader(topics.COMMAND_PROGRESS)
     events = []
@@ -350,7 +350,7 @@ def test_both_sides_are_built_from_the_session_plan_and_the_result_reads_the_cop
 
     scenario = WAOScenario(seed=7)
     engine = SimulationEngine(world=World(), scenario=scenario)
-    ops, simulated = engine.world.operations, engine.simulator.operations
+    ops, simulated = engine.operations, engine.simulator.operations
     plan = scenario.plan
     assert simulated.plan is plan and scenario.simulated is simulated
     assert list(simulated.script.sorties) == [s.callsign for s in plan.sorties] == list(ops.sorties)
@@ -415,7 +415,7 @@ def test_the_simulator_sends_the_plots_and_the_core_builds_the_picture() -> None
 def test_the_instructors_runway_and_wind_go_through_the_simulator_also_in_a_replay() -> None:
     """Phase 0-6c4c: the simulator host and the replay of a log tell the core like the instructor did live."""
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    simulated, core = engine.simulator.operations, engine.world.operations
+    simulated, core = engine.simulator.operations, engine.operations
     base = next(iter(core.runways))
     simulated.instructor_wind(engine.world, base, 360.0, 15.0)    # a replayed record: as recorded
     assert core.runways[base].wind.speed_kt != 15.0 or core.runways[base].wind.direction_deg != 360.0
@@ -424,17 +424,17 @@ def test_the_instructors_runway_and_wind_go_through_the_simulator_also_in_a_repl
     replay = (ROOT / "replay" / "replay_session.py").read_text(encoding="utf-8")
     assert ".set_wind(" not in replay and ".set_active_runway(" not in replay
     host = (ROOT / "sim" / "host.py").read_text(encoding="utf-8")
-    assert host.count("world.operations") == 1          # the host's `operations` property (tests, in-process view)
+    assert "world.operations" not in host               # the host reads the core's through the engine (0-6c5b)
 
 
 def test_the_core_looks_the_live_flights_routes_up_itself() -> None:
     """Phase 0-6c4d (the user's choice): the core's ADS-B flights take origin / destination from its own lookup."""
     lookup = SimpleNamespace(get=lambda callsign: None, request=lambda *a: None)
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), route_lookup=lookup)
-    assert engine.world.operations.adsb.routes is lookup
+    assert engine.operations.adsb.routes is lookup
     engine.reset()
-    assert engine.world.operations.adsb.routes is lookup                  # bound again for the new session
-    assert SimulationEngine(world=World(), scenario=WAOScenario(seed=7)).world.operations.adsb.routes is None
+    assert engine.operations.adsb.routes is lookup                  # bound again for the new session
+    assert SimulationEngine(world=World(), scenario=WAOScenario(seed=7)).operations.adsb.routes is None
     for name in ("wao_scenario.py", "wao_training_scenario.py", "drill_scenario.py"):
         assert "live_traffic, \"routes\"" not in (ROOT / "scenario" / name).read_text(encoding="utf-8")
 
@@ -447,7 +447,7 @@ def test_a_sessions_core_gets_no_ground_truth_and_each_graph_its_own_side() -> N
     engine.simulator.evaluate_separation = lambda tick, now: truth          # a loss in the ground truth
     predict = engine.core.predict_conflicts
     engine.core.predict_conflicts = lambda observation, given: (losses.append(given), predict(observation, given))[1]
-    for graph in (engine.world.relationships, engine.world.truth_relationships):
+    for graph in (engine.core_world.relationships, engine.world.truth_relationships):
         update = graph.update
         graph.update = lambda side, graph=graph, update=update: (
             sides.add((type(graph).__name__, type(side).__name__)), update(side))[1]
@@ -458,3 +458,34 @@ def test_a_sessions_core_gets_no_ground_truth_and_each_graph_its_own_side() -> N
     assert SimulationEngine(world=World()).core.reads_ground_truth          # no flight plans: one process only
     engine.core.stca_source = "TRUTH"                                       # a comparison run: one process only
     assert engine.core.reads_ground_truth
+
+
+def test_a_sessions_core_has_a_world_of_its_own() -> None:
+    """Phase 0-6c5b: the core builds its operations from the plan in its own world; it sees no aircraft."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    core, simulated = engine.core_world, engine.world
+    assert core is not simulated and engine.core.world is core and engine.simulator.world is simulated
+    assert core.operations is engine.operations and simulated.operations is None
+    for _ in range(300):
+        engine.tick()
+    assert len(simulated) > 0 and len(core) == 0             # the aircraft are the simulator's only
+    assert engine.core.truth is simulated and engine.core._simulated(next(iter(simulated)).id) is None
+    assert core.catalog.built and not simulated.catalog.built
+    assert simulated.pending_events == [] and simulated.relationships.active == {}
+    engine.reset()
+    assert engine.core_world is core and core.operations is engine.operations is not None
+    assert simulated.operations is None
+    for name in ("wao_scenario.py", "wao_training_scenario.py"):
+        assert "world.operations" not in (ROOT / "scenario" / name).read_text(encoding="utf-8")
+    plain = SimulationEngine(world=World())                  # no flight plans: one world (one process only)
+    assert plain.core_world is plain.world and plain.core.reads_ground_truth
+
+
+def test_a_scenario_with_a_plan_must_say_it_builds_one() -> None:
+    """Phase 0-6c5b: a session plan in a shared world would put the core's operations beside the aircraft."""
+
+    class Undeclared(WAOScenario):
+        builds_session_plan = False
+
+    with pytest.raises(ValueError, match="builds_session_plan"):
+        SimulationEngine(world=World(), scenario=Undeclared(seed=7))

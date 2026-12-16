@@ -18,7 +18,7 @@ from scenario.drill_scenario import DrillScenario
 def run_drill(path, drill):
     scenario = DrillScenario(drill=drill)
     engine = SimulationEngine(world=World(), scenario=scenario)
-    ops = engine.world.operations
+    ops = engine.operations
     engine.set_controllers([RuleBasedWAO(ops.airspace, ops.trainee_position)])
     engine.recorder = SessionRecorder(
         str(path), scenario=f"DRILL-{drill}", seed=scenario.seed, position=ops.trainee_position,

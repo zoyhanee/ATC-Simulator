@@ -10,8 +10,14 @@ The coordinator (runtime.simulation_engine.SimulationEngine) calls these
 steps in the tick order; the simulator's side is
 sim.engine.SimulatorEngine.
 
-Still reaches the ground truth through `world` (command validation T8,
-STCA input T16, labels T9) - see docs/architecture/21 section 5.
+The core has a World of its own in a session (operations, catalog,
+relationships, its events; phase 0-6c5b) and sees no aircraft there. A run
+without flight plans shares the simulated world (one process only), so
+command validation (T8) and the control boundary's labels read it as the
+core's `world`. STCA input (T16), authority grants and the core's labels
+(T9) read the simulated world as `truth`, only on the truth path (a run
+without flight plans or a TRUTH comparison) - see docs/architecture/21
+section 5.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ from commands.command_queue import CommandQueue
 from commands.command_result import CommandResult
 from conflict.prediction import ConflictPredictor, observed_tracks, system_tracks
 from core.stca import StcaMonitor
+from operations.operations import Operations
 from runtime.command_registry import CommandRegistry
 from runtime.control_boundary import ControlBoundary
 from runtime.core_state import CoreStateSender
@@ -38,8 +45,12 @@ from runtime.state_events import AXIS as COMMAND_AXIS
 
 
 class CoreEngine:
-    def __init__(self, world, clock, bus, route_lookup=None) -> None:
+    def __init__(self, world, clock, bus, route_lookup=None, truth=None) -> None:
+        # the core's world: in a session its own (phase 0-6c5b); without flight plans the simulated one
         self.world = world
+        # the simulated world, read only by the truth bridges (reads_ground_truth); the coordinator passes it
+        # in one process. None: no ground truth at all (a core in a process of its own)
+        self.truth = truth
         self.clock = clock
         self.bus = bus
         # the core's own route database (traffic.routes.RouteLookup: origin / destination of the live
@@ -120,7 +131,7 @@ class CoreEngine:
         if not getattr(scenario, "grants_authority_on_spawn", True):
             return
 
-        for aircraft in self.world.aircraft():
+        for aircraft in self._truth_aircraft():
             self.command_processor.authority.grant(aircraft.id)
 
     def update_staffing(self, controllers) -> None:
@@ -335,7 +346,7 @@ class CoreEngine:
             callsign = operations.callsign_for(aircraft_id)
             if callsign:
                 return callsign
-        entity = self.world.get_entity(aircraft_id)
+        entity = self._simulated(aircraft_id)
         return getattr(entity, "callsign", None)
 
     def _emit_command_event(self, result: CommandResult, receiver: str | None = None) -> None:
@@ -347,7 +358,7 @@ class CoreEngine:
         if operations is not None and aircraft_id is not None:
             callsign = operations.callsign_for(aircraft_id)
         elif aircraft_id is not None:
-            entity = self.world.get_entity(aircraft_id)
+            entity = self._simulated(aircraft_id)
             callsign = getattr(entity, "callsign", None)
 
         params = {}
@@ -463,7 +474,7 @@ class CoreEngine:
                 names.append(operations.callsign_for(aircraft_id))
                 continue
             # aircraft without a flight plan: label from the simulated aircraft (truth bridge T9)
-            entity = self.world.get_entity(aircraft_id)
+            entity = self._simulated(aircraft_id)
             names.append(getattr(entity, "callsign", str(aircraft_id)[:8]))
         return sorted(names)
 
@@ -493,7 +504,7 @@ class CoreEngine:
             # scenarios without flight plans / TRUTH comparison (T16): pairs in loss of
             # separation (ground truth) get no alert
             excluded = excluded | {frozenset((c.first_aircraft_id, c.second_aircraft_id)) for c in losses}
-            aircraft = list(self.world.aircraft())
+            aircraft = list(self._truth_aircraft())
             present = {a.id for a in aircraft}
             tracks = aircraft
             if self.stca_source == "OBSERVED" and observation is not None:
@@ -539,11 +550,37 @@ class CoreEngine:
     @property
     def reads_ground_truth(self) -> bool:
         """
-        The core reads the ground truth (World) - truth bridges T1 / T9 / T16 of a
+        The core reads the ground truth (`truth`) - truth bridges T1 / T9 / T16 of a
         session without flight plans, or STCA on the truth for comparison: such a
         run stays in one process (phase 0-6c5); a session's core never does.
         """
         return self.world.operations is None or self.stca_source != "OBSERVED"
+
+    def _truth_aircraft(self):
+        """The simulated aircraft, on the truth path only (none for a session's core unless STCA TRUTH)."""
+        if self.truth is None or not self.reads_ground_truth:
+            return iter(())
+        return self.truth.aircraft()
+
+    def _simulated(self, aircraft_id):
+        """A simulated aircraft for a label (T9), on the truth path only."""
+        if self.truth is None or not self.reads_ground_truth:
+            return None
+        return self.truth.get_entity(aircraft_id)
+
+    def open_session(self, plan) -> None:
+        """
+        The core's operations built from the session's plan (scenario.session_plan,
+        phase 0-6c5b: the core builds its own, the scenario only the plan), in the
+        core's world. No plan: a run without flight plans.
+        """
+
+        if plan is None:
+            return
+        operations = Operations.from_plan(plan)
+        self.world.operations = operations
+        operations.initialize(self.world)
+        self.bind_operations()
 
     def bind_operations(self) -> None:
         operations = self.world.operations

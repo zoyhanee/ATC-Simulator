@@ -6,7 +6,7 @@ from scenario.drill_scenario import DrillScenario
 
 def test_transit_drill_runs_to_completion() -> None:
     engine = SimulationEngine(world=World(), scenario=DrillScenario(drill="TRANSIT"))
-    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+    engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
 
     for _ in range(1800):
         if engine.is_finished():

@@ -111,7 +111,7 @@ def test_training_session_uses_the_confirmed_plan() -> None:
     assert plan.confirm() == []
     cfg = WAOSessionConfig(position="WAO1", start_clock_s=9 * H, duration_s=1800, day_plan=plan)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=cfg))
-    ops = engine.world.operations
+    ops = engine.operations
     assert sorted(ops.sorties) == ["FALCON11", "TIGER11"]
     assert ops.session_config["day_plan"]["entries"][0]["callsign"] in {"FALCON11", "TIGER11"}
     assert ops.day_plan is plan

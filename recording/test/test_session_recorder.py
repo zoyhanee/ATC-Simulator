@@ -22,7 +22,7 @@ def record_live_session(path, ticks=30, parts=False):
     manager = LiveTrafficManager(LiveScheduledFeed(FakeProvider([SAMPLE]), interval_s=10.0), clock=lambda: 1000.0)
     engine = SimulationEngine(world=World(), scenario=WAOScenario(live_traffic=manager))
     recorder = SessionRecorder(str(path), scenario="WAO1", seed=7, position="WAO1", controller="HUMAN",
-                               metadata={"civil_traffic": "LIVE", "session": engine.world.operations.session_config},
+                               metadata={"civil_traffic": "LIVE", "session": engine.operations.session_config},
                                parts=parts)
     engine.recorder = recorder
     for _ in range(ticks):
@@ -90,7 +90,7 @@ def test_radar_network_session_records_sites_and_plot_site(tmp_path) -> None:
 
     cfg = WAOSessionConfig(position="WAO1", start_clock_s=10 * 3600, duration_s=600, seed=3)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=cfg))
-    ops = engine.world.operations
+    ops = engine.operations
     path = tmp_path / "net.jsonl"
     engine.recorder = SessionRecorder(str(path), scenario="WAO1", seed=3, position="WAO1", controller="HUMAN",
                                       metadata={"session": ops.session_config})

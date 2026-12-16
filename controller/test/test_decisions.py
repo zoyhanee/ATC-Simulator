@@ -17,7 +17,7 @@ from scenario.wao_scenario import WAOScenario
 def run(tmp_path):
     path = tmp_path / "d.jsonl"
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     engine.set_controllers([RuleBasedWAO(ops.airspace, "WAO1")])
     engine.recorder = SessionRecorder(str(path), scenario="WAO1-SCRIPT", seed=7, position="WAO1", controller="AI")
     while not engine.is_finished():

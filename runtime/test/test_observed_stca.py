@@ -62,7 +62,7 @@ def test_engine_stca_uses_the_observation_and_holds_alerts() -> None:
     engine.world.add_entity(a)
     engine.world.add_entity(b)
     for aircraft in (a, b):                 # flights the core manages
-        engine.world.operations.handoff.assign(aircraft.id, "ACC")
+        engine.operations.handoff.assign(aircraft.id, "ACC")
     engine.tick()
     pair = frozenset((a.id, b.id))
     assert pair in engine.stca.alerts
@@ -96,7 +96,7 @@ def test_engine_emits_alert_source() -> None:
 
 def test_strip_eta_uses_the_observed_track() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     while not any(s.aircraft_id for s in ops.sorties.values() if ops.is_trainee_sortie(s)):
         engine.tick()
     for _ in range(30):
@@ -142,11 +142,15 @@ def test_engine_publishes_and_disposes_stca_alerts() -> None:
     engine.world.add_entity(b)
     step = engine.tick()
     raised = [e for e in step.events if getattr(e, "kind", None) == EventKind.CONFLICT_PREDICTED]
-    assert [e.data["callsigns"] for e in raised] == [["ALPHA1", "BRAVO2"]]
-    (message,) = [m for m in alerts.take() if m.pair_id == "ALPHA1|BRAVO2"]
+    # a session's core has no flight for them and does not read the simulated aircraft's callsigns
+    # (phase 0-6c5b): it names them by their track ids
+    labels = sorted(str(aircraft.id)[:8] for aircraft in (a, b))
+    assert [e.data["callsigns"] for e in raised] == [labels]
+    pair_id = "|".join(labels)
+    (message,) = [m for m in alerts.take() if m.pair_id == pair_id]
     assert not message.held and message.cpa_distance_nm < 5.0
 
     engine.world.remove_entity(b.id)
     engine.tick()
     ended = [m for m in alerts.take() if isinstance(m, Disposed)]
-    assert [m.message.pair_id for m in ended] == ["ALPHA1|BRAVO2"]
+    assert [m.message.pair_id for m in ended] == [pair_id]

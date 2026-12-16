@@ -42,7 +42,7 @@ def test_assessment() -> None:
 
 def _session():
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     return engine, ops
 
 
@@ -96,7 +96,7 @@ def test_simulated_wao_does_its_cdcm() -> None:
 def test_ai_does_the_cdcm_right_after_airborne() -> None:
     cfg = WAOSessionConfig(position="WAO6", difficulty="SURGE", start_clock_s=9 * H, duration_s=2400, seed=2)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=cfg))
-    ops = engine.world.operations
+    ops = engine.operations
     engine.set_controllers([RuleBasedWAO(ops.airspace, "WAO6")])
     cdcm, decided = [], []
     while not engine.is_finished():
@@ -144,7 +144,7 @@ def test_commit_recorded_as_relationship_and_replayed(tmp_path) -> None:
     state = {}
 
     def script(engine):
-        ops = engine.world.operations
+        ops = engine.operations
         if "done" in state:
             return
         for sortie in ops.sorties.values():
@@ -160,7 +160,7 @@ def test_commit_recorded_as_relationship_and_replayed(tmp_path) -> None:
 
     engine = record(path, WAOScenario(seed=7), ai=False, until=700.0, script=script)
     callsign, target = state["done"]
-    graph = engine.world.relationships
+    graph = engine.core_world.relationships
     graph.update(engine)
     rel = graph.find(subject=f"Flight:{callsign}", predicate="committedTo")
     assert rel and rel[0].object in (f"Flight:{target}",) + tuple(

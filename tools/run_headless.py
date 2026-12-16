@@ -68,7 +68,7 @@ def run(args, seed: int, out: str | None, verbose: bool = True):
     scenario, name = make_scenario(args, seed)
     engine = SimulationEngine(world=World(), scenario=scenario)
     engine.scoring_enabled = args.scoring
-    operations = engine.world.operations
+    operations = engine.operations
     agent = RuleBasedWAO(operations.airspace, operations.trainee_position, resolve_conflicts=not args.no_separation)
     engine.set_controllers([agent])
 

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 from knowledge.location import Location
 from knowledge.waypoint import Waypoint
 from operations.data.korea_mcrc import build_airspace
 from operations.runway import SurfaceWind
-from operations.operations import CivilFlight, DelayInjection, Operations
+from operations.operations import CivilFlight, DelayInjection
 from operations.sortie import Sortie, SortieStatus
 from runtime.world import World
 from scenario.base_scenario import BaseScenario
@@ -74,6 +75,7 @@ class WAOScenario(BaseScenario):
     encounters: object | None = field(default=None, init=False)
     # the session's plan (initialize), and the simulator's operations built from it (bind_simulator)
     plan: SessionPlan | None = field(default=None, init=False, repr=False, compare=False)
+    builds_session_plan: ClassVar[bool] = True
     simulated: object | None = field(default=None, init=False, repr=False, compare=False)
     grants_authority_on_spawn = False
     _world_time: float = field(default=0.0, init=False)
@@ -200,12 +202,10 @@ class WAOScenario(BaseScenario):
             from runtime.observation_model import make_observation_model
 
             self.observation_model = make_observation_model("RADAR_NET", seed=self.seed, radar_sites=self.radar_sites)
-        # the session's plan: the core is built from it here, the simulator's side from the same plan
+        # the session's plan: each side builds its operations from it, the core
+        # (runtime.core_engine.CoreEngine.open_session, phase 0-6c5b) and the simulator
         # (sim.engine.SimulatorEngine.bind_operations, phase 0-6c4a)
         self.plan = self.build_plan()
-        operations = Operations.from_plan(self.plan)
-        world.operations = operations
-        operations.initialize(world)
 
     def update(self, world: World, simulation_time: float) -> None:
         self._world_time = simulation_time
@@ -215,7 +215,6 @@ class WAOScenario(BaseScenario):
 
     def reset(self, world: World) -> None:
         self._world_time = 0.0
-        world.operations = None
         self.simulated = None
 
     def completed(self, world: World) -> bool:

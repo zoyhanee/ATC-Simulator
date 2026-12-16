@@ -126,7 +126,7 @@ class SimulatorHost:
         view read it); the host itself reads the session plan and the
         simulator's side (phase 0-6c4c).
         """
-        return self.engine.world.operations if self.engine is not None else None
+        return self.engine.operations if self.engine is not None else None
 
     @property
     def plan(self):

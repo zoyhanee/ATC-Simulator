@@ -83,6 +83,7 @@ class SimulationEngine:
        step result (+ optional recorder)
     """
 
+    # the simulated world (ground truth): the aircraft, their state, what only it shows
     world: World
     scenario: BaseScenario | None = None
     clock: SimulationClock = field(
@@ -110,6 +111,11 @@ class SimulationEngine:
     # the core's route lookup for the live ADS-B flights (runtime.core_engine.CoreEngine.route_lookup,
     # phase 0-6c4d); None: no lookup (simulated or replayed traffic)
     route_lookup: Any = None
+
+    # the core's world (phase 0-6c5b): its operations, catalog, relationships and events. A session's
+    # scenario (builds_session_plan) gets one of its own; without flight plans (one process only) the
+    # core shares the simulated world (truth bridges, runtime.core_engine.CoreEngine.reads_ground_truth)
+    core_world: World | None = None
 
     # the two sides of a tick
     simulator: SimulatorEngine = field(init=False)
@@ -159,7 +165,10 @@ class SimulationEngine:
     def __post_init__(self) -> None:
         if self.bus is None:
             self.bus = default_bus()
-        self.core = CoreEngine(self.world, self.clock, self.bus, route_lookup=self.route_lookup)
+        if self.core_world is None:
+            self.core_world = World() if getattr(self.scenario, "builds_session_plan", False) else self.world
+        self.core = CoreEngine(self.core_world, self.clock, self.bus, route_lookup=self.route_lookup,
+                               truth=self.world)
         self.simulator = SimulatorEngine(self.world, self.scenario, self.bus, clock=self.clock)
         self.events = EventStream(self.bus)
         self.day_plan = DayPlanPublisher()
@@ -185,7 +194,8 @@ class SimulationEngine:
 
     @property
     def operations(self) -> Any | None:
-        return self.world.operations
+        """The core's operations (operations.Operations) of the session; None without flight plans."""
+        return self.core_world.operations
 
     def set_controllers(self, controllers: list[BaseController]) -> None:
         self.controllers = list(controllers)
@@ -225,8 +235,8 @@ class SimulationEngine:
         # the console's control inputs (decided on the last observation)
         self.core.receive_inputs(getattr(self.last_observation, "observation_id", None))
         observation = self._run_controller()
-        if self.world.operations is not None:
-            self.world.operations.set_picture(observation)     # core air picture for validation
+        if self.operations is not None:
+            self.operations.set_picture(observation)     # core air picture for validation
         # the core has this tick's inputs (coordination, plots, control inputs)
         self.events.time_sync(tick, now, v1.TickPhase.PHASE_INPUT_COMPLETE, "sim")
         self.core.process_commands()
@@ -247,14 +257,14 @@ class SimulationEngine:
         self.core.predict_conflicts(self.last_observation, conflicts if self.core.reads_ground_truth else [])
 
         # entity relationships (every radar sweep), each side's graph from its own engine (phase 0-6c5)
-        self.world.relationships.maybe_update(self.core)
+        self.core_world.relationships.maybe_update(self.core)
         # lockstep hand-off (phase 0-6c2): the core's state at the end of the tick (with its STCA alerts)
         self.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
         self.simulator.take_core_state()
         self.world.truth_relationships.maybe_update(self.simulator)
         self.core.publish_flight_data()
 
-        domain_events = self.world.drain_events()
+        domain_events = self.core_world.drain_events()
         self.events.publish(domain_events)
 
         score_result = self.simulator.score(
@@ -289,10 +299,11 @@ class SimulationEngine:
         self.scenario.initialize(
             self.world,
         )
+        self._open_core_session()
         model = getattr(self.scenario, "observation_model", None)
         if model is not None:
             self.observation_model = model
-        if self.world.operations is not None and not getattr(self.observation_model, "publishes_system_tracks", False):
+        if self.operations is not None and not getattr(self.observation_model, "publishes_system_tracks", False):
             # phase 0-6b4b (T19): a session's picture is the core's tracker's, never the ground truth
             raise ValueError(f"scenario {type(self.scenario).__name__} gives no radar observation "
                              "(IDEAL / single RADAR were retired, phase 0-6b4b)")
@@ -301,16 +312,23 @@ class SimulationEngine:
         attach = getattr(self.observation_model, "attach_bus", None)
         if callable(attach):
             attach(self.bus)
-        operations = self.world.operations
+        operations = self.operations
         self.world.state.metadata.update({
             "scenario": type(self.scenario).__name__,
             "position": getattr(operations, "trainee_position", None),
             "seed": getattr(operations, "seed", None),
         })
-        self.core.bind_operations()
         self._bind_simulator_operations()
         self._bind_observation()
         self._publish_session()
+
+    def _open_core_session(self) -> None:
+        """The core builds its operations from the scenario's plan in its own world (phase 0-6c5b)."""
+        plan = getattr(self.scenario, "plan", None)
+        if plan is not None and self.core_world is self.world:
+            raise ValueError(f"scenario {type(self.scenario).__name__} builds a session plan: "
+                             "it declares builds_session_plan (the core needs a world of its own)")
+        self.core.open_session(plan)
 
     def _bind_simulator_operations(self) -> None:
         """
@@ -347,7 +365,7 @@ class SimulationEngine:
 
         from recording.session_recorder import SCHEMA_VERSION
 
-        operations = self.world.operations
+        operations = self.operations
         if operations is None or self.scenario is None:
             return
         seed = getattr(operations, "seed", None)
@@ -384,7 +402,7 @@ class SimulationEngine:
         model = self.observation_model
         if not callable(getattr(model, "set_flight_data", None)):
             return
-        operations = self.world.operations
+        operations = self.operations
         if operations is not None:
             model.set_flight_data(operations.ssr.by_code, operations.aircraft_id_for, operations.flight_store.get,
                                  operations.flight_ended, operations.adsb.flight_of, operations.callsign_for)
@@ -421,7 +439,8 @@ class SimulationEngine:
         (phase 0-6c3b2), and first what was sent between ticks and not taken yet.
         """
 
-        core, simulator, world = self.world.operations, self.simulator.operations, self.world
+        # each side's steps on its own world (phase 0-6c5b)
+        core, simulator, world, core_world = self.operations, self.simulator.operations, self.world, self.core_world
         if core is None:
             return
         now, tick = self.clock.time, self.clock.tick
@@ -435,12 +454,12 @@ class SimulationEngine:
         core.reserve_upcoming()
         simulator.launch_sorties(world)
         take(v1.SimStep.SS_LAUNCH)
-        core.review_cdcm(world)
+        core.review_cdcm(core_world)
         simulator.fly_transits(world)
         take(v1.SimStep.SS_TRANSITS)                   # with the flight plans filed (encounters)
         simulator.start_civil(world)
         take(v1.SimStep.SS_CIVIL)
-        core.take_adsb(world)
+        core.take_adsb(core_world)
         simulator.report(world)
         take(v1.SimStep.SS_REPORT)
 
@@ -478,7 +497,7 @@ class SimulationEngine:
             self._create_aircraft_state_snapshot()
         )
 
-        operations = self.world.operations
+        operations = self.operations
         track_info, flight_data = {}, {}
         if operations is not None and self.recorder is not None:
             track_info = {a.id: simulated_track_info(a) for a in self.world.aircraft()}
@@ -521,7 +540,7 @@ class SimulationEngine:
         delivered yet (a console must not apply it after the next session's SessionInfo).
         """
 
-        operations = self.world.operations
+        operations = self.operations
         simulated = self.simulator.operations
         flight_data = getattr(operations, "flight_data", None)
         if flight_data is not None:
@@ -553,7 +572,7 @@ class SimulationEngine:
         detach = getattr(self.observation_model, "detach_bus", None)
         if callable(detach):
             detach()
-        operations = self.world.operations
+        operations = self.operations
         if operations is not None:
             operations.close_readers()
         self.core.close()
@@ -572,7 +591,8 @@ class SimulationEngine:
 
         self._end_session()
         self.world.clear()
-        self.world.operations = None
+        self.core_world.clear()
+        self.core_world.operations = None
 
         if self.scenario is not None:
             self.scenario.reset(
@@ -581,7 +601,7 @@ class SimulationEngine:
             self.scenario.initialize(
                 self.world,
             )
-            self.core.bind_operations()
+            self._open_core_session()
             self._bind_simulator_operations()
             self._bind_observation()
             self._publish_session()
@@ -610,7 +630,7 @@ class SimulationEngine:
         (ontology 05). Tracks the model does not see are left out.
         """
 
-        operations = self.world.operations
+        operations = self.operations
         # the simulator sends the plots of the aircraft it flies, the core's tracker takes them (phase 0-6c4b)
         self.simulator.publish_plots(self.observation_model, aircraft_states, self.clock.time)
         perceived, quality = self.observation_model.track(aircraft_states, self.clock.time)

@@ -34,7 +34,7 @@ def _direct_fields(ops, aircraft) -> dict:
 
 def test_strips_and_board_on_the_bus_follow_the_core_state() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     engine.set_controllers([RuleBasedWAO(ops.airspace, "WAO1")])
     strips_reader = engine.bus.reader(topics.FLIGHT_STRIPS)
     board_reader = engine.bus.reader(topics.MOA_BOARD)
@@ -74,7 +74,7 @@ def test_strips_and_board_on_the_bus_follow_the_core_state() -> None:
 
 def test_track_info_takes_the_core_fields_from_the_strip() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     seen = 0
     for _ in range(900):
         engine.tick()
@@ -88,11 +88,11 @@ def test_track_info_takes_the_core_fields_from_the_strip() -> None:
 
 def test_unchanged_strips_are_not_published_again() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     for _ in range(30):
         engine.tick()
     before = ops.flight_data.published
-    ops.publish_flight_data(engine.world)
+    ops.publish_flight_data(engine.core_world)
     assert ops.flight_data.published == before
     aircraft = next(iter(engine.world.aircraft()))
     assert strip_for(ops, aircraft.id).callsign == ops.callsign_for(aircraft.id)

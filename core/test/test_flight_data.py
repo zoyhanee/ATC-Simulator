@@ -58,7 +58,7 @@ def _session(**extra):
     cfg = WAOSessionConfig(position="WAO1", difficulty="HARD", start_clock_s=9 * 3600, duration_s=1800, seed=1,
                            encounters=True, **extra)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=cfg))
-    ops = engine.world.operations
+    ops = engine.operations
     engine.set_controllers([RuleBasedWAO(ops.airspace, "WAO1")])
     return engine, ops
 

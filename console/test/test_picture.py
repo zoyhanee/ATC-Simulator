@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def drill_engine(drill="CONFLICT") -> SimulationEngine:
     engine = SimulationEngine(world=World(), scenario=DrillScenario(drill=drill))
-    ops = engine.world.operations
+    ops = engine.operations
     engine.set_controllers([RuleBasedWAO(ops.airspace, ops.trainee_position)])
     return engine
 
@@ -43,7 +43,7 @@ def run():
     while not engine.is_finished():
         engine.tick()
         picture.update()
-        ops = engine.world.operations
+        ops = engine.operations
         tracker = engine.observation_model.tracker
         if picture.time_s != engine.time:
             seen["mismatch"].append(("time", engine.time))
@@ -118,7 +118,7 @@ def test_a_reset_starts_the_picture_again() -> None:
     for _ in range(5):
         engine.tick()
         picture.update()
-    assert picture.strips == core_strips(engine.world.operations) == {}
+    assert picture.strips == core_strips(engine.operations) == {}
 
 
 # static reference data and geometry the console uses like the core (a position, distances,
@@ -146,7 +146,7 @@ def test_the_strip_of_an_ended_flight_leaves_the_picture() -> None:
     while "FALCON01" not in picture.strips:
         engine.tick()
         picture.update()
-    ops = engine.world.operations
+    ops = engine.operations
 
     ops.ended_flights.add(ops.aircraft_id_for("FALCON01"))     # as when the core ends the flight
     engine.tick()
@@ -176,7 +176,7 @@ def test_the_scripted_scenario_shows_the_core_trackers_picture() -> None:
         engine.tick()
     picture.update()
     assert engine.observation_model.name == "RADAR_NET"
-    assert engine.world.operations.session_config["observation"] == "RADAR_NET"
+    assert engine.operations.session_config["observation"] == "RADAR_NET"
     assert picture.tracks
     assert all(t.source != v1.TrackSource.TRACK_IDEAL.value for t in picture.tracks.values())
 

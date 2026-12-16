@@ -200,7 +200,7 @@ class ReplaySession:
         for aircraft in engine.world.aircraft():
             if aircraft.callsign == callsign:
                 return aircraft.id
-        operations = engine.world.operations
+        operations = engine.operations
         if operations is not None:
             return operations.aircraft_id_for(callsign)
         return None

@@ -207,7 +207,8 @@ def test_engine_initializes_scenario() -> None:
 
     assert engine.scenario is scenario
     assert len(world) == 0
-    assert list(world.operations.sorties) == ["FALCON01"]
+    assert world.operations is None                          # the core's own world has them (phase 0-6c5b)
+    assert list(engine.operations.sorties) == ["FALCON01"]
 
 
 def test_engine_updates_scenario() -> None:
@@ -885,15 +886,15 @@ def test_simulation_engine_reset_resets_scenario_state() -> None:
     _until_airborne(engine)
     while not engine.is_finished():
         engine.tick()
-    first_operations = world.operations
+    first_operations = engine.operations
 
     engine.reset()
 
     assert engine.clock.tick == 0
     assert engine.is_finished() is False
     assert len(world) == 0
-    assert world.operations is not first_operations
-    assert world.operations.sorties["FALCON01"].aircraft_id is None
+    assert engine.operations is not first_operations
+    assert engine.operations.sorties["FALCON01"].aircraft_id is None
 
 
 def test_simulation_engine_can_restart_scenario_after_reset() -> None:

@@ -30,7 +30,7 @@ K = v1.CoordinationKind
 def _offered_sortie(events: list | None = None):
     """The first sortie base departure control offers to the trainee."""
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    ops = engine.world.operations
+    ops = engine.operations
     for _ in range(5000):
         step = engine.tick()
         if events is not None:
@@ -85,7 +85,7 @@ def test_civil_flight_enters_and_leaves_under_acc() -> None:
     engine, ops, _ = _offered_sortie()
     sim = engine.simulator.operations
     world = engine.world
-    world.drain_events()
+    engine.core_world.drain_events()
     route = [Waypoint(identifier="T-A", location=Location(36.0, 127.0)),
              Waypoint(identifier="T-B", location=Location(36.5, 127.5))]
     flight = CivilFlight(callsign="TST123", aircraft_type="A320", spawn_time=ops.now, route=route,
@@ -99,7 +99,7 @@ def test_civil_flight_enters_and_leaves_under_acc() -> None:
     assert ops.callsign_for(aircraft_id) == "TST123"
     entry = world.get_entity(aircraft_id).state.location
     assert ops.identity_of(aircraft_id) == civil_identity_at(ops.adiz_zones, entry, None, "TST123")
-    (spawned,) = world.drain_events()
+    (spawned,) = engine.core_world.drain_events()
     assert spawned.kind == EventKind.AIRCRAFT_SPAWNED and spawned.source == "ACC"
     assert spawned.data == {"callsign": "TST123", "category": "CIVIL", "aircraft_type": "A320",
                             "encounter_for": "FALCON01"}
@@ -109,7 +109,7 @@ def test_civil_flight_enters_and_leaves_under_acc() -> None:
                           text="left sector")
     engine.take_between_ticks()
     assert ops.handoff.owner(aircraft_id) is None
-    (removed,) = world.drain_events()
+    (removed,) = engine.core_world.drain_events()
     assert removed.kind == EventKind.AIRCRAFT_REMOVED and removed.data["reason"] == "left sector"
 
 
@@ -117,12 +117,12 @@ def test_other_wao_reports_the_cdcm() -> None:
     engine, ops, sortie = _offered_sortie()
     sim = engine.simulator.operations
     world = engine.world
-    world.drain_events()
+    engine.core_world.drain_events()
     sim.coordination.send(world, K.CO_IDENTITY_SET, from_position="WAO2", callsign=sortie.callsign, text="I")
     engine.take_between_ticks()
     assert ops.identity_of(sortie.aircraft_id) == "I"
     assert (sortie.cdcm_code, sortie.cdcm_by) == ("I", "WAO2")
-    assert [e.kind for e in world.drain_events()] == [EventKind.TRACK_IDENTITY_CHANGED, EventKind.CDCM]
+    assert [e.kind for e in engine.core_world.drain_events()] == [EventKind.TRACK_IDENTITY_CHANGED, EventKind.CDCM]
 
 
 def test_weapons_controller_accepts_starts_delays_and_ends_the_mission() -> None:
@@ -132,8 +132,8 @@ def test_weapons_controller_accepts_starts_delays_and_ends_the_mission() -> None
     ops.handoff.accept(aircraft_id, ops.trainee_position)
     moa = ops.airspace.moas[sortie.assigned_moa]
     wc = moa.controller_position
-    ops.offer_handoff(world, aircraft_id, ops.trainee_position, wc)
-    world.drain_events()
+    ops.offer_handoff(engine.core_world, aircraft_id, ops.trainee_position, wc)
+    engine.core_world.drain_events()
     sent = dict(ops.coordination.stats)
 
     release = ops.now + 1800.0
@@ -144,7 +144,7 @@ def test_weapons_controller_accepts_starts_delays_and_ends_the_mission() -> None
     assert ops.handoff.owner(aircraft_id) == wc
     assert ops.board.status(moa.identifier).occupant == sortie.callsign
     assert sortie.status is SortieStatus.WEAPONS_CONTROL and sortie.occupant_release_time == release
-    accepted, started = world.drain_events()
+    accepted, started = engine.core_world.drain_events()
     assert accepted.kind == EventKind.HANDOFF_ACCEPTED and accepted.source == wc
     assert accepted.data["from_position"] == ops.trainee_position and accepted.data["to_position"] == wc
     assert started.kind == EventKind.MISSION_STARTED
@@ -155,7 +155,7 @@ def test_weapons_controller_accepts_starts_delays_and_ends_the_mission() -> None
     engine.take_between_ticks()
     assert ops.board.status(moa.identifier).expected_release_time == release + 600.0
     assert sortie.occupant_release_time == release + 600.0
-    (delayed,) = world.drain_events()
+    (delayed,) = engine.core_world.drain_events()
     assert delayed.kind == EventKind.MOA_DELAY_REPORTED
     assert delayed.data == {"moa": moa.identifier, "occupant": sortie.callsign,
                             "previous_release_time": release, "new_release_time": release + 600.0}
@@ -165,7 +165,7 @@ def test_weapons_controller_accepts_starts_delays_and_ends_the_mission() -> None
     engine.take_between_ticks()
     assert ops.board.status(moa.identifier).occupant is None
     assert sortie.status is SortieStatus.COMPLETE and ops.handoff.owner(aircraft_id) is None
-    assert [e.kind for e in world.drain_events()] == [EventKind.MISSION_COMPLETED, EventKind.MOA_RELEASED]
+    assert [e.kind for e in engine.core_world.drain_events()] == [EventKind.MISSION_COMPLETED, EventKind.MOA_RELEASED]
 
     for kind in ("CO_HANDOFF_ACCEPT", "CO_MISSION_STARTED", "CO_MOA_DELAY", "CO_MISSION_COMPLETED"):
         assert ops.coordination.stats[kind] == sent.get(kind, 0) + 1
@@ -176,13 +176,13 @@ def test_flight_terminated_ends_the_flight() -> None:
     sim = engine.simulator.operations
     world = engine.world
     ops.handoff.accept(sortie.aircraft_id, ops.trainee_position)
-    world.drain_events()
+    engine.core_world.drain_events()
     sim.coordination.send(world, K.CO_FLIGHT_TERMINATED, from_position="APP-SUWON",
                           callsign=sortie.callsign, text="landed RKSW")
     engine.take_between_ticks()
     assert ops.handoff.owner(sortie.aircraft_id) is None
     assert sortie.status is SortieStatus.COMPLETE
-    (removed,) = world.drain_events()
+    (removed,) = engine.core_world.drain_events()
     assert removed.kind == EventKind.AIRCRAFT_REMOVED and removed.source == "APP-SUWON"
     assert removed.data == {"callsign": sortie.callsign, "reason": "landed RKSW"}
 
@@ -201,7 +201,7 @@ def test_the_instructor_sets_a_runway_and_the_wind_by_message() -> None:
     sim = engine.simulator.operations
     world = engine.world
     base = next(b for b, s in ops.runways.items() if s.active is not None and ops.aerodrome_for(b) is not None)
-    world.drain_events()
+    engine.core_world.drain_events()
     sim.coordination.send(world, K.CO_SURFACE_WIND, from_position="INSTRUCTOR", base_id=base, value=270.0,
                           value2=10.0)
     engine.take_between_ticks()
@@ -214,7 +214,8 @@ def test_the_instructor_sets_a_runway_and_the_wind_by_message() -> None:
     sim.coordination.send(world, K.CO_ACTIVE_RUNWAY, from_position="INSTRUCTOR", base_id=base)
     engine.take_between_ticks()
     assert not ops.runways[base].manual                   # empty: back to the wind
-    events = [e for e in world.drain_events() if e.kind in (EventKind.WIND_CHANGED, EventKind.ACTIVE_RUNWAY_CHANGED)]
+    changes = (EventKind.WIND_CHANGED, EventKind.ACTIVE_RUNWAY_CHANGED)
+    events = [e for e in engine.core_world.drain_events() if e.kind in changes]
     assert events and events[0].kind == EventKind.WIND_CHANGED and events[0].source == "INSTRUCTOR"
     with pytest.raises(ValueError):
         sim.coordination.send(world, K.CO_SURFACE_WIND, base_id="NOWHERE", value=0.0, value2=0.0)

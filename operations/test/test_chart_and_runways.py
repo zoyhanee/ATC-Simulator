@@ -4,6 +4,7 @@ from knowledge.geodesy import distance_nm, location_in_polygon
 from knowledge.location import Location
 from operations.chart import load_chart
 from operations.data.korea_mcrc import build_airspace, transit_altitude
+from operations.operations import Operations
 from operations.runway import (
     SurfaceWind,
     departure_handoff_point,
@@ -101,7 +102,7 @@ def test_instructor_can_override_and_restore_active_runway() -> None:
     world = World()
     scenario = WAOScenario()
     scenario.initialize(world)
-    operations = world.operations
+    operations = Operations.from_plan(scenario.plan)          # the core builds it from the plan (phase 0-6c5b)
     auto = operations.runways["SEOSAN"].active.label
     other = "21L/21R" if auto == "03L/03R" else "03L/03R"
 
@@ -119,7 +120,7 @@ def test_departures_spawn_on_active_runway_side() -> None:
     world = World()
     scenario = WAOScenario()
     scenario.initialize(world)
-    operations = world.operations
+    operations = Operations.from_plan(scenario.plan)
     moa = operations.airspace.moas["MOA 88"]
     location_03, _, limit, label = operations.departure_geometry("SEOSAN", moa)
     operations.set_active_runway(world, "SEOSAN", "21L/21R" if label == "03L/03R" else "03L/03R")

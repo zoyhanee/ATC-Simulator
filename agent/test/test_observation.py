@@ -46,8 +46,8 @@ class _Shadowed(SimulationEngine):
         self.ticks: list[tuple] = []
 
     def _run_controller(self):
-        operations = self.world.operations
-        operations.publish_flight_data(self.world)        # the strips and board as the agent sees them now
+        operations = self.operations
+        operations.publish_flight_data(self.core_world)        # the strips and board as the agent sees them now
         observation = super()._run_controller()           # publishes the tick's system tracks
         own_commands = list(self.core.command_queue._commands)
         own = [decision.to_data() for decision in self.controller_runner.decisions]
@@ -69,7 +69,7 @@ def _run(position: str, ticks: int, encounters: bool = True):
     )
     scenario, _ = make_scenario(args, 1)
     engine = _Shadowed(world=World(), scenario=scenario)
-    operations = engine.world.operations
+    operations = engine.operations
     engine.set_controllers([RuleBasedWAO(operations.airspace, operations.trainee_position)])
     engine.setup_shadow(BusAgent(engine.bus, sending=False, whole_ticks=False))
     for _ in range(ticks):

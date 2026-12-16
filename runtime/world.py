@@ -30,8 +30,9 @@ class World:
 
     metadata: dict[str, Any] = field(default_factory=dict)
 
-    # Operational context (operations.operations.Operations) used by
-    # mission scenarios: airspace, sorties, MOA board, handoffs.
+    # The core's operational context (operations.operations.Operations):
+    # airspace, sorties, MOA board, handoffs. Set on the core's world by
+    # runtime.core_engine.CoreEngine.open_session (phase 0-6c5b).
     operations: Any | None = None
 
     # Non-track entities (airports, airspace, controllers, agents,
@@ -41,8 +42,8 @@ class World:
     relationships: CoreRelationships = field(default_factory=CoreRelationships)
     truth_relationships: TruthRelationships = field(default_factory=TruthRelationships)
 
-    # Domain events emitted during the current tick. Drained by the
-    # SimulationEngine into the SimulationStepResult.
+    # Domain events emitted during the current tick (the core's world's:
+    # drained by the SimulationEngine into the SimulationStepResult).
     pending_events: list[Any] = field(default_factory=list)
 
     _event_tick: int = -1

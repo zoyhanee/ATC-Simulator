@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import ClassVar
 
 from runtime.world import World
 from scenario.scenario_result import ScenarioResult
@@ -10,6 +11,11 @@ class BaseScenario(ABC):
     """
     Base class for simulation scenarios.
     """
+
+    # A session's scenario builds a session plan (scenario.session_plan) in initialize(): the
+    # core then has a world of its own and builds its operations from the plan (phase 0-6c5b).
+    # Without one the core shares the simulated world (one process only).
+    builds_session_plan: ClassVar[bool] = False
 
     @abstractmethod
     def initialize(

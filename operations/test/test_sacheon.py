@@ -26,7 +26,7 @@ def run(position, plan, ai=True, start=13 * H, duration=2 * H):
     assert plan.confirm() == []
     cfg = WAOSessionConfig(position=position, start_clock_s=start, duration_s=duration, day_plan=plan)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=cfg))
-    ops = engine.world.operations
+    ops = engine.operations
     if ai:
         engine.set_controllers([RuleBasedWAO(ops.airspace, position)])
     events = []
@@ -122,4 +122,4 @@ def test_returns_outside_the_chain_are_not_flown() -> None:
     plan.add(kt1("CHIEF11", "JUNGWON", 13 * H + 300))
     cfg = WAOSessionConfig(position="WAO1", start_clock_s=13 * H, duration_s=H, day_plan=plan)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=cfg))
-    assert "CHIEF11" not in engine.world.operations.sorties
+    assert "CHIEF11" not in engine.operations.sorties

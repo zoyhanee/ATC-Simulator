@@ -28,7 +28,7 @@ H = 3600.0
 
 def record(path, scenario, *, ai=True, until=None, name="WAO1", script=None):
     engine = SimulationEngine(world=World(), scenario=scenario)
-    ops = engine.world.operations
+    ops = engine.operations
     if ai:
         engine.set_controllers([RuleBasedWAO(ops.airspace, ops.trainee_position)])
     engine.recorder = SessionRecorder(
@@ -67,12 +67,12 @@ def test_human_commands_and_instructor_inputs_replay(tmp_path) -> None:
     state = {"done": set()}
 
     def script(engine):
-        ops = engine.world.operations
+        ops = engine.operations
         t = engine.time
         if t == 200 and "wind" not in state["done"]:
             state["done"].add("wind")
-            ops.set_wind(engine.world, "SEOSAN", SurfaceWind(200.0, 15.0))
-            ops.set_active_runway(engine.world, "SUWON", "33L", source="INSTRUCTOR")
+            ops.set_wind(engine.core_world, "SEOSAN", SurfaceWind(200.0, 15.0))
+            ops.set_active_runway(engine.core_world, "SUWON", "33L", source="INSTRUCTOR")
         for aircraft in list(engine.world.aircraft()):
             cs = aircraft.callsign
             if ops.handoff.offered_to(aircraft.id) == "WAO1" and ("acc", cs) not in state["done"]:
@@ -125,7 +125,7 @@ def test_command_causes_turn_and_completion(tmp_path) -> None:
     done = set()
 
     def script(engine):
-        ops = engine.world.operations
+        ops = engine.operations
         for aircraft in list(engine.world.aircraft()):
             if ops.handoff.offered_to(aircraft.id) == "WAO1" and aircraft.id not in done:
                 done.add(aircraft.id)
@@ -153,7 +153,7 @@ def test_superseded_command(tmp_path) -> None:
     done = set()
 
     def script(engine):
-        ops = engine.world.operations
+        ops = engine.operations
         for aircraft in list(engine.world.aircraft()):
             if ops.handoff.offered_to(aircraft.id) == "WAO1" and aircraft.id not in done:
                 done.add(aircraft.id)

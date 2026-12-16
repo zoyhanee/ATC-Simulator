@@ -202,8 +202,10 @@ def _track_points_replay(log: SessionLog) -> tuple[list[dict[str, Any]], float, 
         for track in sweep["tracks"]:
             logged[track.get("id") or track["callsign"]] = track
         world = engine.world
-        operations = world.operations
-        catalog = getattr(world, "catalog", None)
+        # the core's operations and catalog (its own world in a session, phase 0-6c5b)
+        operations = engine.operations
+        core_world = getattr(engine, "core_world", None)
+        catalog = getattr(world if core_world is None else core_world, "catalog", None)
         observation = engine.last_observation
         seen_states = observation.aircraft_states if observation is not None else {}
         quality = (observation.quality or {}) if observation is not None else {}

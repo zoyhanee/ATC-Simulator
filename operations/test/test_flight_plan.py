@@ -13,7 +13,7 @@ from scenario.wao_training_scenario import WAOTrainingScenario
 
 def scripted():
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
-    return engine, engine.world.operations
+    return engine, engine.operations
 
 
 def test_strips_cover_only_the_trainee_positions_sorties() -> None:
@@ -64,7 +64,7 @@ def test_phases_follow_the_sortie_through_the_session() -> None:
 def test_generated_session_has_strips_for_every_own_sortie() -> None:
     cfg = WAOSessionConfig(position="WAO6", difficulty="SURGE", duration_s=7200, seed=3)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=cfg))
-    ops = engine.world.operations
+    ops = engine.operations
     view = build_flight_plan(ops, engine.world, 0.0)
     own = [s for s in ops.sorties.values() if not s.initial_moa_occupant]
     assert len(view.strips) == len(own)

@@ -29,7 +29,7 @@ so the tools that read *.jsonl session logs pass them by.
 What still reads across the line (one process for now): the truth
 part's relationships name flights as the core's catalog does and take
 the predicted conflicts from the core's STCA (runtime.relationships);
-event ids ("<tick>.<n>") come from the one World counter. The radar
+event ids ("<tick>.<n>") come from the core World's counter. The radar
 record's two halves come from the engine's step.track_info (the
 simulator's data of each aircraft) and step.flight_data (the core's
 flight data of each track it sees and flight it holds), the
@@ -227,23 +227,23 @@ def truth_checkpoint(engine) -> dict[str, Any]:
             "hold_fix": a.holding.fix_id if getattr(a, "holding", None) else None,
             "fuel_min": None if s.fuel_minutes is None else round(s.fuel_minutes, 2),
         })
-    world = engine.world
     record = {"type": "checkpoint", "tick": engine.clock.tick, "time": round(engine.time, 3), "aircraft": aircraft}
-    if world.operations is not None:
+    if engine.operations is not None:
         # the relationships only the simulated world shows (T18). One process: the core's
         # flight list of this tick first (the truth graph names flights as the core does),
         # handed to the simulator as at the end of the tick (phase 0-6c3c2)
-        world.relationships.update(engine.core)
+        engine.core_world.relationships.update(engine.core)
         engine.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
         engine.simulator.take_core_state()
-        world.truth_relationships.update(engine.simulator)
-        record["relationships"] = world.truth_relationships.records(static=False)
+        truth = engine.world.truth_relationships
+        truth.update(engine.simulator)
+        record["relationships"] = truth.records(static=False)
     return record
 
 
 def core_checkpoint(engine) -> dict[str, Any]:
     """The operational state of a checkpoint (hand-offs, sorties, MOA board ...), flights, the core's relationships."""
-    world = engine.world
+    world = engine.core_world
     operations = world.operations
     ops = None
     if operations is not None:
@@ -276,7 +276,7 @@ def core_checkpoint(engine) -> dict[str, Any]:
         }
     graph = world.relationships
     if operations is not None:
-        graph.update(engine)
+        graph.update(engine.core)
     return {
         "type": "checkpoint",
         "tick": engine.clock.tick,
@@ -289,7 +289,7 @@ def core_checkpoint(engine) -> dict[str, Any]:
 
 def catalog_record(engine) -> dict[str, Any]:
     """Static entities and structural relationships (written once)."""
-    world = engine.world
+    world = engine.core_world
     return {
         "type": "catalog",
         "tick": engine.clock.tick,
@@ -385,7 +385,7 @@ class CoreRecorder(_PartRecorder):
         if not self._checkpoint_due(engine):
             return []
         records = []
-        if not self._catalog_written and engine.world.catalog.built:
+        if not self._catalog_written and engine.core_world.catalog.built:
             self._catalog_written = True
             records.append(catalog_record(engine))
         records.append(core_checkpoint(engine))

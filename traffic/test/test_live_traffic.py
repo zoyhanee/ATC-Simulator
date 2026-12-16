@@ -80,7 +80,7 @@ def test_live_traffic_replaces_scripted_civil_and_is_owned_by_acc() -> None:
 
     aircraft = {a.callsign: a for a in civil(engine)}
     assert set(aircraft) == {"QTR807", "KAL327"}
-    ops = engine.world.operations
+    ops = engine.operations
     assert all(ops.handoff.owner(a.id) == "ACC" for a in aircraft.values())
     # trainee has no authority over live civil traffic
     assert not engine.command_processor.authority.has_control(aircraft["QTR807"].id)
@@ -236,7 +236,7 @@ def test_live_tracks_get_identity_and_route() -> None:
     manager = LiveTrafficManager(ScheduledFeed(FakeProvider([SAMPLE])), routes=routes, clock=lambda: 1000.0)
     engine = SimulationEngine(world=World(), scenario=WAOScenario(live_traffic=manager), route_lookup=core_routes)
     engine.tick()
-    ops = engine.world.operations
+    ops = engine.operations
     aircraft = {a.callsign: a for a in civil(engine)}
     assert ops.identity_of(aircraft["KAL327"].id) == "F"
     assert ops.identity_of(aircraft["QTR807"].id) == "T"
@@ -253,11 +253,11 @@ def test_set_identity_command_is_recorded() -> None:
     for _ in range(130):
         engine.tick()
     falcon = next(a for a in engine.world.aircraft() if a.callsign == "FALCON01")
-    assert engine.world.operations.identity_of(falcon.id) == "F"
+    assert engine.operations.identity_of(falcon.id) == "F"
     engine.submit_command(SetIdentityCommand(aircraft_id=falcon.id, code="A", issuer="WAO1"))
     result = engine.tick()
     assert result.command_results[0].success
-    assert engine.world.operations.identity_of(falcon.id) == "A"
+    assert engine.operations.identity_of(falcon.id) == "A"
     changed = [e for e in result.events if getattr(e, "kind", None) == EventKind.TRACK_IDENTITY_CHANGED]
     assert changed and changed[0].data["identity"] == "A"
     engine.submit_command(SetIdentityCommand(aircraft_id=falcon.id, code="Z", issuer="WAO1"))

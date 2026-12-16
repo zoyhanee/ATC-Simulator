@@ -21,7 +21,7 @@ from scenario.wao_training_scenario import WAOTrainingScenario
 def session(position="WAO1", difficulty="SURGE", seed=4) -> tuple[SimulationEngine, ConsolePicture]:
     config = WAOSessionConfig(position=position, difficulty=difficulty, seed=seed)
     engine = SimulationEngine(world=World(), scenario=WAOTrainingScenario(config=config, live_traffic=None))
-    ops = engine.world.operations
+    ops = engine.operations
     engine.set_controllers([RuleBasedWAO(ops.airspace, ops.trainee_position)])     # the AI works the sorties
     picture = ConsolePicture(engine.bus)        # created after the session start: the plan is latched
     picture.update()
@@ -45,7 +45,7 @@ def run():
     seen = {"mismatch": [], "unknown_eta": 0, "phases": set(), "first": None}
     for position, seed in (("WAO1", 4), ("WAO2", 7)):
         engine, picture = session(position, seed=seed)
-        seen["first"] = seen["first"] or build_day_plan(picture, engine.world.operations.airspace)
+        seen["first"] = seen["first"] or build_day_plan(picture, engine.operations.airspace)
         _compare(engine, picture, seen)
     return seen
 
@@ -56,7 +56,7 @@ def _compare(engine, picture, seen) -> None:
         picture.update()
         if tick % 10:
             continue
-        ops = engine.world.operations
+        ops = engine.operations
         observation = engine.last_observation
         core = build_flight_plan(ops, engine.world, engine.time,
                                  observed=observation.aircraft_states if observation else None)
@@ -106,7 +106,7 @@ def test_a_track_without_a_speed_has_no_eta(run) -> None:
 
 def test_background_sorties_are_on_the_board_not_on_the_strips() -> None:
     engine, picture = session()
-    ops = engine.world.operations
+    ops = engine.operations
     background = {s.callsign for s in ops.sorties.values() if s.initial_moa_occupant}
     assert background and {c for c, p in picture.plans.items() if p.background} == background
     view = build_day_plan(picture, ops.airspace)
@@ -121,7 +121,7 @@ def test_a_reset_publishes_the_new_sessions_plan_only() -> None:
     engine.scenario.config.seed = 11                 # another day plan
     engine.reset()
     picture.update()
-    after = {s.callsign for s in engine.world.operations.sorties.values()}
+    after = {s.callsign for s in engine.operations.sorties.values()}
     assert before and after and before - after
     assert set(picture.plans) == after
     late = ConsolePicture(engine.bus)
@@ -131,7 +131,7 @@ def test_a_reset_publishes_the_new_sessions_plan_only() -> None:
 
 def test_military_plans_are_not_filed_as_civil_flights() -> None:
     engine, _ = session()
-    ops = engine.world.operations
+    ops = engine.operations
     civil = list(ops.civil_flights)
     engine.tick()
     assert [f.callsign for f in ops.civil_flights[:len(civil)]] == [f.callsign for f in civil]

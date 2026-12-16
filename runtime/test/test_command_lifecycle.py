@@ -38,7 +38,7 @@ def _run(tmp_path, decide=False):
     done = set()
 
     def script(engine):
-        ops = engine.world.operations
+        ops = engine.operations
         for aircraft in list(engine.world.aircraft()):
             if ops.handoff.offered_to(aircraft.id) == "WAO1" and aircraft.id not in done:
                 done.add(aircraft.id)

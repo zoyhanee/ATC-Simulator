@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 from knowledge.location import Location
 from operations.data.korea_mcrc import TEST_AREAS, WAO_MOA_POOLS, build_airspace, wao_view
-from operations.operations import Operations, OperationsConfig
+from operations.operations import OperationsConfig
 from operations.runway import SurfaceWind
 from operations.sortie import SortieStatus
 from runtime.world import World
@@ -53,6 +54,7 @@ class WAOTrainingScenario(BaseScenario):
     encounters: object | None = field(default=None, init=False)
     # the session's plan (initialize), and the simulator's operations built from it (bind_simulator)
     plan: SessionPlan | None = field(default=None, init=False, repr=False, compare=False)
+    builds_session_plan: ClassVar[bool] = True
     simulated: object | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
@@ -126,12 +128,10 @@ class WAOTrainingScenario(BaseScenario):
         self.observation_model = make_observation_model(
             self.config.observation, seed=self.config.seed, radar_sites=self.config.radar_sites,
         )
-        # the session's plan: the core is built from it here, the simulator's side from the same plan
+        # the session's plan: each side builds its operations from it, the core
+        # (runtime.core_engine.CoreEngine.open_session, phase 0-6c5b) and the simulator
         # (sim.engine.SimulatorEngine.bind_operations, phase 0-6c4a)
         self.plan = self.build_plan()
-        operations = Operations.from_plan(self.plan)
-        world.operations = operations
-        operations.initialize(world)
 
     def update(self, world: World, simulation_time: float) -> None:
         self._world_time = simulation_time
@@ -141,7 +141,6 @@ class WAOTrainingScenario(BaseScenario):
 
     def reset(self, world: World) -> None:
         self._world_time = 0.0
-        world.operations = None
         self.simulated = None
 
     def completed(self, world: World) -> bool:
