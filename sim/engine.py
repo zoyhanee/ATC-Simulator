@@ -155,6 +155,24 @@ class SimulatorEngine:
         if self.operations is not None:
             self.operations.close_readers()
 
+    def run_operations(self, now: float, tick: int) -> None:
+        """
+        The simulator's operations steps of a tick
+        (sim.operations.SimulatedOperations): late MOA occupants and
+        sorties, transits and encounters, civil and live traffic, reports.
+        Each message it sends carries its step, where the core takes it
+        among its own steps (runtime.core_engine.CoreEngine.run_operations,
+        phase 0-6c5i). Nothing without a session.
+        """
+        operations = self.operations
+        if operations is None:
+            return
+        operations.begin_tick(now, tick)
+        operations.launch_sorties(self.world)
+        operations.fly_transits(self.world)
+        operations.start_civil(self.world)
+        operations.report(self.world)
+
     def update_scenario(self, time: float) -> None:
         if self.scenario is None:
             return

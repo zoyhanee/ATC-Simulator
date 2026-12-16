@@ -49,17 +49,17 @@ class SimulationEngine:
     ----------
     1. advance clock (dt = clock.delta_time seconds)
     2. sim: scenario update (spawns)
-    3. operations: the simulator's part (sim.operations.SimulatedOperations:
-       simulated positions, traffic, encounters, live ADS-B) and the core's
-       (operations.Operations: MOA board, hand-offs, CDCM, flight plans,
-       ADS-B) in turn (slice C, phase 0-6c3a); the simulator reads its copy
-       of the core's state (phase 0-6c3c2, sim.core_view.CoreState: the
-       end of the last tick's, or the CoreSnapshot at CSP_OPERATIONS the
-       core sent when it took the simulator's messages between ticks,
-       0-6c5d; what it does itself in the step it keeps on its side);
-       after each of its steps the core takes the events
-       and coordination messages it sent (numbers the events, applies the
-       messages; phase 0-6c3b2, runtime.simulator_link)
+    3. operations: the core starts its tick and takes the simulator's
+       messages sent between ticks (answering with its state if they changed
+       it, 0-6c5d); the simulator's steps (sim.operations.SimulatedOperations:
+       simulated positions, traffic, encounters, live ADS-B), each sent with
+       its step, reading its copy of the core's state (phase 0-6c3c2,
+       sim.core_view.CoreState: the end of the last tick's, or the
+       CoreSnapshot at CSP_OPERATIONS); then the core's (operations.Operations:
+       MOA board, hand-offs, CDCM, flight plans, ADS-B), taking the events
+       and coordination messages of each simulator step at its place
+       (numbers the events, applies the messages; phase 0-6c3b2,
+       runtime.simulator_link; one call per side since 0-6c5i)
     4. core: control authority, position staffing
     5. observation: sim plots (the observation model's simulator half,
        publish_plots) -> core tracks (its core half's track, phase 0-6c4b;
@@ -496,35 +496,24 @@ class SimulationEngine:
 
     def _update_operations(self, dt: float) -> None:
         """
-        The operations steps of a tick (docs/architecture/21 section 16.2),
-        the core's (operations.Operations) and the simulator's
-        (sim.operations.SimulatedOperations) in turn. The simulator reads the
-        core's state of the end of the last tick (phase 0-6c2); after each of
-        its steps the core takes that step's coordination messages and events
-        (phase 0-6c3b2), and first what was sent between ticks and not taken yet.
+        The operations steps of a tick (docs/architecture/21 section 16.2):
+        the core starts its tick and takes what was sent between ticks, then
+        the simulator (sim.operations.SimulatedOperations) runs all its steps
+        and the core (operations.Operations) its own, taking the simulator's
+        messages of each step at that step's place (phase 0-6c5i; before, the
+        coordinator called the two in turn). The simulator reads the core's
+        state of the end of the last tick, or its answer to the messages sent
+        between ticks (phases 0-6c2, 0-6c5d).
         """
 
-        # each side's steps on its own world (phase 0-6c5b)
-        core, simulator, world, core_world = self.operations, self.simulator.operations, self.world, self.core_world
-        if core is None:
+        if self.operations is None:
             return
         now, tick = self.clock.time, self.clock.tick
-        take = self.core.take_from_simulator
-        core.begin_tick(now, tick)
+        self.core.begin_operations(now, tick)
         # what was sent between ticks and not taken yet; the core's state only if that changed it (0-6c5d)
         self.take_between_ticks()
-        simulator.begin_tick(now, tick)
-        core.reserve_upcoming()
-        simulator.launch_sorties(world)
-        take(v1.SimStep.SS_LAUNCH)
-        core.review_cdcm(core_world)
-        simulator.fly_transits(world)
-        take(v1.SimStep.SS_TRANSITS)                   # with the flight plans filed (encounters)
-        simulator.start_civil(world)
-        take(v1.SimStep.SS_CIVIL)
-        core.take_adsb(core_world)
-        simulator.report(world)
-        take(v1.SimStep.SS_REPORT)
+        self.simulator.run_operations(now, tick)
+        self.core.run_operations()
 
     def _run_controller(self) -> Observation:
         aircraft_states = (

@@ -18,11 +18,13 @@ They reach the core only by messages: Coordination (`coordination`,
 below) and events (`emit`), both through the simulator's outbox
 (sim.outbox: with their place in the tick, phase 0-6c3b2), filed flight
 plans (also through the outbox, topics.FLIGHT_PLAN_FILED, phase 0-6c3c3b)
-and ADS-B reports (topics.ADSB). The coordinator
-(runtime.simulation_engine) runs the simulator's steps of a tick between
-the core's steps, in the order of 16.2; after each of them the core
-takes that step's coordination, events and plans, so the order of state
-changes and events is the one it had while both were one object.
+and ADS-B reports (topics.ADSB). The simulator runs all its steps of a
+tick (sim.engine.SimulatorEngine.run_operations), then the core runs its
+own and takes each simulator step's coordination, events and plans at
+that step's place in the order of 16.2
+(runtime.core_engine.CoreEngine.run_operations, phase 0-6c5i), so the
+order of state changes and events is the one it had while both were one
+object.
 
 What it knows of the session is static or the simulator's own: the
 airspace, the operations config, the trainee position, the seed (flight
@@ -186,7 +188,7 @@ class SimulatedOperations:
         self.script.detach()
 
     # ------------------------------------------------------------------
-    # The simulator's steps of a tick (the coordinator calls them in order)
+    # The simulator's steps of a tick (SimulatorEngine.run_operations calls them in order)
     # ------------------------------------------------------------------
 
     def initialize(self, world) -> None:

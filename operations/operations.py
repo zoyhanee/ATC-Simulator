@@ -930,12 +930,12 @@ class Operations:
                 self.board.reserve(sortie.assigned_moa, sortie.callsign)
 
     # ------------------------------------------------------------------
-    # The core's steps of a tick (the coordinator, runtime.simulation_engine,
-    # runs them between the simulator's steps, sim.operations)
+    # The core's steps of a tick (runtime.core_engine.CoreEngine.run_operations
+    # runs them after the simulator's steps, sim.operations, phase 0-6c5i)
     # ------------------------------------------------------------------
 
     def begin_tick(self, now: float, tick: int) -> None:
-        """The tick's clock (the coordinator sets it before the operations steps)."""
+        """The tick's clock (CoreEngine.begin_operations sets it before the operations steps)."""
         self.now = now
         self.tick = tick
 

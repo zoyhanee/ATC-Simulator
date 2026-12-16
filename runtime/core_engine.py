@@ -107,6 +107,32 @@ class CoreEngine:
         # the simulator's events, coordination messages and command progress, taken at their place in the tick
         self.simulator_link = SimulatorLink(world, bus, self.apply_command_progress)
 
+    def begin_operations(self, now: float, tick: int) -> None:
+        """The tick's clock for the operations (before it takes what was sent between ticks)."""
+        operations = self.world.operations
+        if operations is not None:
+            operations.begin_tick(now, tick)
+
+    def run_operations(self) -> None:
+        """
+        The core's operations steps of a tick (operations.Operations), after
+        the simulator ran its own (sim.engine.SimulatorEngine.run_operations):
+        the messages of each simulator step are taken at that step's place
+        among the core's, so events are numbered as when the two sides were
+        called in turn (phase 0-6c5i).
+        """
+        operations = self.world.operations
+        if operations is None:
+            return
+        take = self.take_from_simulator
+        operations.reserve_upcoming()
+        take(v1.SimStep.SS_LAUNCH)
+        operations.review_cdcm(self.world)
+        take(v1.SimStep.SS_TRANSITS)                   # with the flight plans filed (encounters)
+        take(v1.SimStep.SS_CIVIL)
+        operations.take_adsb(self.world)               # the live ADS-B reports the simulator sent at SS_CIVIL
+        take(v1.SimStep.SS_REPORT)
+
     def take_from_simulator(self, step: v1.SimStep) -> None:
         """The simulator's events (numbered here), coordination and progress of `step` (runtime.simulator_link)."""
         self.simulator_link.take(step)

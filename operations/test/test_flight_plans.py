@@ -121,8 +121,9 @@ def test_an_encounter_reaches_the_core_at_its_step_and_is_counted_by_the_lockste
     """
     Phase 0-6c3c3b: the simulator files an encounter in its transit step
     (SS_TRANSITS) on a topic without a key, so that a lockstep across two
-    processes counts it, and the core files it before the simulator's
-    civil step starts the flight in the same tick.
+    processes counts it, and the core files it before it takes the
+    simulator's civil step, which starts the flight in the same tick (the
+    core runs its steps after the simulator's since phase 0-6c5i).
     """
     from bus.dds import QOS_TABLE
 
@@ -132,25 +133,26 @@ def test_an_encounter_reaches_the_core_at_its_step_and_is_counted_by_the_lockste
     simulated.encounters = EncounterInjector(seed="test")
     filed = plan("ENC01", takeoff_time_s=ops.now)
     seen: list = []
-    start_civil = simulated.start_civil
+    take = eng.core.take_from_simulator
 
-    def civil_step(world) -> None:
-        seen.append([f.callsign for f in ops.civil_flights])
-        start_civil(world)
+    def core_takes(step) -> None:
+        if step in (v1.SimStep.SS_TRANSITS, v1.SimStep.SS_CIVIL):
+            seen.append([f.callsign for f in ops.civil_flights])
+        take(step)
 
-    simulated.start_civil = civil_step
+    eng.core.take_from_simulator = core_takes
     fly_transits = simulated.fly_transits
 
     def transit_step(world) -> None:
         fly_transits(world)
         with simulated.outbox.step(v1.SimStep.SS_TRANSITS):
-            if not seen:
+            if filed.order is None:
                 simulated.encounters.file(simulated, filed)
 
     simulated.fly_transits = transit_step
     eng.tick()
     assert filed.order is not None and filed.order.step == v1.SimStep.SS_TRANSITS
-    assert "ENC01" in seen[0]
+    assert "ENC01" not in seen[0] and "ENC01" in seen[1]          # filed at SS_TRANSITS, not before
     flight = next(f for f in ops.civil_flights if f.callsign == "ENC01")
     assert flight.spawned and flight.aircraft_id in eng.world.entities
 

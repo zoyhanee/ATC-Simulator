@@ -16,8 +16,11 @@ every event of the session), applies each coordination message
 and the order of state changes are those they had while both sides were
 one object.
 
-In one process the coordinator (runtime.simulation_engine) calls `take`
-right after the simulator's step, and for SS_BETWEEN_TICKS right after
+In one process the core (runtime.core_engine.CoreEngine) calls `take`
+for each operations step at its place among its own steps, after the
+simulator ran them all (CoreEngine.run_operations, phase 0-6c5i), the
+coordinator (runtime.simulation_engine) calls it right after the
+simulator's motion and separation steps, and for SS_BETWEEN_TICKS right after
 the simulator sent them (session start, the instructor) and again at the
 start of a tick's operations steps (CoreEngine.take_between_ticks: the
 core answers with its state only when it took something, phase 0-6c5d;
