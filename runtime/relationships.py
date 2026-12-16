@@ -343,10 +343,10 @@ class TruthRelationships(RelationshipGraph):
     @staticmethod
     def _has_session(engine) -> bool:
         """The simulator's operations of a session (phase 0-6c4a: not the core's)."""
-        return engine.simulator.operations is not None
+        return engine.operations is not None
 
     def _build(self, engine, want) -> None:
-        world, operations = engine.world, engine.simulator.operations
+        world, operations = engine.world, engine.operations
         core = operations.core
         refs = core.flight_refs()
         self._flights(world, refs, want)

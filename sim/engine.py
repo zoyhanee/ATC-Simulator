@@ -36,10 +36,12 @@ from sim.pilot import FlyingAircraft, PseudoPilot
 
 
 class SimulatorEngine:
-    def __init__(self, world, scenario=None, bus=None) -> None:
+    def __init__(self, world, scenario=None, bus=None, clock=None) -> None:
         self.world = world
         self.scenario = scenario
         self.bus = bus
+        # the session clock, advanced by whoever drives the ticks (the coordinator in one process)
+        self.clock = clock
         # what the simulator sends the core: its events, coordination and command progress, with their place in the tick
         self.outbox = SimOutbox(bus)
         # the simulator's part of the session's operations (bind_operations, phase 0-6c3a)
@@ -57,6 +59,10 @@ class SimulatorEngine:
         self.state_events = StateEventTracker()
         self.history = StateHistory()
         self.last_conflicts: list = []
+
+    @property
+    def time(self) -> float:
+        return self.clock.time
 
     @property
     def core_view(self) -> CoreView | None:

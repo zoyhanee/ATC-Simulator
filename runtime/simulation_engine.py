@@ -74,7 +74,8 @@ class SimulationEngine:
        and dynamics, state-change events (the core numbers them) and the
        clearances' progress (CommandProgress; the core records it)
     8. sim: loss of separation (ground truth; the core numbers its
-       events); core: STCA
+       events); core: STCA (the truth's losses only without flight plans
+       or in a TRUTH comparison, T16)
     9. core relationships; the core's state goes to the sim (hand-off
        of the end of the tick); the simulated world's relationships,
        core: flight data; events -> Event messages,
@@ -159,7 +160,7 @@ class SimulationEngine:
         if self.bus is None:
             self.bus = default_bus()
         self.core = CoreEngine(self.world, self.clock, self.bus, route_lookup=self.route_lookup)
-        self.simulator = SimulatorEngine(self.world, self.scenario, self.bus)
+        self.simulator = SimulatorEngine(self.world, self.scenario, self.bus, clock=self.clock)
         self.events = EventStream(self.bus)
         self.day_plan = DayPlanPublisher()
 
@@ -241,15 +242,16 @@ class SimulationEngine:
         self.core.take_from_simulator(v1.SimStep.SS_MOTION)
         conflicts = self.simulator.evaluate_separation(tick, now)
         self.core.take_from_simulator(v1.SimStep.SS_SEPARATION)
-        # STCA (scenarios without flight plans: truth bridge T16, pairs in loss of separation get no alert)
-        self.core.predict_conflicts(self.last_observation, conflicts)
+        # STCA. Only a session without flight plans or a TRUTH comparison reads the ground
+        # truth's losses (bridge T16, one process only); the core of a session never gets them
+        self.core.predict_conflicts(self.last_observation, conflicts if self.core.reads_ground_truth else [])
 
-        # entity relationships (every radar sweep)
-        self.world.relationships.maybe_update(self)
+        # entity relationships (every radar sweep), each side's graph from its own engine (phase 0-6c5)
+        self.world.relationships.maybe_update(self.core)
         # lockstep hand-off (phase 0-6c2): the core's state at the end of the tick (with its STCA alerts)
         self.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
         self.simulator.take_core_state()
-        self.world.truth_relationships.maybe_update(self)
+        self.world.truth_relationships.maybe_update(self.simulator)
         self.core.publish_flight_data()
 
         domain_events = self.world.drain_events()

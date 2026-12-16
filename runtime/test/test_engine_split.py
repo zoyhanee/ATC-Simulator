@@ -437,3 +437,24 @@ def test_the_core_looks_the_live_flights_routes_up_itself() -> None:
     assert SimulationEngine(world=World(), scenario=WAOScenario(seed=7)).world.operations.adsb.routes is None
     for name in ("wao_scenario.py", "wao_training_scenario.py", "drill_scenario.py"):
         assert "live_traffic, \"routes\"" not in (ROOT / "scenario" / name).read_text(encoding="utf-8")
+
+
+def test_a_sessions_core_gets_no_ground_truth_and_each_graph_its_own_side() -> None:
+    """Phase 0-6c5: the core of a session never gets the truth's losses; the graphs get their side's engine."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    assert not engine.core.reads_ground_truth
+    losses, sides, truth = [], set(), [SimpleNamespace(first_aircraft_id=None, second_aircraft_id=None)]
+    engine.simulator.evaluate_separation = lambda tick, now: truth          # a loss in the ground truth
+    predict = engine.core.predict_conflicts
+    engine.core.predict_conflicts = lambda observation, given: (losses.append(given), predict(observation, given))[1]
+    for graph in (engine.world.relationships, engine.world.truth_relationships):
+        update = graph.update
+        graph.update = lambda side, graph=graph, update=update: (
+            sides.add((type(graph).__name__, type(side).__name__)), update(side))[1]
+    for _ in range(30):
+        engine.tick()
+    assert losses == [[]] * 30
+    assert sides == {("CoreRelationships", "CoreEngine"), ("TruthRelationships", "SimulatorEngine")}
+    assert SimulationEngine(world=World()).core.reads_ground_truth          # no flight plans: one process only
+    engine.core.stca_source = "TRUTH"                                       # a comparison run: one process only
+    assert engine.core.reads_ground_truth

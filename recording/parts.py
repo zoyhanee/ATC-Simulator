@@ -233,10 +233,10 @@ def truth_checkpoint(engine) -> dict[str, Any]:
         # the relationships only the simulated world shows (T18). One process: the core's
         # flight list of this tick first (the truth graph names flights as the core does),
         # handed to the simulator as at the end of the tick (phase 0-6c3c2)
-        world.relationships.update(engine)
+        world.relationships.update(engine.core)
         engine.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
         engine.simulator.take_core_state()
-        world.truth_relationships.update(engine)
+        world.truth_relationships.update(engine.simulator)
         record["relationships"] = world.truth_relationships.records(static=False)
     return record
 

@@ -473,7 +473,8 @@ class CoreEngine:
         observation made at the start of the tick holds the radar plots
         and the state before this tick's motion, so the tracks are
         dead-reckoned over their age plus the tick. Aircraft without a
-        radar track get no alert.
+        radar track get no alert. `losses` (the ground truth's) is read only
+        on the truth path (reads_ground_truth).
         """
 
         operations = self.world.operations
@@ -530,6 +531,19 @@ class CoreEngine:
         publish = getattr(self.world.operations, "publish_flight_data", None)
         if callable(publish):
             publish(self.world)
+
+    @property
+    def time(self) -> float:
+        return self.clock.time
+
+    @property
+    def reads_ground_truth(self) -> bool:
+        """
+        The core reads the ground truth (World) - truth bridges T1 / T9 / T16 of a
+        session without flight plans, or STCA on the truth for comparison: such a
+        run stays in one process (phase 0-6c5); a session's core never does.
+        """
+        return self.world.operations is None or self.stca_source != "OBSERVED"
 
     def bind_operations(self) -> None:
         operations = self.world.operations
