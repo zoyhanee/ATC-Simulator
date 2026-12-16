@@ -224,13 +224,13 @@ class ReplaySession:
 
     @staticmethod
     def _fix_by_name(engine, identifier: str) -> Waypoint:
-        operations = engine.world.operations
-        if operations is not None:
-            for moa in operations.airspace.moas.values():
+        plan = getattr(engine.scenario, "plan", None)
+        if plan is not None:
+            for moa in plan.airspace.moas.values():
                 for fix in (moa.entry, moa.holding_fix):
                     if fix.identifier == identifier:
                         return fix
-            for base in operations.airspace.bases.values():
+            for base in plan.airspace.bases.values():
                 if identifier in (base.icao, base.identifier):
                     return Waypoint(identifier=identifier, location=base.location)
         raise ValueError(f"cannot rebuild fix {identifier} (log schema 1.0)")
@@ -241,15 +241,15 @@ class ReplaySession:
         """
 
         tick = engine.clock.tick
-        operations = engine.world.operations
+        simulated = engine.simulator.operations
         for record in self.instructor.get(tick, []):
+            # through the simulator, as the instructor set them live (phase 0-6c4c)
             data = record["data"]
             if record["kind"] == "WIND_CHANGED":
-                from operations.runway import SurfaceWind
-
-                operations.set_wind(engine.world, data["base"], SurfaceWind(data["direction_deg"], data["speed_kt"]))
+                simulated.instructor_wind(engine.world, data["base"], data["direction_deg"], data["speed_kt"])
             else:
-                operations.set_active_runway(engine.world, data["base"], data["active"] if data.get("manual") else None)
+                simulated.instructor_runway(engine.world, data["base"], data["active"] if data.get("manual") else None)
+            engine.take_between_ticks()
         for record in self.staffing.get(tick, []):
             engine.scheduled_staffing.append((record["data"]["position"], record["data"]["agent"]))
         for record in self.decisions.get(tick, []):

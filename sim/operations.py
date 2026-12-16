@@ -37,6 +37,7 @@ from bus import v1
 from operations.adiz import build_adiz_zones
 from operations.airspace import MOA
 from operations.operations import OperationsConfig, planned_flight_id
+from operations.position_names import INSTRUCTOR
 from runtime.sim_event import SimEvent
 from sim.core_view import CoreView
 from sim.exercise_script import ExerciseScript
@@ -143,6 +144,25 @@ class SimulatedOperations:
         if sortie.kind == "TRANSIT":
             return self.trainee_position in sortie.handoff_chain
         return self.airspace.position_for_base(sortie.base_id) == self.trainee_position
+
+    def instructor_runway(self, world, base_id: str, runway: str | None) -> None:
+        """
+        The instructor sets a base's active runway (None: back to the wind),
+        told to the core like a counterpart position's report (phase 0-6b3d);
+        the simulator host and the replay of a log both send it this way.
+        """
+        self.coordination.send(world, v1.CoordinationKind.CO_ACTIVE_RUNWAY, from_position=INSTRUCTOR,
+                               base_id=base_id, text=runway or "", origin=v1.Origin.ORIGIN_INSTRUCTOR)
+
+    def instructor_wind(self, world, base_id: str, direction_deg: float, speed_kt: float) -> None:
+        """
+        The instructor sets a base's surface wind (like instructor_runway), as
+        given: the host normalises a console's value, a replay sends the
+        recorded one unchanged.
+        """
+        self.coordination.send(world, v1.CoordinationKind.CO_SURFACE_WIND, from_position=INSTRUCTOR,
+                               base_id=base_id, value=direction_deg, value2=speed_kt,
+                               origin=v1.Origin.ORIGIN_INSTRUCTOR)
 
     def emit(self, kind: str, source: str | None = None, **data) -> None:
         """An event of the simulated traffic, for the core to number."""

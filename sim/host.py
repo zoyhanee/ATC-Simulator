@@ -29,7 +29,6 @@ from controller.rule_based_wao import RuleBasedWAO
 from knowledge.nav_mode import NavMode
 from knowledge.route_navigation import RouteNavigation
 from operations.data.korea_mcrc import WAO_POSITIONS
-from operations.position_names import INSTRUCTOR
 from recording.session_recorder import SessionRecorder
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
@@ -120,7 +119,17 @@ class SimulatorHost:
 
     @property
     def operations(self):
+        """
+        The core's session object in this process (tests and the in-process
+        view read it); the host itself reads the session plan and the
+        simulator's side (phase 0-6c4c).
+        """
         return self.engine.world.operations if self.engine is not None else None
+
+    @property
+    def plan(self):
+        """The session's plan (scenario.session_plan.SessionPlan), None before a session or without one."""
+        return getattr(self.engine.scenario, "plan", None) if self.engine is not None else None
 
     @property
     def speed_locked(self) -> bool:
@@ -181,9 +190,9 @@ class SimulatorHost:
     def _started(self, resume: bool | None) -> None:
         self.halted = False
         self.agent = None
-        operations = self.operations
-        if operations is not None and self.replay is None:
-            self.agent = RuleBasedWAO(operations.airspace, operations.trainee_position or None)
+        plan = self.plan
+        if plan is not None and self.replay is None:
+            self.agent = RuleBasedWAO(plan.airspace, plan.trainee_position or None)
             self.agent.enabled = self.setup.ai
             self.engine.set_controllers([self.agent])
         self._accumulator = 0.0
@@ -234,16 +243,16 @@ class SimulatorHost:
         name = self.scenario_name
         stamp = wallclock.strftime("%Y%m%d_%H%M%S")
         path = os.path.join(self.log_dir, f"session_{name}_{stamp}.jsonl")
-        operations = self.operations
+        plan = self.plan
         self.recorder = SessionRecorder(
             path,
             scenario=name,
             seed=self.setup.config.seed if name in WAO_IDS else self.setup.seed,
-            position=(operations.trainee_position or None) if operations is not None else None,
+            position=(plan.trainee_position or None) if plan is not None else None,
             controller="AI" if self.setup.ai else "HUMAN",
             metadata={
                 "civil_traffic": self.setup.traffic,
-                "session": getattr(operations, "session_config", None),
+                "session": plan.session_config if plan is not None else None,
                 "traffic_source": ATTRIBUTION if self.setup.traffic != "SIM" else None,
                 "replay_of": self.replay_path if self.setup.traffic == "REPLAY" else None,
                 "scoring": self.engine.scoring_enabled,
@@ -400,20 +409,17 @@ class SimulatorHost:
 
     def _instructor_aerodrome(self, message: v1.SimControl) -> None:
         """The instructor sets a base's runway or wind (the environment, recorded as an event)."""
-        operations = self.operations
-        if self.halted or operations is None:
+        simulated = self.engine.simulator.operations if self.engine is not None else None
+        if self.halted or simulated is None:
             raise Rejected("no session")
-        if message.base_id not in operations.airspace.bases:
+        if message.base_id not in simulated.airspace.bases:
             raise Rejected(f"base {message.base_id}")
-        # told to the core like a counterpart position's report (phase 0-6b3d)
-        coordination, world = self.engine.simulator.operations.coordination, self.engine.world
+        world = self.engine.world
         if message.kind == K.SC_SET_RUNWAY:
-            coordination.send(world, v1.CoordinationKind.CO_ACTIVE_RUNWAY, from_position=INSTRUCTOR,
-                              base_id=message.base_id, text=message.runway or "", origin=v1.Origin.ORIGIN_INSTRUCTOR)
+            simulated.instructor_runway(world, message.base_id, message.runway or None)
         else:
-            coordination.send(world, v1.CoordinationKind.CO_SURFACE_WIND, from_position=INSTRUCTOR,
-                              base_id=message.base_id, value=message.wind_direction_deg % 360.0,
-                              value2=max(0.0, message.wind_speed_kt), origin=v1.Origin.ORIGIN_INSTRUCTOR)
+            simulated.instructor_wind(world, message.base_id, message.wind_direction_deg % 360.0,
+                                      max(0.0, message.wind_speed_kt))
         self.engine.take_between_ticks()
 
     # -- what the host publishes ----------------------------------------------

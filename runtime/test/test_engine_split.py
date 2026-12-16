@@ -410,3 +410,18 @@ def test_the_simulator_sends_the_plots_and_the_core_builds_the_picture() -> None
     assert calls == ["track"]
     source = (ROOT / "runtime" / "simulation_engine.py").read_text(encoding="utf-8")
     assert ".observation_model.observe(" not in source
+
+
+def test_the_instructors_runway_and_wind_go_through_the_simulator_also_in_a_replay() -> None:
+    """Phase 0-6c4c: the simulator host and the replay of a log tell the core like the instructor did live."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    simulated, core = engine.simulator.operations, engine.world.operations
+    base = next(iter(core.runways))
+    simulated.instructor_wind(engine.world, base, 360.0, 15.0)    # a replayed record: as recorded
+    assert core.runways[base].wind.speed_kt != 15.0 or core.runways[base].wind.direction_deg != 360.0
+    engine.take_between_ticks()
+    assert (core.runways[base].wind.direction_deg, core.runways[base].wind.speed_kt) == (360.0, 15.0)
+    replay = (ROOT / "replay" / "replay_session.py").read_text(encoding="utf-8")
+    assert ".set_wind(" not in replay and ".set_active_runway(" not in replay
+    host = (ROOT / "sim" / "host.py").read_text(encoding="utf-8")
+    assert host.count("world.operations") == 1          # the host's `operations` property (tests, in-process view)
