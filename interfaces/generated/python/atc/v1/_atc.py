@@ -78,6 +78,8 @@ class ClockMode(idl.IdlEnum, typename="atc.v1.ClockMode", default="CLOCK_LOCKSTE
 class TickPhase(idl.IdlEnum, typename="atc.v1.TickPhase", default="PHASE_INPUT_COMPLETE"):
     PHASE_INPUT_COMPLETE = auto()
     PHASE_TICK_DONE = auto()
+    PHASE_COMMANDS_DONE = auto()
+    PHASE_FLIGHT_DONE = auto()
 
 @dataclass
 @annotate.appendable

@@ -70,10 +70,11 @@ class SimulationEngine:
        event; one replacing the command on the same axis supersedes it,
        which the core sees itself, phase 0-6c3c1), scheduled events
     7. the core's state and clearances go to the sim (hand-off 2 of the
-       lockstep); sim (SimulatorEngine.fly): the pseudo-pilot flies the
-       clearances, guidance and dynamics, state-change events and the
-       clearances' progress (CommandProgress), loss of separation (ground
-       truth)
+       lockstep; TimeSync PHASE_COMMANDS_DONE, 0-6c5l); sim
+       (SimulatorEngine.fly): the pseudo-pilot flies the clearances,
+       guidance and dynamics, state-change events and the clearances'
+       progress (CommandProgress), loss of separation (ground truth);
+       TimeSync PHASE_FLIGHT_DONE
     8. core (CoreEngine.take_flight, one call per side since 0-6c5j):
        numbers the simulator's state-change and separation events, records
        the progress; STCA (the truth's losses only without flight plans or
@@ -251,8 +252,10 @@ class SimulationEngine:
 
         # lockstep hand-off (phase 0-6c2): the core's state after this tick's commands
         self.core.send_state(v1.CoreStatePoint.CSP_COMMANDS)
+        self.events.time_sync(tick, now, v1.TickPhase.PHASE_COMMANDS_DONE, "core")     # mid-tick marker (0-6c5l)
         # the simulator flies the tick (phase 0-6c5j: one call per side), then the core takes its messages
         conflicts = self.simulator.fly(dt, tick, now)
+        self.events.time_sync(tick, now, v1.TickPhase.PHASE_FLIGHT_DONE, "sim")
         self.core.take_flight()
         # STCA. Only a session without flight plans or a TRUTH comparison reads the ground
         # truth's losses (bridge T16, one process only); the core of a session never gets them

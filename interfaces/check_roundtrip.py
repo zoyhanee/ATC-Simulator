@@ -22,6 +22,7 @@ from atc.v1 import (  # noqa: E402  (generated)
     SimSetup, FlightEnded,
     TruthPair, TruthRoute,
     SetIdentityParams, SystemTrackBatch, TurnDirection, SimOrder, SimStep, CommandProgress, CommandStatus,
+    TimeSync, TickPhase, TopicCount, ClockMode,
     CoreSnapshot, CoreStatePoint, HandoffRef, SortieRef, CallsignRef, RunwayRef, CatalogFlight, CatalogLink, StcaPair,
 )
 
@@ -143,6 +144,8 @@ def samples() -> dict:
                                last_request_note="base NOWHERE"),
         "SimSetup": SimSetup(host="sim", setup_json='{"scenario": "WAO6"}'),
         "FlightEnded": FlightEnded(callsign="FALCON A", time_s=5400.0),
+        "TimeSync": TimeSync(stamp=S, mode=ClockMode.CLOCK_LOCKSTEP, speed=1.0, phase=TickPhase.PHASE_FLIGHT_DONE,
+                             sender="sim", sent=[TopicCount(topic="atc_v1_sim_events", count=3)]),
         "InstructorPicture": InstructorPicture(
             stamp=S, los=[TruthPair(first="FALCON A", second="KAL123")],
             routes=[TruthRoute(callsign="FALCON A", lat_deg=[37.1, 37.4], lon_deg=[128.2, 128.9], holding=True,

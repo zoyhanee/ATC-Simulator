@@ -235,7 +235,10 @@ def test_events_and_tick_markers_on_the_bus() -> None:
         step = engine.tick()
         logged.extend(e for e in step.events if getattr(e, "id", ""))
         tick_marks = [(m.stamp.tick, m.phase, m.sender) for m in marks.take()]
+        # two round trips per tick: the mid-tick markers since phase 0-6c5l
         assert tick_marks == [(engine.clock.tick, v1.TickPhase.PHASE_INPUT_COMPLETE, "sim"),
+                              (engine.clock.tick, v1.TickPhase.PHASE_COMMANDS_DONE, "core"),
+                              (engine.clock.tick, v1.TickPhase.PHASE_FLIGHT_DONE, "sim"),
                               (engine.clock.tick, v1.TickPhase.PHASE_TICK_DONE, "core")]
     messages = events.take()
     assert len(messages) == len(logged) > 50

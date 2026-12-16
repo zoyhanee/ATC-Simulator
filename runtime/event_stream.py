@@ -15,7 +15,10 @@ docs/architecture/21_phase0_engine_split.md).
   and it learns its own events' ids from the messages that carry their
   `order`, phase 0-6c5h).
 * `time_sync(...)`: the lockstep markers of slice F - PHASE_INPUT_COMPLETE
-  (the simulator has given the core this tick's inputs) and
+  (the simulator has given the core this tick's inputs),
+  PHASE_COMMANDS_DONE (the core has sent its clearances and state after
+  the commands), PHASE_FLIGHT_DONE (the simulator has sent its flight
+  steps' messages; the two mid-tick markers since 0-6c5l) and
   PHASE_TICK_DONE (the core has finished the tick). Until then the
   coordinator calls both sides and the markers only say where the tick
   stands.

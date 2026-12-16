@@ -11,6 +11,11 @@ Lockstep time protocol between the simulator and the core
                                       ◀──── TimeSync(N, PHASE_TICK_DONE, sent)
     tick N+1 ...
 
+The engine's tick has two round trips (user decision "왕복 두 번"): the
+markers PHASE_COMMANDS_DONE (core) and PHASE_FLIGHT_DONE (simulator)
+between them (phase 0-6c5l). The two sides here still exchange once per
+tick; the engine's sides use all four markers once they run apart.
+
 DDS keeps one writer's samples of one topic in write order, but not the
 order across topics: a marker on the TIME topic can arrive before the
 inputs sent ahead of it (phase 0-6c3b). So each side publishes through
@@ -29,6 +34,9 @@ would hand a late reader the writer's history, uncounted). Keyed state
 topics (strips, MOA board, STCA ...) keep the last sample per key and
 cannot be counted: read them as state, not through the lockstep. A
 one-process engine on the same partition would mix its own markers in.
+Once the mid-tick markers carry counts, a receiver must take every marker
+of the other side in order: _next drops markers of other phases, and a
+skipped marker's count would be lost.
 
 Across processes this needs a bus that reaches the other process (DdsBus
 with a shared partition). In one process the coordinator
