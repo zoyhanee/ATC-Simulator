@@ -120,6 +120,7 @@ class LiveTrafficManager:
         return address_of_hex(hex_id) if hex_id else None
 
     def update(self, world, operations) -> None:
+        """`operations`: the simulator's (sim.operations.SimulatedOperations)."""
         now = operations.now
         snapshot = self.feed.poll(now)
         if snapshot is not None:
@@ -154,8 +155,7 @@ class LiveTrafficManager:
             age = report.age_s + delay
             self._upsert(world, operations, report, age, now)
             batch.add(report, now - max(age, 0.0))
-        bus = operations.engine_bus()
-        bus.publish(topics.ADSB, batch.message(operations.tick, now))
+        operations.bus.publish(topics.ADSB, batch.message(operations.tick, now))
 
     def _upsert(self, world, operations, report: TrafficReport, age: float, now: float) -> None:
         report_time = now - max(age, 0.0)

@@ -49,7 +49,7 @@ def test_strips_go_to_the_flights_the_core_manages_only() -> None:
     stray = Aircraft(callsign="STRAY1", aircraft_type="A320", category=AircraftCategory.CIVIL,
                      state=AircraftState(location=Location(36.0, 128.0, 20000.0)))
     engine.world.add_entity(stray)
-    reader = ops.engine_bus().reader(topics.FLIGHT_STRIPS)
+    reader = engine.bus.reader(topics.FLIGHT_STRIPS)
     ops.publish_flight_data(engine.world)
     callsigns = {strip.callsign for strip in reader.take()}
     assert ops.callsign_for(aircraft.id) in callsigns and "STRAY1" not in callsigns

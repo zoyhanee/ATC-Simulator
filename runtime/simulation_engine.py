@@ -52,11 +52,14 @@ class SimulationEngine:
     ----------
     1. advance clock (dt = clock.delta_time seconds)
     2. sim: scenario update (spawns)
-    3. operations update: simulated positions / traffic and the core's
-       MOA board, hand-offs, CDCM (interleaved, slice C); the simulated
-       positions read a copy of the core's state taken as the step starts
-       (phase 0-6c2: sim.core_view.CoreState; what they do themselves
-       in the step they keep on their side)
+    3. operations: the simulator's part (sim.operations.SimulatedOperations:
+       simulated positions, traffic, encounters, live ADS-B) and the core's
+       (operations.Operations: MOA board, hand-offs, CDCM, flight plans,
+       ADS-B) in turn (slice C, phase 0-6c3a); the simulator reads a copy
+       of the core's state taken as the step starts (phase 0-6c2:
+       sim.core_view.CoreState; what it does itself in the step it keeps
+       on its side) and its coordination messages are applied by the core
+       as they are sent
     4. core: control authority, position staffing
     5. observation (sim plots -> core tracks) -> agents decide ->
        core: decisions; TimeSync PHASE_INPUT_COMPLETE
@@ -297,8 +300,22 @@ class SimulationEngine:
             "seed": getattr(operations, "seed", None),
         })
         self.core.bind_operations()
+        self._bind_simulator_operations()
         self._bind_observation()
         self._publish_session()
+
+    def _bind_simulator_operations(self) -> None:
+        """
+        The simulator's part of the session's operations (phase 0-6c3a). In
+        one process the core applies each coordination message as it is
+        sent, then the simulator places the sorties already in a MOA.
+        """
+
+        operations = self.simulator.bind_operations()
+        if operations is None:
+            return
+        operations.coordination.deliver = self.world.operations.coordination.receive
+        operations.initialize(self.world)
 
     def _publish_session(self) -> None:
         """
@@ -336,7 +353,7 @@ class SimulationEngine:
         operations.flight_data.publish_aerodromes(self.bus)
         # the day plan (phase 0-4b3): the sorties not yet airborne have no strip; the simulator
         # files it from its own copy of the plan (phase 0-6b4a, not the core's sortie objects)
-        self.day_plan.publish(self.bus, operations.traffic.script.sorties.values())
+        self.day_plan.publish(self.bus, self.simulator.operations.script.sorties.values())
 
     def _bind_observation(self) -> None:
         """
@@ -376,17 +393,28 @@ class SimulationEngine:
         )
 
     def _update_operations(self, dt: float) -> None:
-        operations = self.world.operations
+        """
+        The operations steps of a tick (docs/architecture/21 section 16.2),
+        the core's (operations.Operations) and the simulator's
+        (sim.operations.SimulatedOperations) in turn. The simulator reads the
+        core's state of the end of the last tick (phase 0-6c2); a
+        coordination message it sends is applied by the core at once.
+        """
 
-        if operations is None:
+        core, simulator, world = self.world.operations, self.simulator.operations, self.world
+        if core is None:
             return
-
-        operations.update(
-            self.world,
-            now=self.clock.time,
-            tick=self.clock.tick,
-            dt=dt,
-        )
+        now, tick = self.clock.time, self.clock.tick
+        core.begin_tick(now, tick)
+        simulator.begin_tick(now, tick)
+        core.reserve_upcoming()
+        simulator.launch_sorties(world)
+        core.review_cdcm(world)
+        simulator.fly_transits(world)
+        core.take_flight_plans()
+        simulator.start_civil(world)
+        core.take_adsb(world)
+        simulator.report(world)
 
     def _run_controller(self) -> Observation:
         aircraft_states = (
@@ -466,8 +494,9 @@ class SimulationEngine:
         """
 
         operations = self.world.operations
-        if operations is not None and getattr(operations, "encounters", None) is not None:
-            operations.encounters.withdraw()     # its filed plans end with the session
+        simulated = self.simulator.operations
+        if simulated is not None and simulated.encounters is not None:
+            simulated.encounters.withdraw()     # its filed plans end with the session
         flight_data = getattr(operations, "flight_data", None)
         if flight_data is not None:
             # the session's strips and MOA states end with it (phase 0-4)
@@ -525,6 +554,7 @@ class SimulationEngine:
                 self.world,
             )
             self.core.bind_operations()
+            self._bind_simulator_operations()
             self._bind_observation()
             self._publish_session()
 

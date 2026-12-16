@@ -36,7 +36,7 @@ def test_a_filed_civil_plan_becomes_a_core_flight_plan_and_flies() -> None:
     eng = engine()
     ops = eng.world.operations
     before = len(ops.civil_flights)
-    ops.engine_bus().publish(topics.DAY_PLAN, plan())
+    eng.bus.publish(topics.DAY_PLAN, plan())
     while ops.now < 31.0:
         eng.tick()
     flight = ops.civil_flights[before]
@@ -51,7 +51,7 @@ def test_a_plan_the_core_cannot_clear_or_already_has_is_not_filed() -> None:
     eng = engine()
     ops = eng.world.operations
     before = len(ops.civil_flights)
-    bus = ops.engine_bus()
+    bus = eng.bus
     bus.publish(topics.DAY_PLAN, plan("ENC01"))
     eng.tick()
     bus.publish(topics.DAY_PLAN, plan("ENC01", cruise_altitude_ft=30000.0))   # already filed
@@ -66,7 +66,7 @@ def test_the_last_plan_per_callsign_counts_and_a_withdrawn_one_is_dropped() -> N
     eng = engine()
     ops = eng.world.operations
     before = len(ops.civil_flights)
-    bus = ops.engine_bus()
+    bus = eng.bus
     bus.publish(topics.DAY_PLAN, plan("ENC01"))
     bus.publish(topics.DAY_PLAN, plan("ENC01", cruise_altitude_ft=30000.0))   # refiled before the core read it
     bus.publish(topics.DAY_PLAN, plan("ENC02"))
@@ -78,8 +78,8 @@ def test_the_last_plan_per_callsign_counts_and_a_withdrawn_one_is_dropped() -> N
 def test_plans_filed_in_a_session_are_not_filed_again_after_a_reset() -> None:
     eng = engine()
     ops = eng.world.operations
-    ops.encounters = EncounterInjector(seed="test")
-    ops.encounters.file(ops.engine_bus(), plan("ENC01"))
+    eng.simulator.operations.encounters = EncounterInjector(seed="test")   # the simulator files it
+    eng.simulator.operations.encounters.file(eng.bus, plan("ENC01"))
     eng.tick()
     assert "ENC01" in [f.callsign for f in ops.civil_flights]
     eng.reset()

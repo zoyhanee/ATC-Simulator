@@ -48,6 +48,8 @@ class WAOTrainingScenario(BaseScenario):
     _world_time: float = field(default=0.0, init=False)
     # what the trainee / AI perceives (runtime.observation_model)
     observation_model: object | None = field(default=None, init=False)
+    # sim.encounters.EncounterInjector of the session (simulator side; set by build_operations)
+    encounters: object | None = field(default=None, init=False)
 
     @property
     def position(self) -> str:
@@ -93,16 +95,17 @@ class WAOTrainingScenario(BaseScenario):
             seed=cfg.seed,
             config=OperationsConfig(reservation_lead_s=RESERVATION_LEAD_S),
             winds=winds,
-            live_traffic=self.live_traffic,
+            adsb_routes=getattr(self.live_traffic, "routes", None),
         )
         operations.clock_offset_s = cfg.start_clock_s
+        self.encounters = None
         if cfg.encounters:
             from sim.encounters import EncounterInjector
 
-            operations.encounters = EncounterInjector(seed=f"{cfg.position}/{cfg.seed}", **(cfg.encounter_params or {}))
+            self.encounters = EncounterInjector(seed=f"{cfg.position}/{cfg.seed}", **(cfg.encounter_params or {}))
         operations.session_config = cfg.to_record(wao.base_ids, plan)
-        if operations.encounters is not None:
-            operations.session_config["encounter_params"] = operations.encounters.params()
+        if self.encounters is not None:
+            operations.session_config["encounter_params"] = self.encounters.params()
         operations.day_plan = plan
         return operations
 

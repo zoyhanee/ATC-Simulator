@@ -69,6 +69,8 @@ class WAOScenario(BaseScenario):
     # radar network's picture (RADAR_NET, phase 0-6b4b: the IDEAL default is retired)
     radar_sites: list | None = None
     observation_model: object | None = field(default=None, init=False)
+    # sim.encounters.EncounterInjector of the session (simulator side; set by DrillScenario.build_operations, None here)
+    encounters: object | None = field(default=None, init=False)
     grants_authority_on_spawn = False
     _world_time: float = field(default=0.0, init=False)
 
@@ -178,7 +180,7 @@ class WAOScenario(BaseScenario):
             delays=delays,
             seed=self.seed,
             winds=winds,
-            live_traffic=self.live_traffic,
+            adsb_routes=getattr(self.live_traffic, "routes", None),
         )
 
     # ------------------------------------------------------------------

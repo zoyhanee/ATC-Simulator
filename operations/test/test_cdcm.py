@@ -85,6 +85,7 @@ def test_wrong_cdcm_is_penalised() -> None:
 def test_simulated_wao_does_its_cdcm() -> None:
     engine, ops = _session()
     ops.trainee_position = "WAO2"           # WAO1 sorties now belong to a simulated WAO
+    engine.simulator.operations.trainee_position = "WAO2"      # the session's setting, on both sides
     sortie, _ = _first_airborne(engine, ops)
     while engine.time < sortie.airborne_time + SIM_CDCM_DELAY_S + 1:
         engine.tick()

@@ -7,12 +7,14 @@ approach on a transit chain) act on the operational state only through
 Coordination messages, and so does the instructor setting a base's
 runway or surface wind (sim.host, origin ORIGIN_INSTRUCTOR, phase 0-6b3d):
 
-    sim.positions.SimulatedPositions --Coordination (bus)--> Operations.apply_coordination
+    sim.operations.CoordinationSender --Coordination (bus)--> CoordinationLink.receive
+                                                              --> Operations.apply_coordination
 
-In one process the core applies a message as soon as it is sent, so state
-changes and events keep the order they had before the split. In
-operations the same messages come from the neighbouring systems or are
-entered by the controller.
+This is the core's side: it reads the messages and applies them. In one
+process the coordinator lets the core take a message as soon as it is
+sent (CoordinationSender.deliver), so state changes and events keep the
+order they had before the split. In operations the same messages come
+from the neighbouring systems or are entered by the controller.
 
 Message fields: from_position = the position that sends it (the one that
 offers, accepts, reports); to_position = the receiving position of an
@@ -26,9 +28,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from bus import InProcessBus, topics, v1
-
-K = v1.CoordinationKind
+from bus import topics
 
 
 class CoordinationLink:
@@ -48,31 +48,10 @@ class CoordinationLink:
             self._reader.close()
             self._reader = None
 
-    def send(
-        self,
-        world,
-        kind,
-        from_position: str = "",
-        to_position: str = "",
-        callsign: str = "",
-        moa_id: str = "",
-        base_id: str = "",
-        value: float | None = None,
-        value2: float | None = None,
-        text: str = "",
-        cleared=None,
-        origin=v1.Origin.ORIGIN_SIM,
-    ) -> None:
-        """Send a coordination message; the core applies it at once (same process)."""
-        if self.bus is None:
-            self.attach(InProcessBus())
-        ops = self.operations
-        self.bus.publish(topics.COORDINATION, v1.Coordination(
-            stamp=v1.Stamp(tick=ops.tick, time_s=ops.now), kind=kind, origin=origin,
-            from_position=from_position or "", to_position=to_position or "", callsign=callsign or "",
-            moa_id=moa_id or "", base_id=base_id or "", ssr_code=None, value=value, value2=value2, text=text or "",
-            cleared=cleared,
-        ))
+    def receive(self, world) -> None:
+        """Apply the coordination messages that have come, in the order they were sent."""
+        if self._reader is None:
+            return
         for received in self._reader.take():
             self.stats[received.kind.name] += 1
-            ops.apply_coordination(world, received)
+            self.operations.apply_coordination(world, received)

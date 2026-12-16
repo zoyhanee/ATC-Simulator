@@ -82,4 +82,4 @@ def test_the_injector_parameters_are_recorded_for_the_replay(ai_session) -> None
     params = ai_session.header["metadata"]["session"]["encounter_params"]
     assert params["lead_s"] > 0 and params["aircraft_type"]
     engine = ReplaySession(ai_session.path).build_engine()
-    assert engine.world.operations.encounters.params() == params
+    assert engine.simulator.operations.encounters.params() == params

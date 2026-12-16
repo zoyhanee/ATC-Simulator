@@ -33,7 +33,7 @@ def ops():
 
 def report(ops, world, hex_id="71c011", callsign="KAL1201", at=KADIZ, registration="HL8011", age=0.0):
     now = ops.now
-    ops.engine_bus().publish(topics.ADSB, v1.AdsbBatch(
+    ops.coordination.bus.publish(topics.ADSB, v1.AdsbBatch(
         stamp=v1.Stamp(tick=ops.tick, time_s=now), address=[address_of_hex(hex_id)], callsign=[callsign],
         report_time_s=[now - age], lat_deg=[at[0]], lon_deg=[at[1]], baro_alt_ft=[35000],
         ground_speed_kt=[450.0], track_deg=[90.0], vertical_rate_fpm=[0.0], aircraft_type=["B77W"],

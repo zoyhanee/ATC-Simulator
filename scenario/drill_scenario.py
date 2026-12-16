@@ -63,13 +63,14 @@ class DrillScenario(WAOScenario):
             civil_flights=[],
             seed=self.seed,
             winds={base_id: SurfaceWind(320.0, 10.0) for base_id in airspace.bases},
-            live_traffic=self.live_traffic,
+            adsb_routes=getattr(self.live_traffic, "routes", None),
         )
         operations.session_config = {
             "drill": self.drill, "position": self.position, "seed": self.seed, "observation": self.observation,
             "radar_sites": [site.to_record() for site in getattr(self.observation_model, "sites", ())],
         }
+        self.encounters = None
         if self.drill == "CONFLICT":
-            operations.encounters = EncounterInjector(seed=f"drill/{self.seed}", **self.encounter_params)
-            operations.session_config["encounter_params"] = operations.encounters.params()
+            self.encounters = EncounterInjector(seed=f"drill/{self.seed}", **self.encounter_params)
+            operations.session_config["encounter_params"] = self.encounters.params()
         return operations

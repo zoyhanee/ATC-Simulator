@@ -2,12 +2,14 @@
 Simulator engine - the simulator's side of a tick (phase 0-2 slice E,
 docs/architecture/21_phase0_engine_split.md).
 
-Scenario updates (spawns), guidance and aircraft dynamics, the
-state-change events of the manoeuvres (runtime.state_events), the
-training evaluation on the ground truth (loss of separation, score) and
-the scenario result. The coordinator (runtime.simulation_engine.
-SimulationEngine) calls these steps in the tick order; the operational
-core's side is runtime.core_engine.CoreEngine.
+The simulator's part of the operations (sim.operations: counterpart
+positions, scripted and real traffic, encounters), scenario updates,
+guidance and aircraft dynamics, the state-change events of the
+manoeuvres (runtime.state_events), the training evaluation on the
+ground truth (loss of separation, score) and the scenario result. The
+coordinator (runtime.simulation_engine.SimulationEngine) calls these
+steps in the tick order; the operational core's side is
+runtime.core_engine.CoreEngine.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from runtime.world_state import StateHistory
 from scoring.scoring_engine import ScoringEngine
 from sim.core_view import CoreView
 from sim.evaluation import SeparationEvaluation
+from sim.operations import SimulatedOperations
 from sim.pilot import FlyingAircraft, PseudoPilot
 
 
@@ -32,6 +35,9 @@ class SimulatorEngine:
     def __init__(self, world, scenario=None, bus=None) -> None:
         self.world = world
         self.scenario = scenario
+        self.bus = bus
+        # the simulator's part of the session's operations (bind_operations, phase 0-6c3a)
+        self.operations: SimulatedOperations | None = None
         # the pseudo-pilot flies the core's clearances (ClearanceIssued) once they reach the simulator
         self.pilot = PseudoPilot(FlyingAircraft(world))
         self._clearances = bus.reader(topics.CLEARANCE) if bus is not None else None
@@ -59,10 +65,34 @@ class SimulatorEngine:
             for clearance in self._clearances.take():
                 self.pilot.apply(clearance)
 
+    def bind_operations(self) -> SimulatedOperations | None:
+        """
+        The simulator's part of the session that just started: built from
+        the core's plan (world.operations) with the scenario's real traffic
+        and encounters, on the engine's bus. The coordinator wires the
+        coordination delivery, then `operations.initialize`.
+        """
+
+        if self.operations is not None:
+            self.operations.close_readers()
+            self.operations = None
+        core = self.world.operations
+        if core is None:
+            return None
+        self.operations = SimulatedOperations(
+            core,
+            live_traffic=getattr(self.scenario, "live_traffic", None),
+            encounters=getattr(self.scenario, "encounters", None),
+        )
+        self.operations.attach_bus(self.bus)
+        return self.operations
+
     def close(self) -> None:
-        """Stop reading the core's clearances (the engine ended on a bus that outlives it)."""
+        """Stop reading the core's clearances and the filed plans (the engine ended on a bus that outlives it)."""
         if self._clearances is not None:
             self._clearances.close()
+        if self.operations is not None:
+            self.operations.close_readers()
 
     def update_scenario(self, time: float) -> None:
         if self.scenario is None:

@@ -43,7 +43,6 @@ from knowledge.route_navigation import RouteNavigation
 from navigation.holding import HoldingPattern
 from operations.position_names import ACC_POSITION, departure_position
 from operations.sortie import SortieStatus
-from sim.core_view import CoreView
 from sim.exercise_script import SortiePlan
 
 K = v1.CoordinationKind
@@ -61,11 +60,12 @@ def reported_clearance(heading: float | None = None, altitude: float | None = No
 
 class SimulatedTraffic:
     def __init__(self, operations, script):
+        # the simulator's operations (sim.operations.SimulatedOperations)
         self.ops = operations
         # the simulator's own copy of the plan (T12): sorties and civil flights to fly
         self.script = script
         # the core's state, as the simulator may read it (T20)
-        self.core = CoreView.of(operations)
+        self.core = operations.core
         # civil flights started by the simulator: callsign -> aircraft id
         self.civil_started: dict[str, UUID] = {}
         # sorties whose aircraft the simulator has created; the core's sortie status shows

@@ -39,7 +39,6 @@ from bus import topics, v1
 from knowledge.aircraft import Aircraft
 from knowledge.geodesy import destination, distance_nm, initial_bearing_deg
 from knowledge.nav_mode import NavMode
-from sim.core_view import CoreView
 
 # relative bearing of the intruder's track to the sortie's (deg)
 GEOMETRIES = (180.0, 150.0, 210.0, 90.0, 270.0)
@@ -86,9 +85,10 @@ class EncounterInjector:
         self._filed.clear()
 
     def update(self, world, operations) -> None:
-        core = CoreView.of(operations)
+        """`operations`: the simulator's (sim.operations.SimulatedOperations)."""
+        core = operations.core
         trainee = operations.trainee_position
-        for sortie in operations.traffic.script.sorties.values():
+        for sortie in operations.script.sorties.values():
             if sortie.callsign in self.done:
                 continue
             aircraft_id = core.flight_id(sortie.callsign)
@@ -145,7 +145,7 @@ class EncounterInjector:
                 encounter_for=sortie.callsign,
                 background=False,
             )
-            self.file(operations.engine_bus(), plan)
+            self.file(operations.bus, plan)
             self.done.add(sortie.callsign)
 
     def _along_track_nm(self, aircraft, level: float) -> float:

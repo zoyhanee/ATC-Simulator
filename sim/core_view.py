@@ -28,7 +28,7 @@ Since phase 0-6c2 the reads come from a copy of the core's state
 (`CoreState`) taken where the lockstep hands the core's state to the
 simulator (user's choice 2026-12-16: two round trips per tick):
 
-    Operations.update start   the state as the tick's operations step starts
+    operations step start     the state as the tick's operations step starts
                               (over the bus: the end of the last tick, TICK_DONE):
                               the simulated positions and traffic of this tick
     after the core's commands the clearances and hand-offs of this tick: the

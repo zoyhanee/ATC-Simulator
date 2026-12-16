@@ -3,9 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from bus import InProcessBus, v1
+from bus import v1
 from core.flight_data import FlightDataStore
-from knowledge.aircraft import Aircraft
 from knowledge.aircraft_performance import get_performance
 from knowledge.flight_rules import FlightRules
 from knowledge.geodesy import initial_bearing_deg
@@ -36,9 +35,11 @@ from operations.sortie import Sortie, SortieStatus
 from operations.ssr import SsrCodes
 from runtime.sim_event import EventKind, SimEvent
 from runtime.world import World
-from sim.exercise_script import ExerciseScript
-from sim.positions import SimulatedPositions
-from sim.traffic import SimulatedTraffic
+
+
+def planned_flight_id(seed, callsign: str) -> UUID:
+    """The flight id of a planned callsign in a session (the core and the simulator derive it alike)."""
+    return uuid5(NAMESPACE_URL, f"atc-sim/{seed}/{callsign}")
 
 
 @dataclass(slots=True)
@@ -150,10 +151,13 @@ class OperationsConfig:
 
 class Operations:
     """
-    MCRC operational context: airspace, flight schedule (sorties),
-    MOA occupancy board, hand-off state and the simulated
-    counterpart positions (base departure controllers, weapons
-    controllers / 항공통제사, ACC).
+    MCRC operational context - the core: airspace, flight plans
+    (sorties, civil flights), MOA occupancy board, hand-off state,
+    CDCM, identities and flight data. The simulated counterpart
+    positions (base departure controllers, weapons controllers /
+    항공통제사, ACC) and the traffic they fly are the simulator's
+    (sim.operations, phase 0-6c3a); they reach the core by
+    Coordination messages, filed plans and ADS-B reports.
 
     The trainee (or AI agent) plays one WAO position.
     """
@@ -168,27 +172,21 @@ class Operations:
         seed: int = 0,
         config: OperationsConfig | None = None,
         winds: dict[str, SurfaceWind] | None = None,
-        live_traffic=None,
+        adsb_routes=None,
     ) -> None:
         self.airspace = airspace
         self.sorties: dict[str, Sortie] = {s.callsign: s for s in sorties}
         self.trainee_position = trainee_position
         self.civil_flights = list(civil_flights or [])
-        # sim.encounters.EncounterInjector (separation training), optional
-        self.encounters = None
         # scripted MOA delays: the simulator plays them from its own copy (sim.exercise_script)
         self.delays = list(delays or [])
         self.seed = seed
         self.config = config or OperationsConfig()
         self.board = MOABoard(list(airspace.moas))
         self.handoff = HandoffManager()
-        # simulated counterpart positions (simulator side) and the
-        # Coordination messages they act through (phase 0-2 slice C)
+        # the Coordination messages the simulated positions act through (phase 0-2 slice C;
+        # their side, sim.operations.SimulatedOperations, since phase 0-6c3a)
         self.coordination = CoordinationLink(self)
-        # the simulator's own copy of the plan (T12, phase 0-6b3c)
-        script = ExerciseScript(self.sorties.values(), self.civil_flights, self.delays)
-        self.positions = SimulatedPositions(self, script)
-        self.traffic = SimulatedTraffic(self, script)
         # flight strips / MOA board as messages (slice C3)
         self.flight_data = FlightDataPublisher(self)
         self.now = 0.0
@@ -201,12 +199,10 @@ class Operations:
         self.adiz_zones = build_adiz_zones(airspace.adiz)
         self.adiz_check_interval_s = 4.0
         self._callsigns: dict[UUID, str] = {}
-        # sim.live_traffic.LiveTrafficManager (real ADS-B traffic, simulator side) and the
-        # core's ADS-B flights it reports to (AdsbBatch, phase 0-3e)
-        self.live_traffic = live_traffic
+        # the core's ADS-B flights the simulator's real traffic reports to (AdsbBatch, phase 0-3e)
         self.adsb = AdsbFlights(self)
         # the live feed's route database also serves the core (origin / destination of its ADS-B flights)
-        self.adsb.routes = getattr(live_traffic, "routes", None)
+        self.adsb.routes = adsb_routes
         self.flight_plans = FlightPlanInbox(self)
         # local time of day at T+0 (None: scenario without a clock)
         self.clock_offset_s: float | None = None
@@ -246,7 +242,7 @@ class Operations:
     # ------------------------------------------------------------------
 
     def aircraft_id_for(self, callsign: str) -> UUID:
-        return uuid5(NAMESPACE_URL, f"atc-sim/{self.seed}/{callsign}")
+        return planned_flight_id(self.seed, callsign)
 
     def set_picture(self, observation) -> None:
         """The core's air picture of this tick (system tracks + flight data), for command validation."""
@@ -468,20 +464,12 @@ class Operations:
         self.coordination.attach(bus)
         self.adsb.attach(bus)
         self.flight_plans.attach(bus)
-        self.traffic.script.attach(bus)             # the simulator flies the filed civil plans
 
     def close_readers(self) -> None:
         """The session ended on a bus that outlives it (phase 0-4d2): stop reading its messages."""
         self.coordination.detach()
         self.adsb.detach()
         self.flight_plans.detach()
-        self.traffic.script.detach()
-
-    def engine_bus(self):
-        """The engine's bus (an own InProcessBus when no engine attached one)."""
-        if self.coordination.bus is None:
-            self.attach_bus(InProcessBus())
-        return self.coordination.bus
 
     def flight_id_of(self, callsign: str) -> UUID:
         """The flight id of a callsign (a sortie, a plan's flight or a flight the core named, e.g. ADS-B)."""
@@ -905,14 +893,13 @@ class Operations:
 
     def initialize(self, world: World) -> None:
         """
-        Place sorties that already occupy a MOA at scenario start.
+        The planned bookings at scenario start. (The simulator then places
+        the sorties already working in a MOA, sim.operations.)
         """
 
-        self._reserve_upcoming()
-        self.positions.core.sync()          # the scenario's start: the reservations made
-        self.traffic.initial_occupants(world)
+        self.reserve_upcoming()
 
-    def _reserve_upcoming(self) -> None:
+    def reserve_upcoming(self) -> None:
         """
         Planned bookings: a scheduled sortie reserves its planned MOA
         (reservation_lead_s before take-off) so that other sorties
@@ -931,45 +918,24 @@ class Operations:
             if sortie.callsign not in status.reserved_by:
                 self.board.reserve(sortie.assigned_moa, sortie.callsign)
 
-    def _place_late_occupants(self, world: World) -> None:
-        self.traffic.place_late_occupants(world)
+    # ------------------------------------------------------------------
+    # The core's steps of a tick (the coordinator, runtime.simulation_engine,
+    # runs them between the simulator's steps, sim.operations)
+    # ------------------------------------------------------------------
 
-    def _report_overruns(self, world: World) -> None:
-        self.positions.report_overruns(world)
-
-    def update(self, world: World, now: float, tick: int, dt: float) -> None:
+    def begin_tick(self, now: float, tick: int) -> None:
+        """The tick's clock (the coordinator sets it before the operations steps)."""
         self.now = now
         self.tick = tick
-        # the simulated positions read the core's state of the end of the last tick (phase 0-6c2)
-        self.positions.core.sync()
 
-        self._reserve_upcoming()
-        self._place_late_occupants(world)
-        self._spawn_sorties(world)
-        self.positions.cdcm_of_other_waos(world)
-        self._cdcm(world)
-        self._transit_traffic(world)
-        if self.encounters is not None:
-            self.encounters.update(world, self)
+    def take_flight_plans(self) -> None:
+        """Civil plans filed since the last tick (topics.DAY_PLAN)."""
         self.flight_plans.update()
-        self._spawn_civil(world)
-        if self.live_traffic is not None:
-            self.live_traffic.update(world, self)
+
+    def take_adsb(self, world: World) -> None:
+        """The simulator's ADS-B reports of the tick, then the automatic civil identification."""
         self.adsb.update(world)
         self._auto_identify_civil(world)
-        self._report_delays(world)
-        self._report_overruns(world)
-        self._weapons_controllers(world)
-        self._complete_missions(world)
-        self._complete_civil(world)
-
-    # ------------------------------------------------------------------
-    # Spawning
-    # ------------------------------------------------------------------
-
-
-    def _spawn_sorties(self, world: World) -> None:
-        self.traffic.spawn_sorties(world)
 
     # ------------------------------------------------------------------
     # Transit flights (KT-1 VFR returns): hand-off chain
@@ -994,40 +960,6 @@ class Operations:
             return chain[0] if chain else None
         moa = self.airspace.moas.get(sortie.assigned_moa)
         return moa.controller_position if moa else None
-
-    def transit_ready_for(self, aircraft: Aircraft, position: str, margin_nm: float = 0.0) -> bool:
-        """Simulated positions' rule (sim.positions.SimulatedPositions.transit_ready_for)."""
-        return self.positions.transit_ready_for(aircraft, position, margin_nm)
-
-    def _transit_traffic(self, world: World) -> None:
-        self.positions.transit_traffic(world)
-
-    def _spawn_civil(self, world: World) -> None:
-        self.traffic.spawn_civil(world)
-
-    # ------------------------------------------------------------------
-    # MOA board / weapons controllers
-    # ------------------------------------------------------------------
-
-    def _report_delays(self, world: World) -> None:
-        self.positions.report_delays(world)
-
-    def weapons_controller_can_accept(
-        self,
-        aircraft: Aircraft,
-        moa: MOA,
-    ) -> tuple[bool, str]:
-        """Simulated positions' rule (sim.positions.SimulatedPositions.weapons_controller_can_accept)."""
-        return self.positions.weapons_controller_can_accept(aircraft, moa)
-
-    def _weapons_controllers(self, world: World) -> None:
-        self.positions.weapons_controllers(world)
-
-    def _complete_missions(self, world: World) -> None:
-        self.positions.complete_missions(world)
-
-    def _complete_civil(self, world: World) -> None:
-        self.traffic.complete_civil(world)
 
     # ------------------------------------------------------------------
     # Agent-facing actions (used by commands)
@@ -1066,7 +998,7 @@ class Operations:
             first=first,
         )
 
-    def _cdcm(self, world: World) -> None:
+    def review_cdcm(self, world: World) -> None:
         """
         The trainee's overdue CDCM is reported once; commits on lost
         tracks end. (The simulated WAOs' CDCM of their own sorties is the

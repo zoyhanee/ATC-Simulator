@@ -30,7 +30,6 @@ from knowledge.geodesy import distance_nm, initial_bearing_deg
 from knowledge.nav_mode import NavMode
 from navigation.holding import HoldingPattern
 from operations.sortie import SortieStatus
-from sim.core_view import CoreView
 
 K = v1.CoordinationKind
 
@@ -45,11 +44,12 @@ def next_in_chain(chain, owner: str | None) -> str | None:
 
 class SimulatedPositions:
     def __init__(self, operations, script):
+        # the simulator's operations (sim.operations.SimulatedOperations)
         self.ops = operations
         # the simulator's own copy of the plan (T12)
         self.script = script
         # the core's state, as the simulator may read it (T20)
-        self.core = CoreView.of(operations)
+        self.core = operations.core
         # last vector reported per transit flight: (position, altitude)
         self._vectors: dict[str, tuple] = {}
         # scripted reports already sent: delays (index in script.delays), overruns (callsign)

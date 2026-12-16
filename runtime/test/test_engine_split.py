@@ -56,9 +56,10 @@ def test_the_simulator_flies_its_own_copy_of_the_plan() -> None:
     for name in ("positions.py", "traffic.py", "encounters.py", "engine.py"):
         source = (ROOT / "sim" / name).read_text(encoding="utf-8")
         assert not [m.group(0) for m in plans.finditer(source)], name
-    ops = SimulationEngine(world=World(), scenario=WAOScenario(seed=7)).world.operations
-    script = ops.traffic.script
-    assert script is ops.positions.script
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    ops, simulated = engine.world.operations, engine.simulator.operations
+    script = simulated.script
+    assert script is simulated.positions.script is simulated.traffic.script
     assert list(script.sorties) == list(ops.sorties)
     assert [f.callsign for f in script.civil_flights] == [f.callsign for f in ops.civil_flights]
     assert [(d.moa_id, d.report_time) for d in script.delays] == [(d.moa_id, d.report_time) for d in ops.delays]
@@ -90,7 +91,7 @@ def test_the_day_plan_and_the_world_relations_come_from_the_simulator_side() -> 
 
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     ops = engine.world.operations
-    script = ops.traffic.script
+    script = engine.simulator.operations.script
     plans = engine.bus.reader(topics.DAY_PLAN)
     plans.take()                                # the plan latched at the session start
     callsign, sortie = next(iter(ops.sorties.items()))

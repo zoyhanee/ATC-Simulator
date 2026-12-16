@@ -406,7 +406,7 @@ class SimulatorHost:
         if message.base_id not in operations.airspace.bases:
             raise Rejected(f"base {message.base_id}")
         # told to the core like a counterpart position's report (phase 0-6b3d)
-        coordination, world = operations.coordination, self.engine.world
+        coordination, world = self.engine.simulator.operations.coordination, self.engine.world
         if message.kind == K.SC_SET_RUNWAY:
             coordination.send(world, v1.CoordinationKind.CO_ACTIVE_RUNWAY, from_position=INSTRUCTOR,
                               base_id=message.base_id, text=message.runway or "", origin=v1.Origin.ORIGIN_INSTRUCTOR)
