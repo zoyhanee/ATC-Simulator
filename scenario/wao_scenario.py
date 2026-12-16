@@ -203,7 +203,7 @@ class WAOScenario(BaseScenario):
         # the session's plan: the core is built from it here, the simulator's side from the same plan
         # (sim.engine.SimulatorEngine.bind_operations, phase 0-6c4a)
         self.plan = self.build_plan()
-        operations = Operations.from_plan(self.plan, adsb_routes=getattr(self.live_traffic, "routes", None))
+        operations = Operations.from_plan(self.plan)
         world.operations = operations
         operations.initialize(world)
 

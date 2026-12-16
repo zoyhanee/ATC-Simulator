@@ -16,8 +16,9 @@ messages only:
 * a flight without a report for max_age_s ends: its hand-off record
   goes and its radar track is dropped at once;
 * the flight keeps the feed's aircraft type, the time its last report
-  was valid and, when a route lookup (traffic.routes, the feed's route
-  database) is given, its origin and destination - what its flight
+  was valid and, when the core has a route lookup (traffic.routes, its
+  own, runtime.core_engine.CoreEngine.route_lookup), its origin and
+  destination - what its flight
   strip and data block show (operations.flight_data).
 
 The flight id is derived from the ICAO address (`flight_id`), so a
@@ -65,7 +66,7 @@ class AdsbFlights:
         self.max_extrapolation_s = max_extrapolation_s
         self.flights: dict[int, AdsbFlight] = {}          # ICAO address -> flight
         self._by_id: dict[UUID, AdsbFlight] = {}
-        # traffic.routes.RouteLookup: origin / destination by callsign (an external route database), optional
+        # traffic.routes.RouteLookup: origin / destination by callsign (the core's own lookup), optional
         self.routes = None
         self._reader = None
 

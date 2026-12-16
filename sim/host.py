@@ -87,6 +87,8 @@ class SimulatorHost:
         self.agent: RuleBasedWAO | None = None
         self.recorder: SessionRecorder | None = None
         self.live_manager: LiveTrafficManager | None = None
+        # the core's own route lookup for the live ADS-B flights (phase 0-6c4d); the live feed has its own
+        self.core_routes: RouteLookup | None = None
         # replay of a recorded session log (replay.replay_session): its commands come from the log
         self.replay = None
         if replay_session:
@@ -184,7 +186,9 @@ class SimulatorHost:
         if self.replay is not None:
             self.engine = self.replay.build_engine(bus=self.bus)
         else:
-            self.engine = SimulationEngine(world=World(), scenario=self._make_scenario(), bus=self.bus)
+            scenario = self._make_scenario()
+            self.engine = SimulationEngine(world=World(), scenario=scenario, bus=self.bus,
+                                           route_lookup=self.core_routes)
             self.engine.scoring_enabled = self.scoring
 
     def _started(self, resume: bool | None) -> None:
@@ -202,6 +206,8 @@ class SimulatorHost:
             self.paused = not resume
         if self.live_manager is not None:
             self.live_manager.start()
+        if self.core_routes is not None:
+            self.core_routes.start()
         self._open_recorder()
         self._setup_json = self.setup.to_json()
         self._instructor_sent = None
@@ -213,21 +219,28 @@ class SimulatorHost:
         if self.setup.traffic == "LIVE":
             provider = AdsbLolProvider(base_url=self.live_url) if self.live_url else AdsbLolProvider()
             feed = ThreadedFeed(provider, interval_s=self.live_interval_s)
-            routes = RouteLookup(base_url=self.live_url) if self.live_url else RouteLookup()
-            return LiveTrafficManager(feed, routes=routes)
+            return LiveTrafficManager(feed, routes=self._route_lookup())
         if self.setup.traffic == "REPLAY" and self.replay_path:
             # record the replayed snapshots: the new log replays on its own
             return LiveTrafficManager(ScheduledFeed(open_replay_provider(self.replay_path)), record=True)
         return None
 
+    def _route_lookup(self) -> RouteLookup:
+        return RouteLookup(base_url=self.live_url) if self.live_url else RouteLookup()
+
     def _stop_live(self) -> None:
         if self.live_manager is not None:
             self.live_manager.stop()
             self.live_manager = None
+        if self.core_routes is not None:
+            self.core_routes.stop()
+            self.core_routes = None
 
     def _make_scenario(self):
         self._stop_live()
         self.live_manager = self._make_live_manager()
+        # the core looks the live flights' routes up itself (phase 0-6c4d, the user's choice)
+        self.core_routes = self._route_lookup() if self.setup.traffic == "LIVE" else None
         name = self.setup.scenario
         if name in WAO_IDS:
             self.setup.config.position = name

@@ -232,16 +232,16 @@ def test_live_tracks_get_identity_and_route() -> None:
         def stop(self):
             pass
 
-    routes = Routes()
+    routes, core_routes = Routes(), Routes()        # the simulator's and the core's own lookup (phase 0-6c4d)
     manager = LiveTrafficManager(ScheduledFeed(FakeProvider([SAMPLE])), routes=routes, clock=lambda: 1000.0)
-    engine = SimulationEngine(world=World(), scenario=WAOScenario(live_traffic=manager))
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(live_traffic=manager), route_lookup=core_routes)
     engine.tick()
     ops = engine.world.operations
     aircraft = {a.callsign: a for a in civil(engine)}
     assert ops.identity_of(aircraft["KAL327"].id) == "F"
     assert ops.identity_of(aircraft["QTR807"].id) == "T"
     assert aircraft["QTR807"].metadata["destination"] == "OTHH"
-    assert "KAL327" in routes.asked
+    assert "KAL327" in routes.asked and "KAL327" in core_routes.asked
     info = ops.track_info(aircraft["QTR807"])
     assert info.destination == "OTHH" and info.identity == "T"
 

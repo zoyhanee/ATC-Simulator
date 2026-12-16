@@ -425,3 +425,15 @@ def test_the_instructors_runway_and_wind_go_through_the_simulator_also_in_a_repl
     assert ".set_wind(" not in replay and ".set_active_runway(" not in replay
     host = (ROOT / "sim" / "host.py").read_text(encoding="utf-8")
     assert host.count("world.operations") == 1          # the host's `operations` property (tests, in-process view)
+
+
+def test_the_core_looks_the_live_flights_routes_up_itself() -> None:
+    """Phase 0-6c4d (the user's choice): the core's ADS-B flights take origin / destination from its own lookup."""
+    lookup = SimpleNamespace(get=lambda callsign: None, request=lambda *a: None)
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), route_lookup=lookup)
+    assert engine.world.operations.adsb.routes is lookup
+    engine.reset()
+    assert engine.world.operations.adsb.routes is lookup                  # bound again for the new session
+    assert SimulationEngine(world=World(), scenario=WAOScenario(seed=7)).world.operations.adsb.routes is None
+    for name in ("wao_scenario.py", "wao_training_scenario.py", "drill_scenario.py"):
+        assert "live_traffic, \"routes\"" not in (ROOT / "scenario" / name).read_text(encoding="utf-8")

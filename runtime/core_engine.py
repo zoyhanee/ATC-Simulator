@@ -38,10 +38,15 @@ from runtime.state_events import AXIS as COMMAND_AXIS
 
 
 class CoreEngine:
-    def __init__(self, world, clock, bus) -> None:
+    def __init__(self, world, clock, bus, route_lookup=None) -> None:
         self.world = world
         self.clock = clock
         self.bus = bus
+        # the core's own route database (traffic.routes.RouteLookup: origin / destination of the live
+        # ADS-B flights by callsign), looked up by the core itself as a real system would (phase 0-6c4d,
+        # the user's choice); None: no lookup (simulated or replayed traffic). The simulator has its own
+        # for the ground truth.
+        self.route_lookup = route_lookup
         self.scheduler = Scheduler(clock)
         self.event_processor = EventProcessor(world)
         self.command_processor = CommandProcessor(
@@ -535,6 +540,9 @@ class CoreEngine:
         attach = getattr(operations, "attach_bus", None)
         if callable(attach):
             attach(self.bus)
+        adsb = getattr(operations, "adsb", None)
+        if adsb is not None:
+            adsb.routes = self.route_lookup
 
         authority = self.command_processor.authority
         trainee = operations.trainee_position

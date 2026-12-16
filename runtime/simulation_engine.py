@@ -106,6 +106,10 @@ class SimulationEngine:
         default_factory=PerfectObservationModel,
     )
 
+    # the core's route lookup for the live ADS-B flights (runtime.core_engine.CoreEngine.route_lookup,
+    # phase 0-6c4d); None: no lookup (simulated or replayed traffic)
+    route_lookup: Any = None
+
     # the two sides of a tick
     simulator: SimulatorEngine = field(init=False)
     core: CoreEngine = field(init=False)
@@ -154,7 +158,7 @@ class SimulationEngine:
     def __post_init__(self) -> None:
         if self.bus is None:
             self.bus = default_bus()
-        self.core = CoreEngine(self.world, self.clock, self.bus)
+        self.core = CoreEngine(self.world, self.clock, self.bus, route_lookup=self.route_lookup)
         self.simulator = SimulatorEngine(self.world, self.scenario, self.bus)
         self.events = EventStream(self.bus)
         self.day_plan = DayPlanPublisher()

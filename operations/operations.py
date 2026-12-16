@@ -179,7 +179,6 @@ class Operations:
         seed: int = 0,
         config: OperationsConfig | None = None,
         winds: dict[str, SurfaceWind] | None = None,
-        adsb_routes=None,
     ) -> None:
         self.airspace = airspace
         self.sorties: dict[str, Sortie] = {s.callsign: s for s in sorties}
@@ -208,8 +207,8 @@ class Operations:
         self._callsigns: dict[UUID, str] = {}
         # the core's ADS-B flights the simulator's real traffic reports to (AdsbBatch, phase 0-3e)
         self.adsb = AdsbFlights(self)
-        # the live feed's route database also serves the core (origin / destination of its ADS-B flights)
-        self.adsb.routes = adsb_routes
+        # the core's own route lookup (origin / destination of its ADS-B flights) is set by the core
+        # engine when it binds the session (runtime.core_engine.CoreEngine.route_lookup, phase 0-6c4d)
         self.flight_plans = FlightPlans(self)
         # local time of day at T+0 (None: scenario without a clock)
         self.clock_offset_s: float | None = None
@@ -245,15 +244,13 @@ class Operations:
         }
 
     @classmethod
-    def from_plan(cls, plan, adsb_routes=None) -> Operations:
+    def from_plan(cls, plan) -> Operations:
         """
         The core of a session from its plan (scenario.session_plan.SessionPlan,
         phase 0-6c4a): copies of its sorties, civil flights, delays, settings
         and session config (the core changes its flight plans as the session
         runs); the plan itself stays as built (the simulator builds its side
         from it). The airspace, the winds and the day plan are read only.
-        `adsb_routes`: the live feed's route database (origin / destination of
-        the ADS-B flights).
         """
 
         operations = cls(
@@ -265,7 +262,6 @@ class Operations:
             seed=plan.seed,
             config=copy.deepcopy(plan.config),
             winds=plan.winds,
-            adsb_routes=adsb_routes,
         )
         operations.clock_offset_s = plan.clock_offset_s
         operations.session_config = copy.deepcopy(plan.session_config)
