@@ -18,7 +18,7 @@ Operations.apply_coordination.
 
 It launches the flights of the simulator's own copy of the plan
 (sim.exercise_script, T12, phase 0-6b3c; civil plans filed during the
-session are read from topics.DAY_PLAN into it; the transponder replies
+session are read from topics.FLIGHT_PLAN_FILED into it; the transponder replies
 with the plan's SSR code, which the simulator allocates, phase 0-6c3c3),
 and reads the core's sortie phases, MOA board and departure geometry through
 sim.core_view.CoreView to decide when and where a flight starts

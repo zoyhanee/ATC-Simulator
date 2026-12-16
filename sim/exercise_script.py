@@ -14,10 +14,10 @@ sim.core_view.CoreView. The simulator also files the console's day plan
 from it (sim.day_plan, phase 0-6b4a).
 
 Civil plans filed after the start (sim.encounters) come in as
-PlannedFlight messages on topics.DAY_PLAN, read by the simulator as by
-the core (operations.flight_plans): the last plan per callsign of a
-tick counts, a withdrawn one is dropped, a callsign already planned and
-a plan without a route of two points, a level or a speed are ignored.
+PlannedFlight messages on topics.FLIGHT_PLAN_FILED (phase 0-6c3c3b),
+read by the simulator as by the core (operations.flight_plans): in the
+order they were filed; a callsign already planned and a plan without a
+route of two points, a level or a speed are ignored.
 
 The simulator plays the flight-planning side for the SSR codes too
 (phase 0-6c3c3, user's choice 2026-12-16): the script allocates the
@@ -33,7 +33,7 @@ import copy
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from bus import Disposed, topics, v1
+from bus import topics, v1
 from knowledge.location import Location
 from knowledge.waypoint import Waypoint
 from operations.ssr import SsrCodes
@@ -156,7 +156,7 @@ class ExerciseScript:
         self._reader = None
 
     def attach(self, bus) -> None:
-        self._reader = bus.reader(topics.DAY_PLAN)
+        self._reader = bus.reader(topics.FLIGHT_PLAN_FILED)
 
     def detach(self) -> None:
         """Stop reading the bus (the session ended on a bus that outlives it)."""
@@ -165,16 +165,10 @@ class ExerciseScript:
             self._reader = None
 
     def read_filed_plans(self) -> None:
-        """Add the civil plans filed since the last read, the last one per callsign, in the order they came."""
+        """Add the civil plans filed since the last read, in the order they were filed."""
         if self._reader is None:
             return
-        received: dict[str, v1.PlannedFlight] = {}
-        for message in self._reader.take():
-            if isinstance(message, Disposed):
-                received.pop(message.message.callsign, None)
-            else:
-                received[message.callsign] = message
-        for plan in received.values():
+        for plan in self._reader.take():
             if plan.category is not v1.Category.CAT_CIVIL:
                 continue
             if any(f.callsign == plan.callsign for f in self.civil_flights):

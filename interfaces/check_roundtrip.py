@@ -95,7 +95,7 @@ def samples() -> dict:
             route=[RoutePoint(identifier="ENC01-A", lat_deg=36.0, lon_deg=128.0),
                    RoutePoint(identifier="ENC01-M", lat_deg=36.2, lon_deg=128.3)],
             cruise_altitude_ft=24000.0, cruise_speed_kt=450.0, encounter_for="FALCON A",
-            background=False),
+            background=False, order=SimOrder(step=SimStep.SS_TRANSITS, seq=3)),
         "SessionInfo": SessionInfo(session_id="WAOTrainingScenario/5", mode=SystemMode.MODE_TRAINING,
                                    trainee_position="WAO6", scenario="WAOTrainingScenario", seed=5,
                                    start_clock_s=32400.0, observation_model="RADAR_NET", schema_version="1",

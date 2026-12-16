@@ -1,59 +1,39 @@
 """
 Flight plans filed with the core (phase 0-3e): civil plans that arrive
-after the session start as PlannedFlight messages on topics.DAY_PLAN -
-in training the separation-training encounters (sim.encounters). The
-core adds them to its civil flight plans; a plan whose callsign it
-already has is ignored. Filed twice before the core reads it, the later
-one counts, and a plan withdrawn (disposed) before then is dropped. The
-filer withdraws its plans when the session is reset, so that a core of
-the next session (a late joiner of the TRANSIENT_LOCAL topic under DDS)
-does not file them again. Military plans and the civil plans of the
-session start are still given to Operations directly. The simulator
-reads the same messages into its own copy of the plan
-(sim.exercise_script) to fly them. A plan comes with the SSR code the
-filer allocated (phase 0-6c3c3) and the core correlates its tracks by
-it (operations.ssr.SsrCodes.adopt); one without a code, or with a code
-the core cannot take, gets one of the core's.
+after the session start - in training the separation-training
+encounters (sim.encounters). Since phase 0-6c3c3b the simulator sends a
+filed plan on topics.FLIGHT_PLAN_FILED with its place in the tick
+(v1.SimOrder) and the core files it at that step of its own order
+(runtime.simulator_link), as it takes the simulator's other messages:
+a topic without a key, so the lockstep counts it (topics.DAY_PLAN keeps
+one plan per callsign and is the consoles' copy of the plan). The core
+adds a plan to its civil flight plans in the order they were filed; a
+plan whose callsign it already has, a military plan and a plan it
+cannot clear (no route of two points, level or speed) are ignored. The
+military plans and the civil plans of the session start are still given
+to Operations directly. The simulator reads the same messages into its
+own copy of the plan (sim.exercise_script) to fly them. A plan comes
+with the SSR code the filer allocated (phase 0-6c3c3) and the core
+correlates its tracks by it (operations.ssr.SsrCodes.adopt); one
+without a code, or with a code the core cannot take, gets one of the
+core's.
 """
 
 from __future__ import annotations
 
-from bus import Disposed, topics, v1
+from bus import v1
 from knowledge.location import Location
 from knowledge.waypoint import Waypoint
 
 
-class FlightPlanInbox:
+class FlightPlans:
     def __init__(self, operations) -> None:
         self.operations = operations
-        self._reader = None
 
-    def attach(self, bus) -> None:
-        self._reader = bus.reader(topics.DAY_PLAN)
-
-    def detach(self) -> None:
-        """Stop reading the bus (the session ended on a bus that outlives it, phase 0-4d2)."""
-        if self._reader is not None:
-            self._reader.close()
-            self._reader = None
-
-    def reset(self) -> None:
-        if self._reader is not None:
-            self._reader.take()
-
-    def update(self) -> None:
-        """Add the civil plans received this tick, the last one per callsign, in the order they came."""
-        if self._reader is None:
-            return
-        received: dict[str, v1.PlannedFlight] = {}
-        for message in self._reader.take():
-            if isinstance(message, Disposed):
-                received.pop(message.message.callsign, None)
-            else:
-                received[message.callsign] = message
-        for plan in received.values():
-            if plan.category is v1.Category.CAT_CIVIL:
-                self._file_civil(plan)
+    def file(self, plan: v1.PlannedFlight) -> None:
+        """File a plan sent during the session (a civil one the core can clear and has not yet)."""
+        if plan.category is v1.Category.CAT_CIVIL:
+            self._file_civil(plan)
 
     def _file_civil(self, plan: v1.PlannedFlight) -> None:
         from operations.operations import CivilFlight

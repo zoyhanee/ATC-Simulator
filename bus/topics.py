@@ -12,6 +12,9 @@ PLOTS = "atc_v1_plots"
 ADSB = "atc_v1_adsb"
 DAY_PLAN = "atc_v1_day_plan"
 COORDINATION = "atc_v1_coordination"
+# a flight plan filed during the session (phase 0-6c3c3b): simulator -> core, with its place in the tick;
+# the plan also stands on DAY_PLAN for the consoles
+FLIGHT_PLAN_FILED = "atc_v1_flight_plan_filed"
 SYSTEM_TRACKS = "atc_v1_system_tracks"
 FLIGHT_STRIPS = "atc_v1_flight_strips"
 FLIGHT_ENDED = "atc_v1_flight_ended"
@@ -43,6 +46,7 @@ TYPES: dict[str, type] = {
     PLOTS: v1.PlotBatch,
     ADSB: v1.AdsbBatch,
     DAY_PLAN: v1.PlannedFlight,
+    FLIGHT_PLAN_FILED: v1.PlannedFlight,
     COORDINATION: v1.Coordination,
     SYSTEM_TRACKS: v1.SystemTrackBatch,
     FLIGHT_STRIPS: v1.FlightStrip,

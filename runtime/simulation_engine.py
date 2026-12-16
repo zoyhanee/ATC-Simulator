@@ -430,8 +430,7 @@ class SimulationEngine:
         take(v1.SimStep.SS_LAUNCH)
         core.review_cdcm(world)
         simulator.fly_transits(world)
-        take(v1.SimStep.SS_TRANSITS)
-        core.take_flight_plans()
+        take(v1.SimStep.SS_TRANSITS)                   # with the flight plans filed (encounters)
         simulator.start_civil(world)
         take(v1.SimStep.SS_CIVIL)
         core.take_adsb(world)
@@ -517,8 +516,6 @@ class SimulationEngine:
 
         operations = self.world.operations
         simulated = self.simulator.operations
-        if simulated is not None and simulated.encounters is not None:
-            simulated.encounters.withdraw()     # its filed plans end with the session
         flight_data = getattr(operations, "flight_data", None)
         if flight_data is not None:
             # the session's strips and MOA states end with it (phase 0-4)
@@ -528,6 +525,8 @@ class SimulationEngine:
         # its day plan too (phase 0-4b3), after the clear: a console keeps the plan across a
         # SessionInfo (it may come first on DDS), so the disposes must reach it
         self.day_plan.withdraw(self.bus)
+        if simulated is not None and simulated.encounters is not None:
+            simulated.encounters.withdraw()     # its filed plans end with the session (the consoles' copy)
         if flight_data is not None:
             # and the runways (0-4d) and the ended flights (0-4d3), kept across a SessionInfo like the plan
             flight_data.withdraw(self.bus)

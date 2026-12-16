@@ -21,7 +21,7 @@ from operations.flight_data import (
     strip_fields,
     strip_for,
 )
-from operations.flight_plans import FlightPlanInbox
+from operations.flight_plans import FlightPlans
 from operations.handoff import HandoffManager
 from operations.moa_board import MOABoard
 from operations.position_names import (  # noqa: F401 (re-exported)
@@ -209,7 +209,7 @@ class Operations:
         self.adsb = AdsbFlights(self)
         # the live feed's route database also serves the core (origin / destination of its ADS-B flights)
         self.adsb.routes = adsb_routes
-        self.flight_plans = FlightPlanInbox(self)
+        self.flight_plans = FlightPlans(self)
         # local time of day at T+0 (None: scenario without a clock)
         self.clock_offset_s: float | None = None
         # setup-screen settings of a generated session (for the log)
@@ -471,18 +471,17 @@ class Operations:
 
     def attach_bus(self, bus) -> None:
         """
-        The engine's bus: ADS-B and flight-plan messages are read from it, the
-        flight data published on it. Coordination messages the core engine
-        takes with the simulator's events (runtime.simulator_link, 0-6c3b2).
+        The engine's bus: ADS-B messages are read from it, the flight data
+        published on it. Coordination messages and filed flight plans the
+        core engine takes with the simulator's events (runtime.simulator_link,
+        0-6c3b2, 0-6c3c3b).
         """
         self.coordination.attach(bus)
         self.adsb.attach(bus)
-        self.flight_plans.attach(bus)
 
     def close_readers(self) -> None:
         """The session ended on a bus that outlives it (phase 0-4d2): stop reading its messages."""
         self.adsb.detach()
-        self.flight_plans.detach()
 
     def flight_id_of(self, callsign: str) -> UUID:
         """The flight id of a callsign (a sortie, a plan's flight or a flight the core named, e.g. ADS-B)."""
@@ -914,10 +913,6 @@ class Operations:
         """The tick's clock (the coordinator sets it before the operations steps)."""
         self.now = now
         self.tick = tick
-
-    def take_flight_plans(self) -> None:
-        """Civil plans filed since the last tick (topics.DAY_PLAN)."""
-        self.flight_plans.update()
 
     def take_adsb(self, world: World) -> None:
         """The simulator's ADS-B reports of the tick, then the automatic civil identification."""

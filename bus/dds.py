@@ -48,6 +48,7 @@ QOS_TABLE: dict[str, tuple[bool, bool, int, bool]] = {
     topics.PLOTS: (True, False, 0, False),
     topics.ADSB: (True, False, 0, False),
     topics.DAY_PLAN: (True, True, 1, True),
+    topics.FLIGHT_PLAN_FILED: (True, False, 0, False),
     topics.COORDINATION: (True, False, 0, False),
     topics.SYSTEM_TRACKS: (True, True, 1, False),
     topics.FLIGHT_STRIPS: (True, True, 1, True),

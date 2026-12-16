@@ -40,6 +40,7 @@ def planned_flight(sortie) -> v1.PlannedFlight:
         cruise_speed_kt=None,
         encounter_for=None,
         background=bool(sortie.initial_moa_occupant),
+        order=None,
     )
 
 

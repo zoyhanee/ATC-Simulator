@@ -17,9 +17,11 @@ Callsigns ENC01, ENC02 ... mark the injected flights.
 
 The injector is part of the simulator (the exercise's traffic). It
 files each encounter with the core as a civil flight plan - a
-PlannedFlight on topics.DAY_PLAN with its route, level, speed, the
-sortie it is for (phase 0-3e; operations.flight_plans files it) and its
-SSR code, allocated by the simulator's plan (phase 0-6c3c3) - and
+PlannedFlight on topics.FLIGHT_PLAN_FILED with its place in the tick
+(phase 0-6c3c3b; the consoles read it on topics.DAY_PLAN) and its
+route, level, speed, the sortie it is for (phase 0-3e;
+operations.flight_plans files it) and its SSR code, allocated by the
+simulator's plan (phase 0-6c3c3) - and
 the simulator's civil traffic reads it into its own copy of the plan
 (sim.exercise_script) and flies it like any other plan. It
 aims the encounter with the simulated aircraft's true state (position,
@@ -74,13 +76,18 @@ class EncounterInjector:
         self.count = 0
         self._filed: list[tuple[object, v1.PlannedFlight]] = []
 
-    def file(self, bus, plan: v1.PlannedFlight) -> None:
-        """File a flight plan with the core (until withdraw)."""
-        bus.publish(topics.DAY_PLAN, plan)
-        self._filed.append((bus, plan))
+    def file(self, operations, plan: v1.PlannedFlight) -> None:
+        """
+        File a flight plan with the core, with its place in the tick
+        (`operations`: the simulator's, sim.operations.SimulatedOperations),
+        and put it on the day plan for the consoles (until withdraw).
+        """
+        operations.outbox.file_plan(plan)
+        operations.bus.publish(topics.DAY_PLAN, plan)
+        self._filed.append((operations.bus, plan))
 
     def withdraw(self) -> None:
-        """Withdraw (dispose) the plans filed this session, so that the next session's core does not file them."""
+        """Withdraw (dispose) the consoles' copy of the plans filed this session (topics.DAY_PLAN)."""
         for bus, plan in self._filed:
             bus.dispose(topics.DAY_PLAN, plan)
         self._filed.clear()
@@ -145,8 +152,9 @@ class EncounterInjector:
                 cruise_speed_kt=self.speed_kt,
                 encounter_for=sortie.callsign,
                 background=False,
+                order=None,                      # set when it is filed (sim.outbox)
             )
-            self.file(operations.bus, plan)
+            self.file(operations, plan)
             self.done.add(sortie.callsign)
 
     def _along_track_nm(self, aircraft, level: float) -> float:

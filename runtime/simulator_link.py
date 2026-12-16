@@ -4,13 +4,15 @@ docs/architecture/21_phase0_engine_split.md section 16.3, 0-6c3b2).
 
 The simulator sends its events without an id (topics.SIM_EVENTS), its
 coordination messages (topics.COORDINATION) and the progress of the
-clearances it flies (topics.COMMAND_PROGRESS, phase 0-6c3c1), each with
-its place in the tick (v1.SimOrder, sim.outbox). The core takes a step's
-messages at that step of its own order of the tick (`take`) and, by
-sequence number, numbers each event (World.emit: the core numbers every
-event of the session), applies each coordination message
-(operations.coordination.CoordinationLink.apply) and records each
-progress (`progress`, CoreEngine.apply_command_progress). The ids "<tick>.<n>"
+clearances it flies (topics.COMMAND_PROGRESS, phase 0-6c3c1) and the
+flight plans it files (topics.FLIGHT_PLAN_FILED, phase 0-6c3c3b), each
+with its place in the tick (v1.SimOrder, sim.outbox). The core takes a
+step's messages at that step of its own order of the tick (`take`) and,
+by sequence number, numbers each event (World.emit: the core numbers
+every event of the session), applies each coordination message
+(operations.coordination.CoordinationLink.apply), records each progress
+(`progress`, CoreEngine.apply_command_progress) and files each plan
+(operations.flight_plans). The ids "<tick>.<n>"
 and the order of state changes are those they had while both sides were
 one object.
 
@@ -39,13 +41,15 @@ class SimulatorLink:
         self._coordination = bus.reader(topics.COORDINATION)
         self._events = bus.reader(topics.SIM_EVENTS)
         self._progress = bus.reader(topics.COMMAND_PROGRESS)
+        self._plans = bus.reader(topics.FLIGHT_PLAN_FILED)
         self._waiting: list = []          # messages of a step not taken yet
 
     def take(self, step: v1.SimStep) -> None:
-        """Number the simulator's events of `step`, apply its coordination and progress, in the order sent."""
+        """Number the simulator's events of `step`, apply its coordination and progress, file its plans, in order."""
         self._waiting += self._coordination.take()
         self._waiting += self._events.take()
         self._waiting += self._progress.take()
+        self._waiting += self._plans.take()
         now = [message for message in self._waiting if message.order is None or message.order.step == step]
         if not now:
             return
@@ -63,6 +67,9 @@ class SimulatorLink:
                     self.world.emit(sim_event_of(message))
                 elif isinstance(message, v1.CommandProgress):
                     self.progress([(message.command_id, STATUS[message.status], message.stamp.tick)])
+                elif isinstance(message, v1.PlannedFlight):
+                    if operations is not None:
+                        operations.flight_plans.file(message)
                 elif operations is not None:      # a core without the MCRC operations has nothing to coordinate
                     operations.coordination.apply(self.world, message)
             except ValueError as error:
@@ -76,9 +83,11 @@ class SimulatorLink:
         self._coordination.take()
         self._events.take()
         self._progress.take()
+        self._plans.take()
 
     def close(self) -> None:
         """Stop reading the bus (the engine ended on a bus that outlives it)."""
         self._coordination.close()
         self._events.close()
         self._progress.close()
+        self._plans.close()

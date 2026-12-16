@@ -17,10 +17,11 @@ the trainee is here, on the simulator side:
 They reach the core only by messages: Coordination (`coordination`,
 below) and events (`emit`), both through the simulator's outbox
 (sim.outbox: with their place in the tick, phase 0-6c3b2), filed flight
-plans (topics.DAY_PLAN) and ADS-B reports (topics.ADSB). The coordinator
+plans (also through the outbox, topics.FLIGHT_PLAN_FILED, phase 0-6c3c3b)
+and ADS-B reports (topics.ADSB). The coordinator
 (runtime.simulation_engine) runs the simulator's steps of a tick between
 the core's steps, in the order of 16.2; after each of them the core
-takes that step's coordination and events, so the order of state
+takes that step's coordination, events and plans, so the order of state
 changes and events is the one it had while both were one object.
 
 What it knows of the session is static or the simulator's own: the

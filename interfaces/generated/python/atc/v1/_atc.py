@@ -243,6 +243,7 @@ class PlannedFlight(idl.IdlStruct, typename="atc.v1.PlannedFlight"):
     cruise_speed_kt: Optional['atc.v1.Knots']
     encounter_for: Optional['atc.v1.Callsign']
     background: bool
+    order: Optional['atc.v1.SimOrder']
 
 @annotate.final
 class FlightStatus(idl.IdlEnum, typename="atc.v1.FlightStatus", default="FS_SCHEDULED"):

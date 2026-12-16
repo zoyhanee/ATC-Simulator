@@ -216,6 +216,8 @@ module v1 {
     // 훈련 전용: 배경 출격(다른 부대·세션 전에 잡힌 MOA 사용, MOA 관제석이 바로 맡음).
     // 교육생 WAO가 관제하지 않고 MOA 현황판에만 나타난다 (0-4b3, 끝에 추가)
     boolean background;
+    // 훈련 전용: 시뮬레이터가 계획을 낸 틱 안의 자리 (atc_v1_flight_plan_filed, 0-6c3c3b)
+    @optional SimOrder order;
   };
 
   enum FlightStatus { FS_SCHEDULED, FS_DEPARTURE, FS_WAO, FS_WEAPONS_CONTROL, FS_HANDED_OFF, FS_COMPLETE };

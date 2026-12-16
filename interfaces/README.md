@@ -27,7 +27,8 @@
 | `atc_v1_sensor_status` | SensorStatus | 시뮬레이터·게이트웨이 → 코어·화면 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | sac, sic |
 | `atc_v1_plots` | PlotBatch | 시뮬레이터·게이트웨이 → 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_adsb` | AdsbBatch | 시뮬레이터·게이트웨이 → 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
-| `atc_v1_day_plan` | PlannedFlight | 비행계획 편성·시뮬레이터(민항) → 코어·콘솔 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | callsign |
+| `atc_v1_day_plan` | PlannedFlight | 비행계획 편성·시뮬레이터(민항) → 콘솔 (세션 중에 낸 계획을 코어는 `atc_v1_flight_plan_filed`로 받음, 0-6c3c3b) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | callsign |
+| `atc_v1_flight_plan_filed` | PlannedFlight | 시뮬레이터 → 코어 (훈련 전용; 세션 중에 낸 계획, `order`와 함께. 같은 계획이 콘솔용으로 `atc_v1_day_plan`에도 선다) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_coordination` | Coordination | 시뮬레이터(상대 포지션) ↔ 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_system_tracks` | SystemTrackBatch | 코어 → 화면·에이전트·녹화 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | — |
 | `atc_v1_flight_strips` | FlightStrip | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | callsign |

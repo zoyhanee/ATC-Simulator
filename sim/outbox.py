@@ -1,6 +1,7 @@
 """
 What the simulator reports to the core: its events and its coordination
-messages, each with its place in the tick (phase 0-6c3b2,
+messages, each with its place in the tick (phase 0-6c3b2; the flight plans
+it files, phase 0-6c3c3b,
 docs/architecture/21_phase0_engine_split.md section 16.3, 0-6c3b2).
 
 The core numbers every event of a session, the simulator's too (decided
@@ -58,6 +59,11 @@ class SimOutbox:
         """A coordination message (its `order` is set here)."""
         message.order = self._order()
         self.bus.publish(topics.COORDINATION, message)
+
+    def file_plan(self, plan: v1.PlannedFlight) -> None:
+        """A flight plan filed with the core during the session (its `order` is set here)."""
+        plan.order = self._order()
+        self.bus.publish(topics.FLIGHT_PLAN_FILED, plan)
 
     def progress(self, command_id: str, status: str, tick: int, time: float) -> None:
         """How an aircraft follows a clearance: EXECUTING / COMPLETED / CANCELLED (runtime.state_events)."""
