@@ -460,14 +460,17 @@ class Operations:
     # ------------------------------------------------------------------
 
     def attach_bus(self, bus) -> None:
-        """Coordination, ADS-B and flight-plan messages travel on the engine's bus (default: an own InProcessBus)."""
+        """
+        The engine's bus: ADS-B and flight-plan messages are read from it, the
+        flight data published on it. Coordination messages the core engine
+        takes with the simulator's events (runtime.simulator_link, 0-6c3b2).
+        """
         self.coordination.attach(bus)
         self.adsb.attach(bus)
         self.flight_plans.attach(bus)
 
     def close_readers(self) -> None:
         """The session ended on a bus that outlives it (phase 0-4d2): stop reading its messages."""
-        self.coordination.detach()
         self.adsb.detach()
         self.flight_plans.detach()
 

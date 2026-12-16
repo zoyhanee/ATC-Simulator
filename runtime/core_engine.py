@@ -3,9 +3,11 @@ Core engine - the operational core's side of a tick (phase 0-2 slice E,
 docs/architecture/21_phase0_engine_split.md).
 
 Commands (through the control boundary), decisions, position staffing
-and control authority, scheduled events, the STCA and the flight-data
-publication. The coordinator (runtime.simulation_engine.SimulationEngine)
-calls these steps in the tick order; the simulator's side is
+and control authority, scheduled events, the STCA, the flight-data
+publication, and what the simulator reports: its events, numbered here,
+and its coordination messages (`take_from_simulator`, phase 0-6c3b2).
+The coordinator (runtime.simulation_engine.SimulationEngine) calls these
+steps in the tick order; the simulator's side is
 sim.engine.SimulatorEngine.
 
 Still reaches the ground truth through `world` (command validation T8,
@@ -30,6 +32,7 @@ from runtime.event import BaseEvent
 from runtime.event_processor import EventProcessor
 from runtime.scheduler import Scheduler
 from runtime.sim_event import EventKind, SimEvent
+from runtime.simulator_link import SimulatorLink
 from runtime.state_events import AXIS as COMMAND_AXIS
 
 
@@ -80,6 +83,12 @@ class CoreEngine:
         self.last_predictions: list = []
         # set by the coordinator: the simulator follows executed flight commands
         self.on_command_executed = None
+        # the simulator's events and coordination messages, taken at their place in the tick
+        self.simulator_link = SimulatorLink(world, bus)
+
+    def take_from_simulator(self, step: v1.SimStep) -> None:
+        """The simulator's events (numbered here) and coordination messages of `step` (runtime.simulator_link)."""
+        self.simulator_link.take(step)
 
     def grant_scenario_authority(self, scenario) -> None:
         """
@@ -510,6 +519,7 @@ class CoreEngine:
 
         self.stca.withdraw(self.bus)
         self.control.close()
+        self.simulator_link.close()
 
     def reset(self) -> None:
         self.scheduler.clear()
@@ -528,4 +538,5 @@ class CoreEngine:
         self.external_staff.clear()
         self._staffed_inside.clear()
         self.scheduled_staffing.clear()
+        self.simulator_link.clear()
         self.command_processor.authority.aircraft_ids.clear()

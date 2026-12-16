@@ -7,12 +7,19 @@ import ast
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from bus import topics, v1
+from bus.inproc import InProcessBus
 from controller.rule_based_wao import RuleBasedWAO
+from runtime.sim_event import SimEvent
 from runtime.simulation_engine import SimulationEngine
+from runtime.simulator_link import SimulatorLink
 from runtime.world import World
 from scenario.wao_scenario import WAOScenario
+from sim.outbox import SimOutbox
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -183,6 +190,82 @@ def test_events_and_tick_markers_on_the_bus() -> None:
     assert {"HANDOFF_OFFERED", "DECISION_MADE", "COMMAND_EXECUTED"} <= kinds
     categories = {m.kind: m.category for m in messages}
     assert categories["DECISION_MADE"] == v1.EventCategory.EC_DECISION
+
+
+def _delay(text: str) -> v1.Coordination:
+    return v1.Coordination(
+        stamp=v1.Stamp(tick=5, time_s=5.0), kind=v1.CoordinationKind.CO_MOA_DELAY, origin=v1.Origin.ORIGIN_SIM,
+        from_position="WC-MOA 1", to_position="", callsign="A", moa_id="MOA 1", base_id="", ssr_code=None,
+        value=None, value2=None, text=text, cleared=None, order=None,
+    )
+
+
+def test_the_core_numbers_a_step_s_messages_in_the_order_the_simulator_sent_them() -> None:
+    """Phase 0-6c3b2: events and coordination of a step, by sequence over both topics; a later step waits."""
+    bus, world = InProcessBus(), World()
+
+    def apply(world, message) -> None:
+        world.emit(SimEvent(tick=5, kind="APPLIED", sim_time=5.0, data={"text": message.text}))
+
+    world.operations = SimpleNamespace(coordination=SimpleNamespace(apply=apply))
+    link, outbox = SimulatorLink(world, bus), SimOutbox(bus)
+    with outbox.step(v1.SimStep.SS_LAUNCH):
+        outbox.emit(SimEvent(tick=5, kind="FIRST", sim_time=5.0, target="A", cause="4.2", data={"n": (1, 2)}))
+        with outbox.step(v1.SimStep.SS_REPORT):
+            outbox.emit(SimEvent(tick=5, kind="LATER", sim_time=5.0))
+        outbox.coordinate(_delay("second"))
+    with outbox.step(v1.SimStep.SS_LAUNCH):
+        outbox.emit(SimEvent(tick=5, kind="THIRD", sim_time=5.0))
+
+    link.take(v1.SimStep.SS_LAUNCH)
+    first, second, third = world.drain_events()
+    assert [(e.id, e.kind) for e in (first, second, third)] == [("5.1", "FIRST"), ("5.2", "APPLIED"), ("5.3", "THIRD")]
+    assert (first.target, first.source, first.cause, first.origin) == ("A", None, "4.2", "sim")
+    assert first.data == {"n": [1, 2]}                     # as the session log has it (JSON)
+    link.take(v1.SimStep.SS_REPORT)
+    assert [(e.id, e.kind) for e in world.drain_events()] == [("5.4", "LATER")]
+
+
+
+def test_a_coordination_message_the_core_refuses_does_not_keep_the_rest_of_the_step_from_it() -> None:
+    """Phase 0-6c3b2: the simulator acted on the whole step, so the core applies the rest, then raises."""
+    bus, world = InProcessBus(), World()
+
+    def apply(world, message) -> None:
+        if message.text == "bad":
+            raise ValueError("refused")
+        world.emit(SimEvent(tick=5, kind="APPLIED", sim_time=5.0, data={"text": message.text}))
+
+    world.operations = SimpleNamespace(coordination=SimpleNamespace(apply=apply))
+    link, outbox = SimulatorLink(world, bus), SimOutbox(bus)
+    with outbox.step(v1.SimStep.SS_LAUNCH):
+        outbox.coordinate(_delay("bad"))
+        outbox.emit(SimEvent(tick=5, kind="AFTER", sim_time=5.0))
+        outbox.coordinate(_delay("good"))
+
+    with pytest.raises(ValueError, match="refused"):
+        link.take(v1.SimStep.SS_LAUNCH)
+    assert [(e.id, e.kind) for e in world.drain_events()] == [("5.1", "AFTER"), ("5.2", "APPLIED")]
+    link.take(v1.SimStep.SS_LAUNCH)                        # nothing of the step is left to apply again
+    assert world.drain_events() == []
+
+def test_the_simulator_sends_its_events_unnumbered_and_the_core_numbers_them() -> None:
+    """Phase 0-6c3b2: nothing on the simulator's side numbers an event (World.emit); the core does."""
+    for path in [*(ROOT / "sim").glob("*.py"), ROOT / "scenario" / "wao_scenario.py"]:
+        assert "world.emit(" not in path.read_text(encoding="utf-8"), path.name
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+    sent = engine.bus.reader(topics.SIM_EVENTS)
+    numbered = []
+    for _ in range(600):
+        numbered.extend(e for e in engine.tick().events if getattr(e, "origin", "") == "sim")
+    messages = sent.take()
+    assert all(m.event_id == "" and m.order is not None for m in messages)
+    assert [m.order.seq for m in messages] == sorted(m.order.seq for m in messages)
+    assert {"TURN_STARTED", "ALTITUDE_CHANGED", "COMMAND_COMPLETED"} <= {m.kind for m in messages}
+    # numbered in the order sent; COMMAND_SUPERSEDED still goes straight into the core's world (0-6c3c)
+    in_order = [(m.stamp.tick, m.kind, m.target or None) for m in messages]
+    assert [(e.tick, e.kind, e.target) for e in numbered if e.kind != "COMMAND_SUPERSEDED"] == in_order
 
 
 def test_earlier_engine_attributes_reach_their_side() -> None:

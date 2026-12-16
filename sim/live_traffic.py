@@ -135,10 +135,8 @@ class LiveTrafficManager:
             snapshot.sim_time = now
         if self.records_snapshots:
             operations.emit(
-                world,
                 EventKind.LIVE_TRAFFIC_SNAPSHOT,
                 source=ADSB_SOURCE,
-                origin="sim",
                 provider=snapshot.source,
                 fetched_at=round(snapshot.fetched_at, 3),
                 delay_s=delay,
@@ -182,10 +180,8 @@ class LiveTrafficManager:
             aircraft.state.location = Location(position.latitude, position.longitude, altitude)
             world.add_entity(aircraft)
             operations.emit(
-                world,
                 EventKind.AIRCRAFT_SPAWNED,
                 source=ADSB_SOURCE,
-                origin="sim",
                 callsign=callsign,
                 category="CIVIL",
                 aircraft_type=report.aircraft_type,
@@ -226,10 +222,8 @@ class LiveTrafficManager:
             aircraft = world.get_entity(aircraft_id)
             world.remove_entity(aircraft_id)
             operations.emit(
-                world,
                 EventKind.AIRCRAFT_REMOVED,
                 source=ADSB_SOURCE,
-                origin="sim",
                 callsign=getattr(aircraft, "callsign", hex_id),
                 reason="ADS-B track lost",
             )

@@ -56,6 +56,7 @@ QOS_TABLE: dict[str, tuple[bool, bool, int, bool]] = {
     topics.AERODROMES: (True, True, 1, True),
     topics.STCA: (True, True, 1, True),
     topics.EVENTS: (True, True, 200, False),
+    topics.SIM_EVENTS: (True, False, 0, False),
     topics.COMMAND_STATE: (True, True, 1, True),
     topics.CONTROL_INPUT: (True, False, 0, False),
     topics.CONTROL_RESULT: (True, False, 0, False),

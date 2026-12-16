@@ -106,6 +106,14 @@ class StateEventTracker:
     # -- command lifecycle ------------------------------------------------
 
     def command_executed(self, world, event: SimEvent, aircraft_id, command_id: str | None = None) -> None:
+        """
+        The core executed a flight command (CoreEngine.on_command_executed).
+        A command it replaces on the same axis is superseded: its event goes
+        into the core's `world` at once, in the core's step - still a direct
+        call in one process, unlike the tracker's other events (`update`,
+        through the simulator's outbox since 0-6c3b2); to be settled with
+        the process split (0-6c3c).
+        """
         axis = AXIS.get(event.data.get("command", ""))
         if axis is None or aircraft_id is None:
             return
@@ -133,12 +141,12 @@ class StateEventTracker:
             self._report(active, "EXECUTING", self._tick)
         return active.event_id
 
-    def _complete(self, world, tick, time, aircraft, axis, **data) -> None:
+    def _complete(self, emit, tick, time, aircraft, axis, **data) -> None:
         active = self.active.pop((aircraft.id, axis), None)
         if active is None:
             return
         self._report(active, "COMPLETED", tick)
-        world.emit(SimEvent(
+        emit(SimEvent(
             tick=tick, kind=EventKind.COMMAND_COMPLETED, sim_time=time, target=aircraft.callsign, origin="sim",
             cause=active.event_id, data={"callsign": aircraft.callsign, "command": active.command,
                                          "command_id": active.command_id, "status": "COMPLETED", **data},
@@ -146,8 +154,12 @@ class StateEventTracker:
 
     # -- per tick -------------------------------------------------------
 
-    def update(self, world, core, tick: int, time: float) -> None:
-        """`core`: the simulator's view of the core (sim.core_view.CoreView), None without operations."""
+    def update(self, world, core, tick: int, time: float, emit) -> None:
+        """
+        The state-change events of this tick's motion, given to `emit`.
+        `core`: the simulator's view of the core (sim.core_view.CoreView),
+        None without operations.
+        """
         self._tick = tick
         present = set()
         for aircraft in list(world.aircraft()):
@@ -155,21 +167,21 @@ class StateEventTracker:
                 continue
             present.add(aircraft.id)
             motion = self.motions.setdefault(aircraft.id, _Motion())
-            self._lateral(world, core, tick, time, aircraft, motion)
-            self._vertical(world, tick, time, aircraft, motion)
-            self._speed(world, tick, time, aircraft, motion)
-            self._lifecycle(world, tick, time, aircraft)
+            self._lateral(emit, core, tick, time, aircraft, motion)
+            self._vertical(emit, tick, time, aircraft, motion)
+            self._speed(emit, tick, time, aircraft, motion)
+            self._lifecycle(emit, tick, time, aircraft)
         for aircraft_id in [a for a in self.motions if a not in present]:
             del self.motions[aircraft_id]
         for key in [k for k in self.active if k[0] not in present]:
             # aircraft left the simulation before the command completed
             self._report(self.active.pop(key), "CANCELLED", tick)
 
-    def _emit(self, world, kind, tick, time, aircraft, cause=None, **data) -> None:
-        world.emit(SimEvent(tick=tick, kind=kind, sim_time=time, target=aircraft.callsign, origin="sim",
-                            cause=cause, data={"callsign": aircraft.callsign, **data}))
+    def _emit(self, emit, kind, tick, time, aircraft, cause=None, **data) -> None:
+        emit(SimEvent(tick=tick, kind=kind, sim_time=time, target=aircraft.callsign, origin="sim",
+                      cause=cause, data={"callsign": aircraft.callsign, **data}))
 
-    def _lateral(self, world, core, tick, time, aircraft: Aircraft, motion: _Motion) -> None:
+    def _lateral(self, emit, core, tick, time, aircraft: Aircraft, motion: _Motion) -> None:
         state = aircraft.state
         holding = aircraft.nav_mode is NavMode.HOLD
         if holding and not motion.holding:
@@ -178,7 +190,7 @@ class StateEventTracker:
             callsign = core.sortie_callsign(aircraft.id) if core is not None else None
             if callsign is not None and core.sortie_status(callsign).value == "WAO":
                 fix = aircraft.holding.fix_id if aircraft.holding else None
-                self._emit(world, EventKind.HOLDING_STARTED, tick, time, aircraft,
+                self._emit(emit, EventKind.HOLDING_STARTED, tick, time, aircraft,
                            cause=self._cause(aircraft.id, "lateral"), fix=fix)
             return
         if not holding:
@@ -192,32 +204,32 @@ class StateEventTracker:
                 motion.turning = True
                 motion.turn_from = state.heading
                 motion.turn_cause = self._cause(aircraft.id, "lateral")
-                self._emit(world, EventKind.TURN_STARTED, tick, time, aircraft, cause=motion.turn_cause,
+                self._emit(emit, EventKind.TURN_STARTED, tick, time, aircraft, cause=motion.turn_cause,
                            heading=round(state.heading, 1), target_heading=round(target % 360.0, 1),
                            direction=state.turn_direction or ("R" if heading_error(state.heading, target) > 0 else "L"))
         elif motion.turning and remaining <= 0.5:
             motion.turning = False
-            self._emit(world, EventKind.HEADING_CHANGED, tick, time, aircraft, cause=motion.turn_cause,
+            self._emit(emit, EventKind.HEADING_CHANGED, tick, time, aircraft, cause=motion.turn_cause,
                        previous=round(motion.turn_from, 1), heading=round(state.heading, 1))
 
-    def _vertical(self, world, tick, time, aircraft: Aircraft, motion: _Motion) -> None:
+    def _vertical(self, emit, tick, time, aircraft: Aircraft, motion: _Motion) -> None:
         state = aircraft.state
         vs = state.vertical_speed
         direction = 1 if vs > 50 else (-1 if vs < -50 else 0)
         if direction != motion.vertical:
             cause = self._cause(aircraft.id, "vertical")
             if direction == 1:
-                self._emit(world, EventKind.CLIMB_STARTED, tick, time, aircraft, cause=cause,
+                self._emit(emit, EventKind.CLIMB_STARTED, tick, time, aircraft, cause=cause,
                            altitude=round(state.location.altitude), target_altitude=state.target_altitude)
             elif direction == -1:
-                self._emit(world, EventKind.DESCENT_STARTED, tick, time, aircraft, cause=cause,
+                self._emit(emit, EventKind.DESCENT_STARTED, tick, time, aircraft, cause=cause,
                            altitude=round(state.location.altitude), target_altitude=state.target_altitude)
             else:
-                self._emit(world, EventKind.ALTITUDE_CHANGED, tick, time, aircraft, cause=cause,
+                self._emit(emit, EventKind.ALTITUDE_CHANGED, tick, time, aircraft, cause=cause,
                            altitude=round(state.location.altitude))
             motion.vertical = direction
 
-    def _speed(self, world, tick, time, aircraft: Aircraft, motion: _Motion) -> None:
+    def _speed(self, emit, tick, time, aircraft: Aircraft, motion: _Motion) -> None:
         state = aircraft.state
         target = state.target_speed
         error = abs(target - state.ground_speed) if target is not None else 0.0
@@ -229,12 +241,12 @@ class StateEventTracker:
             if abs(state.ground_speed - motion.speed_from) >= SPEED_MIN_KT:
                 from knowledge.atmosphere import kt_to_mach
 
-                self._emit(world, EventKind.SPEED_CHANGED, tick, time, aircraft,
+                self._emit(emit, EventKind.SPEED_CHANGED, tick, time, aircraft,
                            cause=self._cause(aircraft.id, "speed"),
                            previous=round(motion.speed_from), speed=round(state.ground_speed),
                            mach=round(kt_to_mach(state.ground_speed, state.location.altitude), 2))
 
-    def _lifecycle(self, world, tick, time, aircraft: Aircraft) -> None:
+    def _lifecycle(self, emit, tick, time, aircraft: Aircraft) -> None:
         state = aircraft.state
         lateral = self.active.get((aircraft.id, "lateral"))
         if lateral is not None and lateral.issued_tick < tick:
@@ -247,14 +259,14 @@ class StateEventTracker:
             else:   # hold entered / navigation resumed
                 done = True
             if done:
-                self._complete(world, tick, time, aircraft, "lateral", heading=round(state.heading, 1))
+                self._complete(emit, tick, time, aircraft, "lateral", heading=round(state.heading, 1))
         vertical = self.active.get((aircraft.id, "vertical"))
         if vertical is not None and vertical.issued_tick < tick:
             if vertical.command != "AltitudeCommand" or (
                 state.target_altitude is not None and abs(state.location.altitude - state.target_altitude) < 1.0
             ):
-                self._complete(world, tick, time, aircraft, "vertical", altitude=round(state.location.altitude))
+                self._complete(emit, tick, time, aircraft, "vertical", altitude=round(state.location.altitude))
         speed = self.active.get((aircraft.id, "speed"))
         if speed is not None and speed.issued_tick < tick:
             if state.target_speed is None or abs(state.target_speed - state.ground_speed) < 1.0:
-                self._complete(world, tick, time, aircraft, "speed", speed=round(state.ground_speed))
+                self._complete(emit, tick, time, aircraft, "speed", speed=round(state.ground_speed))

@@ -6,7 +6,9 @@ The simulator's part of the operations (sim.operations: counterpart
 positions, scripted and real traffic, encounters), scenario updates,
 guidance and aircraft dynamics, the state-change events of the
 manoeuvres (runtime.state_events), the training evaluation on the
-ground truth (loss of separation, score) and the scenario result. The
+ground truth (loss of separation, score) and the scenario result. Its
+events and coordination messages go to the core through its outbox
+(sim.outbox, phase 0-6c3b2); the core numbers the events. The
 coordinator (runtime.simulation_engine.SimulationEngine) calls these
 steps in the tick order; the operational core's side is
 runtime.core_engine.CoreEngine.
@@ -16,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from bus import topics
+from bus import topics, v1
 from conflict.conflict_detector import ConflictDetector
 from knowledge.nav_mode import NavMode
 from navigation.navigation_follower import NavigationFollower
@@ -28,6 +30,7 @@ from scoring.scoring_engine import ScoringEngine
 from sim.core_view import CoreView
 from sim.evaluation import SeparationEvaluation
 from sim.operations import SimulatedOperations
+from sim.outbox import SimOutbox
 from sim.pilot import FlyingAircraft, PseudoPilot
 
 
@@ -36,6 +39,8 @@ class SimulatorEngine:
         self.world = world
         self.scenario = scenario
         self.bus = bus
+        # what the simulator sends the core: its events and coordination, with their place in the tick
+        self.outbox = SimOutbox(bus)
         # the simulator's part of the session's operations (bind_operations, phase 0-6c3a)
         self.operations: SimulatedOperations | None = None
         # the pseudo-pilot flies the core's clearances (ClearanceIssued) once they reach the simulator
@@ -69,8 +74,8 @@ class SimulatorEngine:
         """
         The simulator's part of the session that just started: built from
         the core's plan (world.operations) with the scenario's real traffic
-        and encounters, on the engine's bus. The coordinator wires the
-        coordination delivery, then `operations.initialize`.
+        and encounters, on the engine's bus. The coordinator then calls
+        `operations.initialize` and takes what it sent (take_between_ticks).
         """
 
         if self.operations is not None:
@@ -81,6 +86,7 @@ class SimulatorEngine:
             return None
         self.operations = SimulatedOperations(
             core,
+            self.outbox,
             live_traffic=getattr(self.scenario, "live_traffic", None),
             encounters=getattr(self.scenario, "encounters", None),
         )
@@ -120,13 +126,15 @@ class SimulatorEngine:
         """State-change events of this tick's motion, and the state history."""
         operations = self.world.operations
         core = CoreView.of(operations) if operations is not None else None
-        self.state_events.update(self.world, core, tick, time)
+        with self.outbox.step(v1.SimStep.SS_MOTION):
+            self.state_events.update(self.world, core, tick, time, self.outbox.emit)
         self.history.record(self.world.state)
 
     def evaluate_separation(self, tick: int, time: float) -> list:
         """Loss of separation on the ground truth (sim/evaluation.py), not between sorties under weapons control."""
-        conflicts = self.evaluation.update(self.world, self.conflict_detector, self.weapons_control_pairs(), tick,
-                                           time)
+        with self.outbox.step(v1.SimStep.SS_SEPARATION):
+            conflicts = self.evaluation.update(self.world, self.conflict_detector, self.weapons_control_pairs(),
+                                               tick, time, self.outbox.emit)
         self.last_conflicts = conflicts
         return conflicts
 

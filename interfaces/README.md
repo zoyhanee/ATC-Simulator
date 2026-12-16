@@ -36,6 +36,7 @@
 | `atc_v1_flight_ended` | FlightEnded | 코어 → 화면 (끝난 편조, 늦게 붙은 콘솔용) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | callsign |
 | `atc_v1_stca` | StcaAlert | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | pair_id |
 | `atc_v1_events` | Event | 코어 → 녹화·화면 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 200 | — |
+| `atc_v1_sim_events` | Event | 시뮬레이터 → 코어 (훈련 전용; 번호 없이 `order`와 함께 보내면 코어가 번호를 매겨 `atc_v1_events`로) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_command_state` | CommandState | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | command_id |
 | `atc_v1_control_input` | ControlInput | 화면·에이전트 → 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_control_result` | ControlResult | 코어 → 입력 측 | RELIABLE | VOLATILE | KEEP_ALL | — |
@@ -54,7 +55,7 @@
 
 ```text
 시뮬레이터                                     코어
-  ├─ PlotBatch / AdsbBatch / Coordination (틱 N) ─▶
+  ├─ PlotBatch / AdsbBatch / Coordination / Event(sim_events) (틱 N) ─▶
   ├─ TimeSync(N, PHASE_INPUT_COMPLETE) ─────────▶  틱 N 처리 (입력은 토픽마다 보낸 순서)
   │                                              ├─ SystemTrackBatch, FlightStrip, StcaAlert, Event ...
   │◀──────────── ClearanceIssued (틱 N 발령분) ──┤

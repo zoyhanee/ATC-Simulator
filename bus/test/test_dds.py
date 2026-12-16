@@ -18,7 +18,7 @@ def offer(i: int) -> v1.Coordination:
     return v1.Coordination(
         stamp=v1.Stamp(tick=i, time_s=float(i)), kind=v1.CoordinationKind.CO_HANDOFF_OFFER,
         origin=v1.Origin.ORIGIN_SIM, from_position="DEP-DAEGU", to_position="WAO6", callsign=f"C{i}",
-        moa_id="", base_id="", ssr_code=None, value=float(i), value2=None, text="", cleared=None,
+        moa_id="", base_id="", ssr_code=None, value=float(i), value2=None, text="", cleared=None, order=None,
     )
 
 

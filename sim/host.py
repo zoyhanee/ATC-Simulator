@@ -414,6 +414,7 @@ class SimulatorHost:
             coordination.send(world, v1.CoordinationKind.CO_SURFACE_WIND, from_position=INSTRUCTOR,
                               base_id=message.base_id, value=message.wind_direction_deg % 360.0,
                               value2=max(0.0, message.wind_speed_kt), origin=v1.Origin.ORIGIN_INSTRUCTOR)
+        self.engine.take_between_ticks()
 
     # -- what the host publishes ----------------------------------------------
 

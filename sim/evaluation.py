@@ -4,8 +4,9 @@ safety boundary (phase 0-2 slice D, docs/architecture/21_phase0_engine_split.md)
 
 A loss of separation is the training outcome: measured on the true
 positions, it raises LOSS_OF_SEPARATION / SEPARATION_RESTORED and feeds
-the score. The operational core never sees it; it only has its STCA on
-the system tracks (core/stca.py). Where the engine still passes these
+the score. The operational core only numbers these events (phase
+0-6c3b2) and doesn't act on them; it has its STCA on the system tracks
+(core/stca.py). Where the engine still passes these
 losses on (the STCA's exclusions, the agent observation, the console's
 LOS display) is listed as truth bridges T16-T17 (docs/architecture/21
 section 5).
@@ -28,8 +29,8 @@ class SeparationEvaluation:
     def __init__(self) -> None:
         self.losses: list = []
 
-    def update(self, world, detector, excluded: set[frozenset], tick: int, time: float) -> list:
-        """This tick's losses of separation (pairs in `excluded` are not monitored); emits their events."""
+    def update(self, world, detector, excluded: set[frozenset], tick: int, time: float, emit) -> list:
+        """This tick's losses of separation (pairs in `excluded` are not monitored); `emit`s their events."""
         conflicts = detector.detect(world)
         if excluded:
             conflicts = [
@@ -37,11 +38,11 @@ class SeparationEvaluation:
                 for conflict in conflicts
                 if frozenset((conflict.first_aircraft_id, conflict.second_aircraft_id)) not in excluded
             ]
-        self._emit_events(world, conflicts, tick, time)
+        self._emit_events(world, conflicts, tick, time, emit)
         self.losses = conflicts
         return conflicts
 
-    def _emit_events(self, world, conflicts: list, tick: int, time: float) -> None:
+    def _emit_events(self, world, conflicts: list, tick: int, time: float, emit) -> None:
         previous = {
             frozenset((c.first_aircraft_id, c.second_aircraft_id))
             for c in self.losses
@@ -54,7 +55,7 @@ class SeparationEvaluation:
         for pair, conflict in current.items():
             if pair in previous:
                 continue
-            world.emit(
+            emit(
                 SimEvent(
                     tick=tick,
                     kind=EventKind.LOSS_OF_SEPARATION,
@@ -73,7 +74,7 @@ class SeparationEvaluation:
             )
 
         for pair in previous - set(current):
-            world.emit(
+            emit(
                 SimEvent(
                     tick=tick,
                     kind=EventKind.SEPARATION_RESTORED,

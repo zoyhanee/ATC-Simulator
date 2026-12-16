@@ -19,6 +19,8 @@ MOA_BOARD = "atc_v1_moa_board"
 AERODROMES = "atc_v1_aerodromes"
 STCA = "atc_v1_stca"
 EVENTS = "atc_v1_events"
+# the simulator's events, not numbered yet (phase 0-6c3b2): the core numbers them and publishes them on EVENTS
+SIM_EVENTS = "atc_v1_sim_events"
 COMMAND_STATE = "atc_v1_command_state"
 CONTROL_INPUT = "atc_v1_control_input"
 CONTROL_RESULT = "atc_v1_control_result"
@@ -45,6 +47,7 @@ TYPES: dict[str, type] = {
     AERODROMES: v1.AerodromeState,
     STCA: v1.StcaAlert,
     EVENTS: v1.Event,
+    SIM_EVENTS: v1.Event,
     COMMAND_STATE: v1.CommandState,
     CONTROL_INPUT: v1.ControlInput,
     CONTROL_RESULT: v1.ControlResult,

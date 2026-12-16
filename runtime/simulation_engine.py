@@ -58,8 +58,9 @@ class SimulationEngine:
        ADS-B) in turn (slice C, phase 0-6c3a); the simulator reads a copy
        of the core's state taken as the step starts (phase 0-6c2:
        sim.core_view.CoreState; what it does itself in the step it keeps
-       on its side) and its coordination messages are applied by the core
-       as they are sent
+       on its side); after each of its steps the core takes the events
+       and coordination messages it sent (numbers the events, applies the
+       messages; phase 0-6c3b2, runtime.simulator_link)
     4. core: control authority, position staffing
     5. observation (sim plots -> core tracks) -> agents decide ->
        core: decisions; TimeSync PHASE_INPUT_COMPLETE
@@ -68,9 +69,10 @@ class SimulationEngine:
        the core records superseded commands the sim reports
     7. the core's state and clearances go to the sim (hand-off 2 of the
        lockstep); sim: the pseudo-pilot flies the clearances, guidance
-       and dynamics, state-change events; the core
+       and dynamics, state-change events (the core numbers them); the core
        records the command progress the sim reports
-    8. sim: loss of separation (ground truth); core: STCA
+    8. sim: loss of separation (ground truth; the core numbers its
+       events); core: STCA
     9. core relationships; the core's state goes to the sim (hand-off
        of the end of the tick); the simulated world's relationships,
        core: flight data; events -> Event messages,
@@ -233,9 +235,11 @@ class SimulationEngine:
         self.simulator.fly_clearances()
         self.simulator.move(dt)
         self.simulator.record_state(tick, now)
+        self.core.take_from_simulator(v1.SimStep.SS_MOTION)
         # EXECUTING / COMPLETED / CANCELLED of the commands the aircraft follow
         self.core.apply_command_progress(self.simulator.state_events.drain_progress())
         conflicts = self.simulator.evaluate_separation(tick, now)
+        self.core.take_from_simulator(v1.SimStep.SS_SEPARATION)
         # STCA (scenarios without flight plans: truth bridge T16, pairs in loss of separation get no alert)
         self.core.predict_conflicts(self.last_observation, conflicts)
 
@@ -306,16 +310,24 @@ class SimulationEngine:
 
     def _bind_simulator_operations(self) -> None:
         """
-        The simulator's part of the session's operations (phase 0-6c3a). In
-        one process the core applies each coordination message as it is
-        sent, then the simulator places the sorties already in a MOA.
+        The simulator's part of the session's operations (phase 0-6c3a); it
+        places the sorties already in a MOA, the core takes their coordination.
         """
 
         operations = self.simulator.bind_operations()
         if operations is None:
             return
-        operations.coordination.deliver = self.world.operations.coordination.receive
         operations.initialize(self.world)
+        self.take_between_ticks()
+
+    def take_between_ticks(self) -> None:
+        """
+        The core takes what the simulator sent outside a tick's steps (session
+        start, the instructor's runway or wind, phase 0-6c3b2): in one process
+        right after it was sent, so it takes effect at once as before.
+        """
+
+        self.core.take_from_simulator(v1.SimStep.SS_BETWEEN_TICKS)
 
     def _publish_session(self) -> None:
         """
@@ -397,24 +409,31 @@ class SimulationEngine:
         The operations steps of a tick (docs/architecture/21 section 16.2),
         the core's (operations.Operations) and the simulator's
         (sim.operations.SimulatedOperations) in turn. The simulator reads the
-        core's state of the end of the last tick (phase 0-6c2); a
-        coordination message it sends is applied by the core at once.
+        core's state of the end of the last tick (phase 0-6c2); after each of
+        its steps the core takes that step's coordination messages and events
+        (phase 0-6c3b2), and first what was sent between ticks and not taken yet.
         """
 
         core, simulator, world = self.world.operations, self.simulator.operations, self.world
         if core is None:
             return
         now, tick = self.clock.time, self.clock.tick
+        take = self.core.take_from_simulator
         core.begin_tick(now, tick)
+        take(v1.SimStep.SS_BETWEEN_TICKS)
         simulator.begin_tick(now, tick)
         core.reserve_upcoming()
         simulator.launch_sorties(world)
+        take(v1.SimStep.SS_LAUNCH)
         core.review_cdcm(world)
         simulator.fly_transits(world)
+        take(v1.SimStep.SS_TRANSITS)
         core.take_flight_plans()
         simulator.start_civil(world)
+        take(v1.SimStep.SS_CIVIL)
         core.take_adsb(world)
         simulator.report(world)
+        take(v1.SimStep.SS_REPORT)
 
     def _run_controller(self) -> Observation:
         aircraft_states = (

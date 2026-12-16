@@ -84,6 +84,23 @@ module v1 {
     sequence<TopicCount> sent;
   };
 
+  // 시뮬레이터가 코어에 보낸 메시지 (Coordination, 시뮬레이터 이벤트)의 자리 (0-6c3b2).
+  // 이벤트 번호는 코어가 매긴다: 코어는 틱의 자기 단계 순서에서 그 step의 메시지를 받아
+  // seq 순서로 적용·번호 매김. seq는 시뮬레이터가 두 토픽에 걸쳐 보낸 순서
+  enum SimStep {
+    SS_BETWEEN_TICKS,        // 틱 밖 (세션 시작의 MOA 점유 편대, 교관의 활주로·바람)
+    SS_LAUNCH,               // 운영 단계: 늦은 점유 편대, 이륙, 다른 WAO의 CDCM
+    SS_TRANSITS,             // 통과 비행, 조우
+    SS_CIVIL,                // 민항기 시작, 실제 ADS-B 항적
+    SS_REPORT,               // MOA 지연·초과, 항공통제사 인수, 임무·비행 종료
+    SS_MOTION,               // 이동 뒤 상태 변화 이벤트
+    SS_SEPARATION            // 분리 상실 평가
+  };
+  @appendable struct SimOrder {
+    SimStep step;
+    uint32  seq;
+  };
+
   enum ProcessState { PS_STARTING, PS_RUNNING, PS_DEGRADED, PS_STOPPING };
 
   @appendable struct Heartbeat {
@@ -253,6 +270,7 @@ module v1 {
     @optional double value2;
     string<64>       text;
     @optional ClearedValues cleared;     // CO_CLEARANCE (0-3b, 끝에 추가)
+    @optional SimOrder order;            // 시뮬레이터가 보낸 것 (0-6c3b2, 끝에 추가)
   };
 
   // ------------------------------------------------------------------ 코어 출력
@@ -372,6 +390,7 @@ module v1 {
     string<24>    target;
     Id            cause;              // 없으면 ""
     string        data_json;          // 세션 로그의 data 그대로
+    @optional SimOrder order;         // 시뮬레이터 이벤트 (topics.SIM_EVENTS, event_id ""), 0-6c3b2 끝에 추가
   };
 
   // ------------------------------------------------------------------ 관제 입력 (화면·에이전트 → 코어)

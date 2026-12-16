@@ -186,7 +186,7 @@ def _demo_core(partition: str, ticks: int) -> int:
         core.publish(topics.EVENTS, v1.Event(
             stamp=v1.Stamp(tick=tick, time_s=time_s), event_id=f"{tick}.1", kind="LOCKSTEP_TICK",
             category=v1.EventCategory.EC_LIFECYCLE, source="core", target="", cause="",
-            data_json=json.dumps({"values": values}),
+            data_json=json.dumps({"values": values}), order=None,
         ))
         core.done(tick, time_s)
     time.sleep(0.2)     # let the last samples reach the simulator

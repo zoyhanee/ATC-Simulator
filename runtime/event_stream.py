@@ -4,9 +4,13 @@ docs/architecture/21_phase0_engine_split.md).
 
 * `publish(events)`: each event of the tick as an `Event` message, with
   the id the session log has ("<tick>.<n>"). Ids are given in one place
-  (World.emit, one counter per tick for both sides), so the simulator's
-  events (loss of separation, state changes) and the core's are numbered
-  in the order they happened. Encoded only when someone reads the topic.
+  (World.emit, one counter per tick), by the core: the simulator sends
+  its events (loss of separation, state changes, the simulated positions'
+  events) without an id on topics.SIM_EVENTS (`event_message` with their
+  `order`) and the core numbers them at their place in the tick
+  (`sim_event_of`, runtime.simulator_link, phase 0-6c3b2), so they and
+  the core's are numbered in the order they happened. Encoded only when
+  someone reads the topic.
 * `time_sync(...)`: the lockstep markers of slice F - PHASE_INPUT_COMPLETE
   (the simulator has given the core this tick's inputs) and
   PHASE_TICK_DONE (the core has finished the tick). Until then the
@@ -20,6 +24,7 @@ import json
 
 from bus import topics, v1
 from runtime.event_catalog import EVENT_CATALOG
+from runtime.sim_event import SimEvent
 
 CATEGORY = {
     "Lifecycle": v1.EventCategory.EC_LIFECYCLE,
@@ -33,7 +38,8 @@ CATEGORY = {
 }
 
 
-def event_message(event) -> v1.Event:
+def event_message(event, order: v1.SimOrder | None = None) -> v1.Event:
+    """An event as a message; `order`: its place in the tick, for a simulator event (not numbered yet)."""
     _name, category, _meaning = EVENT_CATALOG.get(event.kind, ("", "Operational", ""))
     return v1.Event(
         stamp=v1.Stamp(tick=event.tick, time_s=event.sim_time),
@@ -44,6 +50,25 @@ def event_message(event) -> v1.Event:
         target=getattr(event, "target", None) or "",
         cause=getattr(event, "cause", None) or "",
         data_json=json.dumps(event.data, ensure_ascii=False, default=str),
+        order=order,
+    )
+
+
+def sim_event_of(message: v1.Event) -> SimEvent:
+    """
+    A simulator event from its message, for the core to number (World.emit).
+    Its data is what the session log records (JSON: tuples become lists,
+    other values their str).
+    """
+    return SimEvent(
+        tick=message.stamp.tick,
+        kind=message.kind,
+        sim_time=message.stamp.time_s,
+        data=json.loads(message.data_json),
+        source=message.source or None,
+        target=message.target or None,
+        cause=message.cause or None,
+        origin="sim",
     )
 
 

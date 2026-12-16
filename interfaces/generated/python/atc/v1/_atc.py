@@ -99,6 +99,23 @@ class TimeSync(idl.IdlStruct, typename="atc.v1.TimeSync"):
     sent: types.sequence['atc.v1.TopicCount']
 
 @annotate.final
+class SimStep(idl.IdlEnum, typename="atc.v1.SimStep", default="SS_BETWEEN_TICKS"):
+    SS_BETWEEN_TICKS = auto()
+    SS_LAUNCH = auto()
+    SS_TRANSITS = auto()
+    SS_CIVIL = auto()
+    SS_REPORT = auto()
+    SS_MOTION = auto()
+    SS_SEPARATION = auto()
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class SimOrder(idl.IdlStruct, typename="atc.v1.SimOrder"):
+    step: 'atc.v1.SimStep'
+    seq: types.uint32
+
+@annotate.final
 class ProcessState(idl.IdlEnum, typename="atc.v1.ProcessState", default="PS_STARTING"):
     PS_STARTING = auto()
     PS_RUNNING = auto()
@@ -293,6 +310,7 @@ class Coordination(idl.IdlStruct, typename="atc.v1.Coordination"):
     value2: Optional[types.float64]
     text: types.bounded_str[64]
     cleared: Optional['atc.v1.ClearedValues']
+    order: Optional['atc.v1.SimOrder']
 
 @annotate.final
 class TrackSource(idl.IdlEnum, typename="atc.v1.TrackSource", default="TRACK_RADAR"):
@@ -436,6 +454,7 @@ class Event(idl.IdlStruct, typename="atc.v1.Event"):
     target: types.bounded_str[24]
     cause: 'atc.v1.Id'
     data_json: str
+    order: Optional['atc.v1.SimOrder']
 
 @annotate.final
 class Objective(idl.IdlEnum, typename="atc.v1.Objective", default="OBJ_ACCEPT_HANDOFF"):

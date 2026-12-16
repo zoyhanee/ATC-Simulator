@@ -21,7 +21,7 @@ from atc.v1 import (  # noqa: E402  (generated)
     StcaAlert, AiNote, InstructorPicture, LiveLevel, SimControl, SimControlKind, SimRunState, SimStatus,
     SimSetup, FlightEnded,
     TruthPair, TruthRoute,
-    SetIdentityParams, SystemTrackBatch, TurnDirection,
+    SetIdentityParams, SystemTrackBatch, TurnDirection, SimOrder, SimStep,
 )
 
 S = Stamp(tick=1200, time_s=1200.0)
@@ -109,7 +109,12 @@ def samples() -> dict:
                                      decision=[decision], commands=commands, agent="RuleBasedWAO",
                                      decision_ref=None),
         "Event": Event(stamp=S, event_id="1200.3", kind="COMMAND_EXECUTED", category=EventCategory.EC_COMMAND,
-                       source="WAO6", target="FALCON A", cause="1200.1", data_json='{"command_id": "1200.c1"}'),
+                       source="WAO6", target="FALCON A", cause="1200.1", data_json='{"command_id": "1200.c1"}',
+                       order=None),
+        # a simulator event (0-6c3b2): no id, the core numbers it at its place in the tick
+        "Event (sim)": Event(stamp=S, event_id="", kind="TURN_STARTED", category=EventCategory.EC_STATE_CHANGE,
+                             source="", target="FALCON A", cause="1200.3", data_json='{"from_deg": 90.0}',
+                             order=SimOrder(step=SimStep.SS_MOTION, seq=7)),
         "SimControl": SimControl(request_id="console.7", kind=SimControlKind.SC_SET_WIND, speed=0,
                                  base_id="GANGNEUNG", runway="", wind_direction_deg=330.0, wind_speed_kt=12.0,
                                  enabled=False, traffic="", note_kind="", data_json=""),

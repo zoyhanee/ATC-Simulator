@@ -145,7 +145,7 @@ SimulatedPositions (sim) ──Coordination (bus)──▶ CoordinationLink ─�
 ```
 
 * `sim/positions.py` (`SimulatedPositions`): 상대 포지션의 규칙(`weapons_controller_can_accept`, `transit_ready_for`)과 행동. 코어 상태는 바꾸지 않는다 — `operations/test/test_coordination.py`가 소스를 검사한다(이양·현황판 변경 호출, 이벤트 발행, 출격 단계·해제 시각 대입 금지).
-* `operations/coordination.py` (`CoordinationLink`): 메시지를 만들어 엔진 버스(`atc_v1_coordination`)에 싣고, 받아서 코어에 넘긴다. 같은 프로세스에서는 보내는 즉시 적용하므로 상태 변화와 이벤트 순서가 예전과 같다. 엔진 없이 만든 `Operations`는 자기 `InProcessBus`를 쓴다.
+* `operations/coordination.py` (`CoordinationLink`): 메시지를 만들어 엔진 버스(`atc_v1_coordination`)에 싣고, 받아서 코어에 넘긴다. 같은 프로세스에서는 보내는 즉시 적용하므로 상태 변화와 이벤트 순서가 예전과 같다. 0-6c3b2부터는 코어가 메시지의 틱 안 자리(`order`)에서 적용한다(`SimulatorLink`, 16.3). 엔진 없이 만든 `Operations`는 자기 `InProcessBus`를 쓴다.
 * `Operations.apply_coordination`: 종류별 처리. 처리하지 않는 종류는 `ValueError`. 기존 공개 메서드(`weapons_controller_can_accept`, `transit_ready_for`)는 위임으로 남겼다.
 * 한 틱 안의 순서도 그대로다: 항공통제사 수락은 `HANDOFF_ACCEPTED` → `MISSION_STARTED` 뒤에 체공 지시, 임무 종료는 `MISSION_COMPLETED`·`MOA_RELEASED` 뒤에 항공기 삭제. 항공기 목표값은 이벤트 내용에 들어가지 않으므로 순서가 바뀌어도 기록은 같다.
 * 계약 변경: 실제 이름 길이에 맞춰 `PositionId` 12→24자(`DEP-GANGNEUNG`, `WC-MOA 10`), `MoaId` 12→16자, `BaseId` 8→16자(`GANGNEUNG`).
@@ -234,7 +234,7 @@ SimulationEngine (조정자: 틱 순서 고정, 예전 속성 이름은 양쪽�
 
 * `SimulationEngine`은 조정자다. 틱마다 양쪽 단계를 예전과 같은 순서로 부르므로 이벤트 순서와 id가 그대로다. 예전 속성 이름(`command_queue`, `stca_hold_s`, `scoring_enabled`, `last_conflicts` 등)은 담당 쪽 속성으로 위임한다(읽기·쓰기). 그래서 화면·도구·시험은 바뀌지 않았다.
 * `CoreEngine`은 시뮬레이터 패키지(`sim`, `scenario`, `physics`, `navigation`, `scoring`)를, `SimulatorEngine`은 코어 쪽(`commands`, `core`, `runtime.core_engine`)을 import하지 않는다(`runtime/test/test_engine_split.py`).
-* **이벤트 id 일원화**: id(`"<틱>.<n>"`)는 `World.emit` 한 곳에서 틱마다 하나의 번호로 붙는다. 시뮬레이터 이벤트(분리 상실, 상태 변화)와 코어 이벤트가 일어난 순서대로 번호를 받는다. `EventStream`은 틱 끝에 그 이벤트를 세션 로그와 같은 id로 `Event`(`atc_v1_events`) 메시지로 낸다(구독자가 있을 때만 만든다). 프로세스를 나누는 F에서는 시뮬레이터 이벤트도 코어가 번호를 붙이도록 코어로 보낸다.
+* **이벤트 id 일원화**: id(`"<틱>.<n>"`)는 `World.emit` 한 곳에서 틱마다 하나의 번호로 붙는다. 시뮬레이터 이벤트(분리 상실, 상태 변화)와 코어 이벤트가 일어난 순서대로 번호를 받는다. `EventStream`은 틱 끝에 그 이벤트를 세션 로그와 같은 id로 `Event`(`atc_v1_events`) 메시지로 낸다(구독자가 있을 때만 만든다). 프로세스를 나누는 F에서는 시뮬레이터 이벤트도 코어가 번호를 붙이도록 코어로 보낸다. 0-6c3b2에서 이렇게 바꿨다(사용자 결정 2026-12-16 "코어가 번호", 16.3).
 * **TimeSync**: 관측·에이전트 결정까지 끝나면 `PHASE_INPUT_COMPLETE`(sender `sim`), 틱 끝에 `PHASE_TICK_DONE`(sender `core`). 지금은 표시일 뿐이고 F에서 lockstep 신호가 된다.
 * 아직 남은 직접 연결(F에서 메시지로):
   * `CoreEngine.on_command_executed` → `SimulatorEngine.state_events.command_executed`: 실행된 비행 명령을 시뮬레이터가 따라가며 상태 변화·명령 완료 이벤트의 원인으로 잇는다. F에서는 `ClearanceIssued.command_id`로 잇는다. **0-6b3a**: 이제 기록 대신 `command_id`만 넘긴다.
@@ -663,7 +663,7 @@ python -m recording.merge s.core.ndjson s.truth.ndjson -o merged.jsonl [--partia
 * **병합** (`recording/merge.py`): 틱 안에서 두 부분의 이벤트를 id 순으로, 그다음 레이더 기록(실제 항공기마다 코어의 항적·비행자료를 붙임, 경보 쌍은 시뮬레이터의 호출부호), 카탈로그, 체크포인트. 메모는 그것이 남겨진 틱 뒤에. 헤더는 코어 것, 결과는 실제값 것. 한쪽에만 있는 레이더·체크포인트, 다른 세션의 부분은 오류. 결과 파일은 다 쓴 뒤에 이름을 바꿔 반쯤 쓴 파일이 남지 않는다. 죽은 세션의 부분(마지막 줄이 잘림, 두 부분이 다른 곳에서 멈춤)은 `--partial`로 두 부분이 모두 가진 마지막 체크포인트까지 합친다.
 * **`SessionRecorder`는 두 녹화기를 그 자리에서 합친 것**이다(같은 병합 함수). 이벤트만은 엔진이 낸 순서대로 쓴다(파일 병합은 id 순서: 지금은 둘이 같음, 골든이 확인). `parts=True`면 두 부분도 로그 옆에 쓴다. 헤드리스 `--parts`. 기본은 끔.
 * **골든 검사가 병합도 확인**: 모든 사례를 부분과 함께 기록하고, 합친 것이 로그와 기록 단위로 같은지 manifest에 남긴다(`parts`). 다르면 부분을 남기고 `compare`가 다름으로 센다.
-* **아직 경계를 넘는 것**(한 프로세스라서): 레이더 기록의 모의 자료와 코어 비행자료가 둘 다 엔진의 `step.track_info`(실제 항공기마다 만듦)에서 온다. 코어 체크포인트의 이양 목록이 실제 항공기 목록을 돈다. 이벤트 id(`<tick>.<n>`)는 World 하나의 번호다. 프로세스를 나누면(F2) 각 쪽이 자기 자료로 만들고 이벤트 id에 출처를 넣어야 한다. 코어 부분에는 코어가 본 항적이나 비행자료가 있는 항공기만 실린다.
+* **아직 경계를 넘는 것**(한 프로세스라서): 레이더 기록의 모의 자료와 코어 비행자료가 둘 다 엔진의 `step.track_info`(실제 항공기마다 만듦)에서 온다. 코어 체크포인트의 이양 목록이 실제 항공기 목록을 돈다. 이벤트 id(`<tick>.<n>`)는 World 하나의 번호다. 프로세스를 나누면(F2) 각 쪽이 자기 자료로 만들고 이벤트 id에 출처를 넣어야 한다. 사용자가 2026-12-16에 "코어가 번호"로 정해 id에 출처를 넣지 않고 코어가 모든 이벤트에 번호를 매긴다(0-6c3b2). 코어 부분에는 코어가 본 항적이나 비행자료가 있는 항공기만 실린다.
   0-6 감사에서 하나 더: 코어 체크포인트의 비행(엔티티 카탈로그)과 관계 그래프가 실제값으로 만들어진다(T18). 0-6b2에서 나눈다.
 * **검증**: 새 시험 12개(`recording/test/test_parts.py`: 헤드리스 8분 세션의 두 부분을 합치면 로그와 같음; 코어 부분에 실제값 없음; 실제값 부분에 코어 자료 없음; ADS-B는 실제값 쪽; 메모 자리; CLI; 다른 세션·한쪽 레이더 거부; 죽은 세션 `--partial`; 모르는 출처는 코어; 사라진 항공기의 경보 쌍). 전체 시험 통과, 골든 10건 동일 + 10건 모두 합친 부분이 로그와 같음. 검토에서 찾은 것(이벤트 순서를 id로 다시 정렬하면 생길 수 있는 차이, 잘린 부분, 모르는 출처의 이벤트가 사라짐, 시뮬레이터에서 사라진 항공기의 경보 쌍, 코어 부분에 모든 실제 항공기가 실림)은 위처럼 고쳤다.
 
@@ -770,7 +770,7 @@ python -m tools.golden_check compare --tolerant <기준선 폴더> /tmp/golden_a
 * **코어 상태 사본**(`sim.core_view.CoreState`): 시뮬레이터는 코어 객체를 읽는 순간이 아니라 lockstep이 코어 상태를 넘기는 세 곳에서 찍은 사본을 읽는다. `Operations.update` 첫머리(버스로는 지난 틱 끝의 상태: 이번 틱의 상대 포지션과 교통), 엔진의 명령 처리 뒤(이번 틱의 허가와 이양: 의사 조종사, 이동의 상태 이벤트, 분리 상실 평가), 코어 관계 뒤(이번 틱 끝의 상태: 실제값 그래프, 점수). 세션이 멈춘 동안 교관 화면은 마지막 사본을 읽는다. 사본은 이양 기록, MOA 현황판, 출격(단계·배정 MOA·해제 시각·비행 id·이륙 시각·CDCM 판정과 보고 부호), 호출부호, 코어가 가진 비행, 사용 활주로, STCA 경보, 비행 목록(처음 읽을 때)이다. `CoreView`의 읽기는 모두 사본에서 오고(`ssr_code_for`만 코어가 처음 쓸 때 부호를 배정하므로 그대로 호출), 쓰지 않게 된 `next_position`은 뺐다. 코어가 가진 비행(`flight_known`)은 코어의 `Operations.flight_known`(나는 비행과 ADS-B 비행)과 같은 범위로 찍는다.
 * **허가는 두 번째 전달과 함께**: 의사 조종사(`sim.pilot.PseudoPilot`)를 제어 경계에서 시뮬레이터(`SimulatorEngine.fly_clearances`)로 옮겼다. 코어는 명령 처리에서 `ClearanceIssued`를 내기만 하고, 시뮬레이터가 두 번째 사본을 받은 뒤 그 틱의 허가를 낸 순서대로 수행한다. 허가의 호출부호로 항공기를 찾는 것도 그 사본으로 하므로 같은 틱에 시작한 비행의 허가도 그 틱에 수행된다.
 * **시뮬레이터가 자기 쪽에 두는 것**: 사본을 찍은 뒤 시뮬레이터가 스스로 한 일은 코어를 다시 읽지 않고 자기 기록으로 안다. 띄운 출격(`SimulatedTraffic.launched`, 같은 틱에 점유 출격을 놓고 다시 띄우지 않게), 채운 MOA(`CoreView.note_moa_filled`, 놓은 점유 출격과 무기통제관이 시작한 임무: 다음 사본까지 차 있는 것으로 읽음), 보고한 해제 시각(`CoreView.note_release`, 스크립트 지연과 임무 연장: 같은 틱의 연장 보고·임무 종료가 새 시각을 봄), 통과 비행이 다음에 넘길 포지션(대본의 이양 순서와 방금 받은 인수로 계산). 다른 WAO의 CDCM은 코어의 CDCM 단계에서 시뮬레이터 단계(`SimulatedPositions.cdcm_of_other_waos`, 출격 투입 바로 뒤)로 옮겼다. 코어의 CDCM 단계는 교육생의 CDCM 지연 보고와 항적을 잃은 커밋 해제만 한다.
-* **아직 한 프로세스라 남는 것**: 협조 메시지는 보내는 즉시 코어에 반영되므로 코어의 운용 단계는 시뮬레이터 메시지를 예전 순서 그대로 본다. 프로세스를 나누면(0-6c3) 시뮬레이터의 운용 단계 메시지를 단계 표시와 함께 보내고 코어가 같은 순서로 다시 적용한다.
+* **아직 한 프로세스라 남는 것**: 협조 메시지는 보내는 즉시 코어에 반영되므로 코어의 운용 단계는 시뮬레이터 메시지를 예전 순서 그대로 본다. 프로세스를 나누면(0-6c3) 시뮬레이터의 운용 단계 메시지를 단계 표시와 함께 보내고 코어가 같은 순서로 다시 적용한다(0-6c3b2에서 단계 표시와 순번으로 바꿈).
 * **검증**: 골든 e48 대 e44 10/10 동일, 합친 부분 10/10. 즉 이 골든 사례들에서는 한 틱 늦게 보는 것으로 결과가 바뀌지 않는다. 시뮬레이터가 자기가 채운 MOA를 기록하기 전(e45)에는 `headless_WAO1_HARD_adsb_s1`에서 무기통제관이 같은 틱에 점유 출격이 놓인 MOA 19H에 다른 출격(TIGER B)을 받아들였다. 전체 시험 712 통과(2 건너뜀; 새 시험: 사본은 다음 전달까지 코어의 변경을 보지 않고 시뮬레이터 자신의 변경은 바로 봄, 의사 조종사는 두 번째 사본 뒤에 허가를 수행). DDS 버스 부분 101개 중 100 통과.
 * **lockstep 간헐 실패의 원인**(0-6b3d부터의 `bus/test/test_lockstep.py::test_core_process_finishes_each_tick_before_the_next`): 실패한 틱의 코어가 입력을 하나도 받지 못했다. 코어(`LockstepCore.next_tick`)는 입력 완료 표시(`TIME` 토픽)를 받으면 그 전에 보낸 입력(`COORDINATION` 토픽)이 이미 와 있다고 보는데, DDS는 토픽 사이의 도착 순서를 보장하지 않는다. 0-6c3에서 입력 완료 표시에 토픽별 입력 수를 싣고 코어가 그만큼 받을 때까지 기다리게 고친다(0-6c3b1에서 고침).
 
@@ -786,3 +786,14 @@ python -m tools.golden_check compare --tolerant <기준선 폴더> /tmp/golden_a
 * **IDL**(사용자 허락 2026-12-16: idlc를 Cyclone DDS 11.1.0 소스로 클라우드 작업 공간에 빌드): `TimeSync` 끝에 `sequence<TopicCount> sent`(토픽 이름과 수)를 더했다(`@appendable`이라 끝에 추가). 기존 IDL의 `@optional Callsign encounter_for`는 같은 구조체의 `callsign` 필드와 대소문자만 달라 idlc가 거부했으므로 파일 머리의 주석대로 `::atc::v1::Callsign`으로 고쳤다. 생성 코드는 공백 말고는 손으로 고친 것과 같았다.
 * **프로토콜**(`bus/lockstep.py`): 각 쪽은 그 틱의 메시지를 lockstep 객체의 `publish`로 보내 토픽별로 세고, 다음 표시에 싣는다. 받는 쪽은 상대 표시를 받은 뒤 자기가 읽는 토픽마다 그 수만큼 받을 때까지 기다리고, 앞쪽 그 수만큼을 그 틱의 메시지로 넘긴다(먼저 온 다음 틱 메시지는 남김). 시뮬레이터 → 코어(입력과 `PHASE_INPUT_COMPLETE`)와 코어 → 시뮬레이터(출력과 `PHASE_TICK_DONE`, `LockstepSimulator.wait_done`이 출력을 돌려줌) 모두 같다. 한 번에 여러 표시가 와도 차례로 쓰고, 메시지를 기다리다 시간이 넘으면 그 표시를 다음 호출에 다시 쓴다. 시뮬레이터가 기다리지 않은 틱은 그 출력과 함께 버린다. 키 있는 상태 토픽은 키마다 마지막 표본만 남아 셀 수 없으므로 lockstep으로 읽지 않는다(만들 때 거부). 토픽마다 쪽당 writer 하나, 자기가 보내는 토픽은 읽지 않음, 세션 첫 메시지 전에 만듦이 전제다. 한 프로세스 엔진의 표시(`runtime/event_stream.py`)는 수를 싣지 않는다.
 * **검증**: 부하(바쁜 루프 8개, 코어 4개) 아래 두 프로세스 시험 60/60 통과(고치기 전 30번에 1번 실패). 틱당 왕복 0.69 ms. 새 시험: 표시가 입력보다 먼저 와도 표시에 실린 수만큼 기다림, 시간 초과 뒤 다시 기다리면 같은 틱, 기다리지 않은 틱은 출력과 함께 버림, 키 있는 토픽은 거부. 골든 e50 대 e44 완전 일치 10/10(한 프로세스 엔진은 그대로). 전체 시험 721 통과(2 건너뜀), DDS 버스 부분 110 통과. ruff 추가 오류 없음.
+
+#### 0-6c3b2: 이벤트 번호는 코어가, 시뮬레이터 메시지에 틱 안의 자리 (구현과 검증, 2026-12-16, 클라우드 VM)
+
+* **결정**(사용자 2026-12-16 "코어가 번호"): 프로세스를 나눠도 이벤트 id는 `"<틱>.<n>"` 그대로 두고 코어가 모든 이벤트에 번호를 매긴다. 시뮬레이터는 이벤트를 번호 없이 틱 안의 자리(단계와 순번)와 함께 보내고, 코어는 그 자리 순서대로 지금과 같은 순서로 번호를 붙인다. 그래서 골든을 완전 일치로 비교할 수 있다.
+* **IDL**: `enum SimStep`(틱 사이, 출격 투입, 통과 비행, 민항 시작, 보고, 이동, 분리 평가)과 `@appendable struct SimOrder { SimStep step; uint32 seq; }`를 더하고, `Coordination`과 `Event` 끝에 `@optional SimOrder order`를 더했다. 새 토픽 `atc_v1_sim_events`(`Event`, 시뮬레이터 → 코어, RELIABLE·VOLATILE·KEEP_ALL)는 번호 없는(`event_id` 빈 문자열) 시뮬레이터 이벤트를 나른다.
+* **보내는 쪽**(`sim.outbox.SimOutbox`): 시뮬레이터의 이벤트와 협조 메시지는 모두 이 객체로 나간다. 각 단계는 `with outbox.step(...)`로 자기 단계를 표시하고(중첩되면 끝날 때 바깥 단계로 돌아감), 순번은 두 토픽에 걸쳐 하나로 늘어난다. 시뮬레이터 쪽(`sim/`, WAO 시나리오)에는 `world.emit` 호출이 없다(시험이 확인). 상태 이벤트(`StateEventTracker.update`)와 분리 평가(`SeparationEvaluation.update`)는 `world` 대신 보낼 함수를 받는다.
+* **받는 쪽**(`runtime.simulator_link.SimulatorLink`, `CoreEngine.take_from_simulator`): 코어는 시뮬레이터 단계 하나가 끝날 때마다 그 단계의 메시지를 받아 순번 순서대로 적용한다(이벤트는 `world.emit`으로 번호를 붙이고, 협조 메시지는 `CoordinationLink.apply`). 다른 단계 표시의 메시지는 그 단계를 받을 때까지 남긴다. 틱 사이(교관의 비행장 상태, 세션 시작 때 놓는 점유 출격)의 메시지는 보낸 직후(`SimulationEngine.take_between_ticks`)와 운용 단계 첫머리에 받는다. 협조 메시지를 즉시 반영하던 `CoordinationSender.deliver`와 `CoordinationLink`의 reader는 없앴다.
+* **받지 못한 메시지**: 코어가 한 단계의 협조 메시지 하나를 거부해도(`apply_coordination`의 `ValueError`) 시뮬레이터는 그 단계의 메시지에 이미 따라 움직였으므로, 코어는 그 단계의 나머지를 적용한 뒤 처음 거부를 낸다.
+* **이벤트 자료**: 이벤트의 `data`는 JSON으로 건너가므로 코어가 번호를 붙인 이벤트의 자료는 세션 로그와 같은 모양이다(튜플은 리스트).
+* **아직 한 프로세스라 남는 것**: 코어가 명령을 처리하며 부르는 `on_command_executed`가 시뮬레이터의 상태 이벤트 추적기를 직접 부르고, 거기서 나는 `COMMAND_SUPERSEDED`는 코어 단계 안에서 `world.emit`으로 번호를 받는다. 비행 계획(`DAY_PLAN`, 키 있는 토픽)과 실측 ADS-B에는 자리 표시가 없고 코어의 해당 단계에서 읽는다. 0-6c3c에서 다룬다.
+* **검증**: 골든 e51 대 e44 완전 일치 10/10, 합친 부분 10/10. 새 시험 3개(`runtime/test/test_engine_split.py`: 코어는 한 단계의 메시지를 시뮬레이터가 보낸 순서대로 번호를 붙이고 다른 단계 메시지는 남김, 거부한 협조 메시지가 그 단계의 나머지를 막지 않음, 시뮬레이터는 이벤트를 번호 없이 순번과 함께 보내고 코어가 같은 순서로 번호를 붙임). 전체 시험 724 통과(2 건너뜀), DDS 버스 부분 133 통과. ruff 추가 오류 없음.

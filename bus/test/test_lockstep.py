@@ -40,7 +40,8 @@ def test_core_process_finishes_each_tick_before_the_next() -> None:
                 sim.publish(topics.COORDINATION, v1.Coordination(
                     stamp=v1.Stamp(tick=tick, time_s=float(tick)), kind=v1.CoordinationKind.CO_MOA_DELAY,
                     origin=v1.Origin.ORIGIN_SIM, from_position="WC-MOA 10", to_position="", callsign="X",
-                    moa_id="MOA 10", base_id="", ssr_code=None, value=tick * 10.0 + k, value2=None, text="", cleared=None,
+                    moa_id="MOA 10", base_id="", ssr_code=None, value=tick * 10.0 + k, value2=None, text="",
+                    cleared=None, order=None,
                 ))
             sim.input_complete(tick, float(tick))
             outputs = sim.wait_done(tick)
@@ -70,6 +71,7 @@ def test_core_keeps_inputs_of_a_later_tick() -> None:
             stamp=v1.Stamp(tick=tick, time_s=float(tick)), kind=v1.CoordinationKind.CO_MOA_DELAY,
             origin=v1.Origin.ORIGIN_SIM, from_position="WC-MOA 1", to_position="", callsign="",
             moa_id="MOA 1", base_id="", ssr_code=None, value=float(tick), value2=None, text="", cleared=None,
+            order=None,
         )
 
     for tick in (1, 2):
@@ -116,7 +118,7 @@ def test_a_marker_ahead_of_its_inputs_waits_for_them() -> None:
         sim.publish(topics.COORDINATION, v1.Coordination(
             stamp=v1.Stamp(tick=1, time_s=1.0), kind=v1.CoordinationKind.CO_MOA_DELAY,
             origin=v1.Origin.ORIGIN_SIM, from_position="WC-MOA 1", to_position="", callsign="",
-            moa_id="MOA 1", base_id="", ssr_code=None, value=value, value2=None, text="", cleared=None,
+            moa_id="MOA 1", base_id="", ssr_code=None, value=value, value2=None, text="", cleared=None, order=None,
         ))
     markers = bus.reader(topics.TIME)
     sim.input_complete(1, 1.0)
@@ -130,7 +132,8 @@ def test_a_marker_ahead_of_its_inputs_waits_for_them() -> None:
 
 def _event(tick: int) -> v1.Event:
     return v1.Event(stamp=v1.Stamp(tick=tick, time_s=float(tick)), event_id=f"{tick}.1", kind="LOCKSTEP_TICK",
-                    category=v1.EventCategory.EC_LIFECYCLE, source="core", target="", cause="", data_json="{}")
+                    category=v1.EventCategory.EC_LIFECYCLE, source="core", target="", cause="", data_json="{}",
+                    order=None)
 
 
 def test_a_retry_after_a_timeout_gets_the_same_tick() -> None:
