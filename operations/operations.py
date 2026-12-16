@@ -325,6 +325,10 @@ class Operations:
     def callsign_for(self, aircraft_id: UUID) -> str:
         return self._callsigns.get(aircraft_id, str(aircraft_id)[:8])
 
+    def callsigns(self) -> dict[UUID, str]:
+        """A copy of the callsigns the core has (the simulator's copy of the core's state, phase 0-6c2)."""
+        return dict(self._callsigns)
+
     def knows_callsign(self, aircraft_id: UUID) -> bool:
         """The core has the flight's callsign (flight plan, live ADS-B identification)."""
         return aircraft_id in self._callsigns
@@ -866,11 +870,15 @@ class Operations:
         return self.departure_geometry_to(base_id, moa.entry.location)
 
     def departure_geometry_to(self, base_id: str, target: Location):
-        base = self.airspace.bases[base_id]
         state = self.runways.get(base_id)
+        return self.departure_geometry_on(base_id, target, state.active if state is not None else None)
+
+    def departure_geometry_on(self, base_id: str, target: Location, active):
+        """Where a departure from `active` (the base's active runway; None: its departure fix) is handed over."""
+        base = self.airspace.bases[base_id]
         chart = self.airspace.chart
         tca = chart.tca(base.tca_id) if chart is not None and base.tca_id else None
-        if state is not None and state.active is not None:
+        if active is not None:
             import math as _math
 
             from knowledge.atmosphere import turn_rate_dps
@@ -880,12 +888,12 @@ class Operations:
             speed = self.config.departure_speed_kt
             radius = speed / 3600.0 / _math.radians(turn_rate_dps(speed, 60.0))
             location, heading = departure_handoff_point(
-                state.active, target, tca, first_turn=first_turn(base_id), turn_radius_nm=radius,
+                active, target, tca, first_turn=first_turn(base_id), turn_radius_nm=radius,
             )
             limit = self.config.departure_climb_limit_ft
             if tca is not None:
                 limit = max(6000.0, (tca.top_ft - 500.0) // 1000.0 * 1000.0)
-            return location, heading, limit, state.active.label
+            return location, heading, limit, active.label
         fix = base.departure_handoff
         location = fix.location if fix is not None else base.location
         heading = initial_bearing_deg(base.location, target)
@@ -901,6 +909,7 @@ class Operations:
         """
 
         self._reserve_upcoming()
+        self.positions.core.sync()          # the scenario's start: the reservations made
         self.traffic.initial_occupants(world)
 
     def _reserve_upcoming(self) -> None:
@@ -931,10 +940,13 @@ class Operations:
     def update(self, world: World, now: float, tick: int, dt: float) -> None:
         self.now = now
         self.tick = tick
+        # the simulated positions read the core's state of the end of the last tick (phase 0-6c2)
+        self.positions.core.sync()
 
         self._reserve_upcoming()
         self._place_late_occupants(world)
         self._spawn_sorties(world)
+        self.positions.cdcm_of_other_waos(world)
         self._cdcm(world)
         self._transit_traffic(world)
         if self.encounters is not None:
@@ -1056,8 +1068,9 @@ class Operations:
 
     def _cdcm(self, world: World) -> None:
         """
-        Simulated WAOs do the CDCM of their sorties; the trainee's
-        overdue CDCM is reported once; commits on lost tracks end.
+        The trainee's overdue CDCM is reported once; commits on lost
+        tracks end. (The simulated WAOs' CDCM of their own sorties is the
+        simulator's step just before, sim.positions, phase 0-6c2.)
         """
 
         for sortie in self.sorties.values():
@@ -1067,10 +1080,7 @@ class Operations:
                 continue
             responsible = self.cdcm_responsible(sortie)
             elapsed = self.now - sortie.airborne_time
-            if responsible != self.trainee_position:
-                # another WAO (simulated) does the CDCM of its sortie
-                self.positions.cdcm(world, sortie.callsign, responsible, elapsed)
-            elif elapsed >= CDCM_DUE_S and not sortie.cdcm_overdue_reported:
+            if responsible == self.trainee_position and elapsed >= CDCM_DUE_S and not sortie.cdcm_overdue_reported:
                 sortie.cdcm_overdue_reported = True
                 self.emit(world, EventKind.CDCM_OVERDUE, source=responsible, callsign=sortie.callsign,
                           expected=sortie.cdcm_expected, elapsed_s=round(elapsed, 1), responsible=responsible)

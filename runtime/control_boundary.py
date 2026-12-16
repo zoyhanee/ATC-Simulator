@@ -8,6 +8,7 @@ once cleared, on its way to the simulator:
       -> ControlInput (bus)                     encode: callsign, issuer, agent, decision, parameters
       -> core: decode, validate, authorize      (on the core's own flight data, phase 0-3c / 0-6b1)
       -> flight clearance: ClearanceIssued (bus) -> sim.pilot.PseudoPilot flies it
+         (the simulator, after the core's state reaches it: sim.engine, phase 0-6c2)
          MCRC command (hand-off, MOA, identity, commit): applied to the operational state
       -> ControlResult (bus)
 
@@ -54,7 +55,7 @@ from commands.speed_command import ResumeCruiseCommand, SpeedCommand
 from commands.vertical_speed_command import VerticalSpeedCommand
 from knowledge.waypoint import Waypoint
 from runtime.decision import Candidate, Decision
-from sim.pilot import FLIGHT_KINDS, TURN_DIRECTIONS, FlyingAircraft, PseudoPilot, waypoint
+from sim.pilot import FLIGHT_KINDS, TURN_DIRECTIONS, waypoint
 
 K = v1.CommandKind
 TURN_KINDS = {value: key for key, value in TURN_DIRECTIONS.items()}
@@ -258,9 +259,7 @@ class ControlBoundary:
         self.clock = clock
         self.labels = AircraftLabels(world)
         self.codec = CommandCodec(self.labels)
-        self.pilot = PseudoPilot(FlyingAircraft(world))          # simulator side
         self._inputs = bus.reader(topics.CONTROL_INPUT)          # core side
-        self._clearances = bus.reader(topics.CLEARANCE)          # simulator side
         # id(decoded command) -> (input id, message, the outside input it came in or None)
         self._messages: dict[int, tuple[str, v1.Command, ExternalInput | None]] = {}
         self._backlog: list[v1.ControlInput] = []               # outside inputs that came during a tick
@@ -272,11 +271,9 @@ class ControlBoundary:
     def close(self) -> None:
         """Stop reading the bus (the engine ended on a bus that outlives it, phase 0-4d2)."""
         self._inputs.close()
-        self._clearances.close()
 
     def reset(self) -> None:
         self._inputs.take()
-        self._clearances.take()
         self._messages.clear()
         self._refused.clear()
         self._backlog.clear()
@@ -398,8 +395,6 @@ class ControlBoundary:
                     issued(command.aircraft_id, message)
                 self.bus.publish(topics.CLEARANCE, v1.ClearanceIssued(
                     stamp=self._stamp(), command_id=self.registry.peek_id(self.clock.tick), command=message))
-                for clearance in self._clearances.take():
-                    self.pilot.apply(clearance)
             else:
                 command.execute(self.world)
             return CommandResult(success=True, command=command)

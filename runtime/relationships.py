@@ -330,8 +330,8 @@ class TruthRelationships(RelationshipGraph):
     named as the core lists them (EntityCatalog.flight_refs) and the
     predicted conflicts are the core's STCA alerts: the two things this
     side reads from the core, through the simulator's view of it
-    (sim.core_view.CoreView, phase 0-6b4a; still in one process, at this
-    point of the tick). conflictsWith keeps both states in one graph, so
+    (sim.core_view.CoreView, phase 0-6b4a; the core's state handed over
+    at the end of the tick, phase 0-6c2). conflictsWith keeps both states in one graph, so
     a predicted conflict that becomes a loss of separation keeps its
     `since`.
     """
@@ -344,7 +344,7 @@ class TruthRelationships(RelationshipGraph):
         refs = core.flight_refs(world.catalog)
         self._flights(world, refs, want)
         self._locations(world, world.operations, want)
-        self._conflicts(engine, refs, core.stca_alerts(engine), want)
+        self._conflicts(engine, refs, core.stca_alerts(), want)
 
     @staticmethod
     def _flights(world, refs: FlightRefs, want) -> None:

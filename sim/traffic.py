@@ -68,6 +68,9 @@ class SimulatedTraffic:
         self.core = CoreView.of(operations)
         # civil flights started by the simulator: callsign -> aircraft id
         self.civil_started: dict[str, UUID] = {}
+        # sorties whose aircraft the simulator has created; the core's sortie status shows
+        # them as started only from its next hand-off (phase 0-6c2)
+        self.launched: set[str] = set()
 
     # ------------------------------------------------------------------
     # Military sorties
@@ -88,6 +91,7 @@ class SimulatedTraffic:
             formation_size=sortie.formation_size,
             state=AircraftState(location=location, heading=heading),
         )
+        self.launched.add(sortie.callsign)
         perf = aircraft.performance
         aircraft.state.ground_speed = speed if speed is not None else perf.cruise_speed_kt
         aircraft.state.target_speed = aircraft.state.ground_speed
@@ -135,7 +139,9 @@ class SimulatedTraffic:
     def place_late_occupants(self, world) -> None:
         ops, core = self.ops, self.core
         for sortie in self.script.sorties.values():
-            if not sortie.initial_moa_occupant or core.sortie_status(sortie.callsign) is not SortieStatus.SCHEDULED:
+            if not sortie.initial_moa_occupant or sortie.callsign in self.launched:
+                continue
+            if core.sortie_status(sortie.callsign) is not SortieStatus.SCHEDULED:
                 continue
             if ops.now < sortie.takeoff_time:
                 continue
@@ -167,6 +173,7 @@ class SimulatedTraffic:
         )
         aircraft.nav_mode = NavMode.HOLD
         world.add_entity(aircraft)
+        self.core.note_moa_filled(moa.identifier, sortie.callsign)
         # the pilot's fuel report, then activated under the MOA's controller: already on its mission
         self.report_fuel(world, sortie.callsign, aircraft)
         self.activate(world, aircraft, from_position=moa.controller_position, callsign=sortie.callsign,
@@ -181,6 +188,8 @@ class SimulatedTraffic:
 
         ops, core = self.ops, self.core
         for sortie in self.script.sorties.values():
+            if sortie.callsign in self.launched:
+                continue
             if core.sortie_status(sortie.callsign) is not SortieStatus.SCHEDULED:
                 continue
             if ops.now < sortie.takeoff_time:

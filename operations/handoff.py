@@ -41,6 +41,10 @@ class HandoffManager:
         """Current owner of every flight under hand-off management."""
         return {aircraft_id: record.owner for aircraft_id, record in self._records.items()}
 
+    def records(self) -> dict[UUID, Ownership]:
+        """A copy of every hand-off record (the simulator's copy of the core's state, phase 0-6c2)."""
+        return {aircraft_id: Ownership(r.owner, r.offered_to, r.offered_at) for aircraft_id, r in self._records.items()}
+
     def owner(self, aircraft_id: UUID) -> str | None:
         record = self._records.get(aircraft_id)
         return record.owner if record else None

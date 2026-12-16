@@ -53,17 +53,24 @@ class SimulationEngine:
     1. advance clock (dt = clock.delta_time seconds)
     2. sim: scenario update (spawns)
     3. operations update: simulated positions / traffic and the core's
-       MOA board, hand-offs, CDCM (interleaved, slice C)
+       MOA board, hand-offs, CDCM (interleaved, slice C); the simulated
+       positions read a copy of the core's state taken as the step starts
+       (phase 0-6c2: sim.core_view.CoreState; what they do themselves
+       in the step they keep on their side)
     4. core: control authority, position staffing
     5. observation (sim plots -> core tracks) -> agents decide ->
        core: decisions; TimeSync PHASE_INPUT_COMPLETE
     6. core: commands (validate, authorize, record; a cleared flight
-       command is flown by the sim's pseudo-pilot), scheduled events;
+       command is published as ClearanceIssued), scheduled events;
        the core records superseded commands the sim reports
-    7. sim: guidance and dynamics, state-change events; the core
+    7. the core's state and clearances go to the sim (hand-off 2 of the
+       lockstep); sim: the pseudo-pilot flies the clearances, guidance
+       and dynamics, state-change events; the core
        records the command progress the sim reports
     8. sim: loss of separation (ground truth); core: STCA
-    9. relationships, core: flight data; events -> Event messages,
+    9. core relationships; the core's state goes to the sim (hand-off
+       of the end of the tick); the simulated world's relationships,
+       core: flight data; events -> Event messages,
        sim: score, scenario result; TimeSync PHASE_TICK_DONE;
        step result (+ optional recorder)
     """
@@ -141,7 +148,7 @@ class SimulationEngine:
         if self.bus is None:
             self.bus = default_bus()
         self.core = CoreEngine(self.world, self.clock, self.bus)
-        self.simulator = SimulatorEngine(self.world, self.scenario)
+        self.simulator = SimulatorEngine(self.world, self.scenario, self.bus)
         # executed flight commands: the simulator follows the manoeuvre
         # (state-change events, command completion)
         self.core.on_command_executed = self.simulator.state_events.command_executed
@@ -218,6 +225,9 @@ class SimulationEngine:
         self.core.apply_command_progress(self.simulator.state_events.drain_progress())
         processed_events = self.core.process_events()
 
+        # lockstep hand-off (phase 0-6c2): the core's state after this tick's commands
+        self.simulator.take_core_state()
+        self.simulator.fly_clearances()
         self.simulator.move(dt)
         self.simulator.record_state(tick, now)
         # EXECUTING / COMPLETED / CANCELLED of the commands the aircraft follow
@@ -228,6 +238,8 @@ class SimulationEngine:
 
         # entity relationships (every radar sweep)
         self.world.relationships.maybe_update(self)
+        # lockstep hand-off (phase 0-6c2): the core's state at the end of the tick (with its STCA alerts)
+        self.simulator.take_core_state(self)
         self.world.truth_relationships.maybe_update(self)
         self.core.publish_flight_data()
 
@@ -488,6 +500,7 @@ class SimulationEngine:
         if operations is not None:
             operations.close_readers()
         self.core.close()
+        self.simulator.close()
 
     def reset(self) -> None:
         """

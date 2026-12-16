@@ -112,6 +112,54 @@ def test_the_day_plan_and_the_world_relations_come_from_the_simulator_side() -> 
     assert "catalog.flight_refs()" not in truth and "last_predictions" not in truth
 
 
+def test_the_simulator_reads_a_copy_and_keeps_its_own_changes() -> None:
+    """Phase 0-6c2: the core's state reaches the simulator as a copy; what the simulator did since, it notes itself."""
+    from sim.core_view import CoreView
+
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    ops = engine.world.operations
+    core = CoreView.of(ops)
+    core.sync()
+    free = next(m for m in core.moa_ids() if core.moa_status(m).occupant is None and core.moa_status(m).active)
+    callsign = next(iter(ops.sorties))
+
+    ops.board.occupy(free, "OTHER", 100.0)          # the core changes after the copy: not seen until the next one
+    assert core.moa_status(free).occupant is None
+    core.sync()
+    assert core.moa_status(free).occupant == "OTHER"
+    ops.board.release(free)
+    core.sync()
+
+    core.note_moa_filled(free, callsign, 500.0)     # the simulator's own change: seen at once, until the next copy
+    assert core.moa_status(free).occupant == callsign
+    assert core.moa_status(free).expected_release_time == 500.0
+    assert core.release_time(callsign) == 500.0
+    assert not core.can_enter(free, "SOMEONE ELSE") and core.can_enter(free, callsign)
+    core.sync()
+    assert core.moa_status(free).occupant is None
+
+
+def test_the_pilot_flies_a_clearance_after_the_core_state_reaches_the_simulator() -> None:
+    """Phase 0-6c2: the clearances of a tick are flown with the core's state of hand-off 2, in the tick they are issued."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+    order: list[str] = []
+    simulator = engine.simulator
+    take, fly = simulator.take_core_state, simulator.fly_clearances
+    simulator.take_core_state = lambda *a: (order.append("state"), take(*a))[1]
+    simulator.fly_clearances = lambda: (order.append("fly"), fly())[1]
+    flown = 0
+    pilot_apply = simulator.pilot.apply
+    simulator.pilot.apply = lambda clearance: (order.append("clearance"), pilot_apply(clearance))[1]
+    for _ in range(900):
+        order.clear()
+        engine.tick()
+        if "clearance" in order:
+            flown += 1
+            assert order.index("clearance") > order.index("fly") > order.index("state")
+    assert flown > 0
+
+
 def test_events_and_tick_markers_on_the_bus() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])

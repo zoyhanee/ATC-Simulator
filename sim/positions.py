@@ -16,9 +16,10 @@ WAOs and approach (APP-) on a transit flight's hand-off chain. Here they
 They fly the simulator's own copy of the plan (sim.exercise_script,
 T12, phase 0-6b3c: missions, overruns, scripted delays, transit routes),
 read the core's hand-off / MOA board / sortie state through
-sim.core_view.CoreView (T20, phase 0-6b3b; still in-process, at the
-moment they ask) and the true aircraft positions directly (truth bridge
-T11, docs/architecture/21 section 5).
+sim.core_view.CoreView (T20, phase 0-6b3b; since 0-6c2 a copy taken at
+the start of the tick, what they did themselves since then they keep on
+their side) and the true aircraft positions directly (truth bridge T11,
+docs/architecture/21 section 5).
 """
 
 from __future__ import annotations
@@ -32,6 +33,14 @@ from operations.sortie import SortieStatus
 from sim.core_view import CoreView
 
 K = v1.CoordinationKind
+
+
+def next_in_chain(chain, owner: str | None) -> str | None:
+    """The position a transit flight's owner hands it to next (its plan's chain; the first before it starts)."""
+    if owner in chain:
+        index = chain.index(owner)
+        return chain[index + 1] if index + 1 < len(chain) else None
+    return chain[0] if chain else None
 
 
 class SimulatedPositions:
@@ -131,6 +140,7 @@ class SimulatedPositions:
             ops.coordination.send(world, K.CO_HANDOFF_ACCEPT, from_position=target, callsign=sortie.callsign)
             ops.coordination.send(world, K.CO_MISSION_STARTED, from_position=target, callsign=sortie.callsign,
                                   moa_id=moa.identifier, value=release)
+            core.note_moa_filled(moa.identifier, sortie.callsign, release)
 
             # the sortie works in the MOA
             aircraft.holding = HoldingPattern(
@@ -160,6 +170,7 @@ class SimulatedPositions:
             ops.coordination.send(world, K.CO_MOA_DELAY, from_position=moa.controller_position,
                                   moa_id=delay.moa_id, callsign=status.occupant,
                                   value=delay.new_release_time, value2=status.expected_release_time)
+            self.core.note_release(delay.moa_id, status.occupant, delay.new_release_time)
 
     def report_overruns(self, world) -> None:
         """Mission extensions of the day plan, reported overrun_notice_s before the planned release."""
@@ -181,6 +192,7 @@ class SimulatedPositions:
             ops.coordination.send(world, K.CO_MOA_DELAY, from_position=moa.controller_position,
                                   moa_id=moa.identifier, callsign=sortie.callsign,
                                   value=release + sortie.overrun_s, value2=release)
+            core.note_release(moa_id, sortie.callsign, release + sortie.overrun_s)
 
     def complete_missions(self, world) -> None:
         """At the expected release time the weapons controller ends the mission (the sortie leaves)."""
@@ -205,14 +217,30 @@ class SimulatedPositions:
     # Other WAOs: CDCM of their own sorties
     # ------------------------------------------------------------------
 
-    def cdcm(self, world, callsign: str, responsible: str, elapsed: float) -> None:
-        """A simulated WAO reports the CDCM of its sortie SIM_CDCM_DELAY_S after take-off."""
+    def cdcm_of_other_waos(self, world) -> None:
+        """
+        The other WAOs (simulated) report the CDCM of their own sorties
+        SIM_CDCM_DELAY_S after the core took them as airborne (phase 0-6c2:
+        decided on the sorties in the copy of the core's state, no longer
+        inside the core's step).
+        """
         from operations.cdcm import SIM_CDCM_DELAY_S
 
-        if elapsed < SIM_CDCM_DELAY_S:
-            return
-        self.ops.coordination.send(world, K.CO_IDENTITY_SET, from_position=responsible,
-                                   callsign=callsign, text=self.core.cdcm_expected(callsign) or "A")
+        ops, core = self.ops, self.core
+        for sortie in self.script.sorties.values():
+            callsign = sortie.callsign
+            responsible = ops.airspace.position_for_base(sortie.base_id)
+            if responsible == ops.trainee_position:
+                continue
+            airborne, aircraft_id = core.airborne_time(callsign), core.flight_id(callsign)
+            if core.cdcm_reported(callsign) is not None or airborne is None or aircraft_id is None:
+                continue
+            if core.sortie_status(callsign) is SortieStatus.COMPLETE or not core.flight_known(aircraft_id):
+                continue
+            if ops.now - airborne < SIM_CDCM_DELAY_S:
+                continue
+            ops.coordination.send(world, K.CO_IDENTITY_SET, from_position=responsible,
+                                  callsign=callsign, text=core.cdcm_expected(callsign) or "A")
 
     # ------------------------------------------------------------------
     # Transit flights (KT-1 VFR returns): other WAOs and approach
@@ -271,7 +299,8 @@ class SimulatedPositions:
             if aircraft.state.target_altitude is None or aircraft.state.target_altitude > 10000.0:
                 aircraft.state.target_altitude = vfr_altitude(bearing)
             self._report_vector(world, owner, sortie.callsign, bearing, aircraft.state.target_altitude)
-            next_position = core.next_position(aircraft.id)
+            # the transit's chain (the plan's; the owner may be the one this step just accepted for)
+            next_position = next_in_chain(sortie.handoff_chain, owner)
             if offered is None and next_position is not None and self.transit_ready_for(aircraft, next_position):
                 ops.coordination.send(world, K.CO_HANDOFF_OFFER, from_position=owner, to_position=next_position,
                                       callsign=sortie.callsign)

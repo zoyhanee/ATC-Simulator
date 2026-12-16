@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from bus import topics
 from conflict.conflict_detector import ConflictDetector
 from knowledge.nav_mode import NavMode
 from navigation.navigation_follower import NavigationFollower
@@ -24,12 +25,16 @@ from runtime.world_state import StateHistory
 from scoring.scoring_engine import ScoringEngine
 from sim.core_view import CoreView
 from sim.evaluation import SeparationEvaluation
+from sim.pilot import FlyingAircraft, PseudoPilot
 
 
 class SimulatorEngine:
-    def __init__(self, world, scenario=None) -> None:
+    def __init__(self, world, scenario=None, bus=None) -> None:
         self.world = world
         self.scenario = scenario
+        # the pseudo-pilot flies the core's clearances (ClearanceIssued) once they reach the simulator
+        self.pilot = PseudoPilot(FlyingAircraft(world))
+        self._clearances = bus.reader(topics.CLEARANCE) if bus is not None else None
         self.conflict_detector = ConflictDetector()
         self.scoring_engine = ScoringEngine()
         self.scoring_enabled = True
@@ -38,6 +43,26 @@ class SimulatorEngine:
         self.state_events = StateEventTracker()
         self.history = StateHistory()
         self.last_conflicts: list = []
+
+    def take_core_state(self, engine=None) -> None:
+        """
+        The core hands its state to the simulator (phase 0-6c2, a hand-off
+        of the lockstep: sim.core_view.CoreState); `engine` for its STCA alerts.
+        """
+        operations = self.world.operations
+        if operations is not None:
+            CoreView.of(operations).sync(engine)
+
+    def fly_clearances(self) -> None:
+        """The clearances the core issued this tick, in order (they come with the core's state, phase 0-6c2)."""
+        if self._clearances is not None:
+            for clearance in self._clearances.take():
+                self.pilot.apply(clearance)
+
+    def close(self) -> None:
+        """Stop reading the core's clearances (the engine ended on a bus that outlives it)."""
+        if self._clearances is not None:
+            self._clearances.close()
 
     def update_scenario(self, time: float) -> None:
         if self.scenario is None:
@@ -137,3 +162,5 @@ class SimulatorEngine:
         self.state_events.reset()
         self.history.clear()
         self.scoring_engine.reset()
+        if self._clearances is not None:
+            self._clearances.take()
