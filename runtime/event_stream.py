@@ -65,4 +65,5 @@ class EventStream:
             speed=1.0,
             phase=phase,
             sender=sender,
+            sent=[],        # one process: the coordinator calls both sides, nothing to wait for
         ))

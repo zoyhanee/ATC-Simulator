@@ -55,18 +55,18 @@
 ```text
 시뮬레이터                                     코어
   ├─ PlotBatch / AdsbBatch / Coordination (틱 N) ─▶
-  ├─ TimeSync(N, PHASE_INPUT_COMPLETE) ─────────▶  틱 N 처리 (입력은 시각·출처·순번으로 정렬)
+  ├─ TimeSync(N, PHASE_INPUT_COMPLETE) ─────────▶  틱 N 처리 (입력은 토픽마다 보낸 순서)
   │                                              ├─ SystemTrackBatch, FlightStrip, StcaAlert, Event ...
   │◀──────────── ClearanceIssued (틱 N 발령분) ──┤
   │◀──────────── TimeSync(N, PHASE_TICK_DONE) ───┤
   ├─ 모의 조종사가 지시 반영, 물리 전진 → 틱 N+1
 ```
 
-DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 그래서 코어는 `PHASE_INPUT_COMPLETE`를 받은 뒤, 그 틱의 다른 토픽 입력이 모두 도착했는지 각 메시지의 `stamp.tick`으로 확인하고 처리한다(입력 메시지 수는 `TimeSync`에 추가 예정, 0-2에서 확정).
+DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 시간 표시가 그 앞에 보낸 다른 토픽 메시지보다 먼저 도착할 수 있다. 그래서 `TimeSync.sent`에 지난 표시 뒤에 보낸 메시지 수를 토픽별로 싣고, 받는 쪽은 표시를 받은 뒤 자기가 읽는 토픽마다 그 수만큼 받을 때까지 기다린다(0-6c3b1). 코어 → 시뮬레이터(`PHASE_TICK_DONE`과 그 틱의 출력)도 같다. 한 토픽의 앞쪽 `count`개가 그 틱의 메시지다(토픽마다 쪽당 writer 하나). 먼저 온 다음 틱의 메시지는 다음 표시까지 남는다. 셀 수 있는 것은 키 없는 토픽이다. 키 있는 상태 토픽(스트립·MOA 현황판·STCA ...)은 키마다 마지막 표본만 남으므로 상태로 읽는다.
 
 ### 구현 (0-2 조각 F1)
 
-* `bus/lockstep.py`: `LockstepSimulator`·`LockstepCore`. 두 프로세스 시험은 `bus/test/test_lockstep.py`(틱당 왕복 약 0.5 ms, Python 양쪽).
+* `bus/lockstep.py`: `LockstepSimulator`·`LockstepCore`. 각 쪽은 그 틱의 메시지를 `publish`로 보내 수를 세고, 표시에 싣는다. 자기가 보내는 토픽은 읽지 않는다. 두 프로세스 시험은 `bus/test/test_lockstep.py`(틱당 왕복 약 0.7 ms, Python 양쪽).
 * `bus/dds.py` `DdsBus`가 위 표의 QoS를 쓴다. 엔진은 `ATC_BUS=dds`로 DDS 버스를 쓰고, 여러 프로세스가 한 세션을 이루려면 `ATC_BUS_PARTITION`에 같은 이름을 준다.
 
 ## 현재 Python 구조와의 대응

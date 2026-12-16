@@ -63,7 +63,7 @@ def _input(input_id: str, callsign: str) -> v1.ControlInput:
 
 def _tick_done(bus, tick: int) -> None:
     bus.publish(topics.TIME, v1.TimeSync(stamp=v1.Stamp(tick=tick, time_s=float(tick)), mode=v1.ClockMode.CLOCK_LOCKSTEP,
-                                         speed=1.0, phase=v1.TickPhase.PHASE_TICK_DONE, sender="core"))
+                                         speed=1.0, phase=v1.TickPhase.PHASE_TICK_DONE, sender="core", sent=[]))
 
 
 def test_a_flight_gets_no_command_while_its_last_is_unanswered():

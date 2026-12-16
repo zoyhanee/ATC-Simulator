@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -25,8 +26,7 @@ TICKS = 200
 
 def test_core_process_finishes_each_tick_before_the_next() -> None:
     bus = DdsBus()
-    sim = LockstepSimulator(bus)
-    results = bus.reader(topics.EVENTS)
+    sim = LockstepSimulator(bus, [topics.EVENTS])
     core = subprocess.Popen(
         [sys.executable, "-m", "bus.lockstep", "core", "--partition", bus.partition, "--ticks", str(TICKS)],
         cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)},
@@ -37,14 +37,14 @@ def test_core_process_finishes_each_tick_before_the_next() -> None:
         start = time.perf_counter()
         for tick in range(1, TICKS + 1):
             for k in range(tick % 3):                               # 0..2 inputs per tick
-                bus.publish(topics.COORDINATION, v1.Coordination(
+                sim.publish(topics.COORDINATION, v1.Coordination(
                     stamp=v1.Stamp(tick=tick, time_s=float(tick)), kind=v1.CoordinationKind.CO_MOA_DELAY,
                     origin=v1.Origin.ORIGIN_SIM, from_position="WC-MOA 10", to_position="", callsign="X",
                     moa_id="MOA 10", base_id="", ssr_code=None, value=tick * 10.0 + k, value2=None, text="", cleared=None,
                 ))
             sim.input_complete(tick, float(tick))
-            sim.wait_done(tick)
-            (report,) = [m for m in results.take() if m.kind == "LOCKSTEP_TICK"]
+            outputs = sim.wait_done(tick)
+            (report,) = outputs[topics.EVENTS]
             assert report.stamp.tick == tick
             assert json.loads(report.data_json)["values"] == [tick * 10.0 + k for k in range(tick % 3)]
         per_tick_ms = (time.perf_counter() - start) / TICKS * 1000.0
@@ -73,9 +73,99 @@ def test_core_keeps_inputs_of_a_later_tick() -> None:
         )
 
     for tick in (1, 2):
-        bus.publish(topics.COORDINATION, coordination(tick))
+        sim.publish(topics.COORDINATION, coordination(tick))
         sim.input_complete(tick, float(tick))
     tick, _t, inputs = core.next_tick(timeout_s=1.0)
     assert tick == 1 and [m.value for m in inputs[topics.COORDINATION]] == [1.0]
     tick, _t, inputs = core.next_tick(timeout_s=1.0)
     assert tick == 2 and [m.value for m in inputs[topics.COORDINATION]] == [2.0]
+
+
+class _InputsLate:
+    """An in-process bus that delivers the TIME markers at once and holds back the other topics (as DDS may)."""
+
+    def __init__(self):
+        from bus import InProcessBus
+
+        self.bus = InProcessBus()
+        self.held: list = []
+
+    def reader(self, topic):
+        return self.bus.reader(topic)
+
+    def publish(self, topic, message):
+        if topic == topics.TIME:
+            self.bus.publish(topic, message)
+        else:
+            self.held.append((topic, message))
+
+    def release(self):
+        for topic, message in self.held:
+            self.bus.publish(topic, message)
+        self.held.clear()
+
+
+def test_a_marker_ahead_of_its_inputs_waits_for_them() -> None:
+    """Phase 0-6c3b1: DDS does not order topics against each other; the marker counts the inputs to wait for."""
+    from bus.lockstep import LockstepCore, LockstepSimulator
+
+    bus = _InputsLate()
+    core = LockstepCore(bus, [topics.COORDINATION, topics.PLOTS])
+    sim = LockstepSimulator(bus, [topics.EVENTS])
+    for value in (1.0, 2.0):
+        sim.publish(topics.COORDINATION, v1.Coordination(
+            stamp=v1.Stamp(tick=1, time_s=1.0), kind=v1.CoordinationKind.CO_MOA_DELAY,
+            origin=v1.Origin.ORIGIN_SIM, from_position="WC-MOA 1", to_position="", callsign="",
+            moa_id="MOA 1", base_id="", ssr_code=None, value=value, value2=None, text="", cleared=None,
+        ))
+    markers = bus.reader(topics.TIME)
+    sim.input_complete(1, 1.0)
+    (marker,) = markers.take()
+    assert [(entry.topic, entry.count) for entry in marker.sent] == [(topics.COORDINATION, 2)]
+    threading.Timer(0.05, bus.release).start()      # the inputs arrive after the marker
+    tick, _t, inputs = core.next_tick(timeout_s=2.0)
+    assert tick == 1
+    assert [m.value for m in inputs[topics.COORDINATION]] == [1.0, 2.0] and inputs[topics.PLOTS] == []
+
+
+def _event(tick: int) -> v1.Event:
+    return v1.Event(stamp=v1.Stamp(tick=tick, time_s=float(tick)), event_id=f"{tick}.1", kind="LOCKSTEP_TICK",
+                    category=v1.EventCategory.EC_LIFECYCLE, source="core", target="", cause="", data_json="{}")
+
+
+def test_a_retry_after_a_timeout_gets_the_same_tick() -> None:
+    """The marker stays first in line while its outputs are on the way, so waiting again finds it."""
+    from bus.lockstep import LockstepCore, LockstepSimulator
+
+    bus = _InputsLate()
+    core = LockstepCore(bus, [])
+    sim = LockstepSimulator(bus, [topics.EVENTS])
+    core.publish(topics.EVENTS, _event(1))
+    core.done(1, 1.0)
+    with pytest.raises(TimeoutError):
+        sim.wait_done(1, timeout_s=0.05)
+    bus.release()
+    (event,) = sim.wait_done(1, timeout_s=1.0)[topics.EVENTS]
+    assert event.stamp.tick == 1
+
+
+def test_a_tick_not_waited_for_is_dropped_with_its_outputs() -> None:
+    from bus import InProcessBus
+    from bus.lockstep import LockstepCore, LockstepSimulator
+
+    bus = InProcessBus()
+    core = LockstepCore(bus, [])
+    sim = LockstepSimulator(bus, [topics.EVENTS])
+    for tick in (1, 2):
+        core.publish(topics.EVENTS, _event(tick))
+        core.done(tick, float(tick))
+    (event,) = sim.wait_done(2, timeout_s=1.0)[topics.EVENTS]
+    assert event.stamp.tick == 2
+
+
+def test_keyed_topics_are_not_counted() -> None:
+    from bus import InProcessBus
+    from bus.lockstep import LockstepSimulator
+
+    with pytest.raises(ValueError, match="keyed"):
+        LockstepSimulator(InProcessBus(), [topics.FLIGHT_STRIPS])

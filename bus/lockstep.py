@@ -5,15 +5,33 @@ Lockstep time protocol between the simulator and the core
     simulator                                core
     ---------                                ----
     inputs of tick N (plots, coordination, ...)
-    TimeSync(N, PHASE_INPUT_COMPLETE) ─────▶ take the inputs of tick N,
-                                              process tick N,
-                                     ◀───── TimeSync(N, PHASE_TICK_DONE)
+    TimeSync(N, PHASE_INPUT_COMPLETE,  ────▶ take the inputs of tick N,
+             sent = messages per topic)      process tick N
+                                      ◀──── outputs of tick N (events, ...)
+                                      ◀──── TimeSync(N, PHASE_TICK_DONE, sent)
     tick N+1 ...
 
-Readers of a topic get one writer's samples in write order, so every
-input of tick N is taken before its PHASE_INPUT_COMPLETE. Across
-processes this needs a bus that reaches the other process (DdsBus with a
-shared partition). In one process the coordinator
+DDS keeps one writer's samples of one topic in write order, but not the
+order across topics: a marker on the TIME topic can arrive before the
+inputs sent ahead of it (phase 0-6c3b). So each side publishes through
+its lockstep object, which counts the messages per topic, and the marker
+carries the counts since the last marker (TimeSync.sent). The receiver
+takes the marker, then waits until it has that many messages of each
+topic it reads; the first `count` messages of a topic are the tick's
+(one writer per topic and side). Messages that arrive early stay for the
+next marker.
+
+Preconditions: each counted topic has one writer per side (another
+writer's messages would be mixed into the count), a side does not read a
+topic it publishes itself, and the lockstep objects exist before the
+session's first message (a transient-local topic such as atc_v1_events
+would hand a late reader the writer's history, uncounted). Keyed state
+topics (strips, MOA board, STCA ...) keep the last sample per key and
+cannot be counted: read them as state, not through the lockstep. A
+one-process engine on the same partition would mix its own markers in.
+
+Across processes this needs a bus that reaches the other process (DdsBus
+with a shared partition). In one process the coordinator
 (runtime.simulation_engine) still calls both sides directly.
 
     python -m bus.lockstep core --partition P --ticks N    # demo core side (see bus/test/test_lockstep.py)
@@ -25,8 +43,11 @@ import argparse
 import json
 import sys
 import time
+from collections import Counter
+from collections.abc import Iterable
 
 from bus import topics, v1
+from bus.dds import QOS_TABLE
 
 INPUT_COMPLETE = v1.TickPhase.PHASE_INPUT_COMPLETE
 TICK_DONE = v1.TickPhase.PHASE_TICK_DONE
@@ -41,81 +62,114 @@ def wait_for_readers(bus, topic: str, timeout_s: float = 10.0) -> None:
         time.sleep(0.01)
 
 
-def _mark(bus, tick: int, time_s: float, phase, sender: str) -> None:
-    bus.publish(topics.TIME, v1.TimeSync(
-        stamp=v1.Stamp(tick=tick, time_s=time_s), mode=v1.ClockMode.CLOCK_LOCKSTEP,
-        speed=1.0, phase=phase, sender=sender,
-    ))
+class _Side:
+    """One side of the lockstep: publishes with counts per topic, takes the other side's messages by the counts."""
+
+    def __init__(self, bus, sender: str, read_topics: Iterable[str]):
+        read_topics = list(read_topics)
+        keyed = [topic for topic in read_topics if QOS_TABLE[topic][3]]
+        if keyed:
+            raise ValueError(f"keyed topics keep one sample per key and cannot be counted: {keyed}")
+        self.bus = bus
+        self.sender = sender
+        self._sent: Counter[str] = Counter()
+        self._time = bus.reader(topics.TIME)
+        self._marks: list = []          # the other side's markers, oldest first; [0] is the one being taken
+        self._readers = {topic: bus.reader(topic) for topic in read_topics}
+        self._received: dict[str, list] = {topic: [] for topic in read_topics}
+
+    def publish(self, topic: str, message) -> None:
+        """Publish a message of this tick (counted for the next marker)."""
+        self.bus.publish(topic, message)
+        self._sent[topic] += 1
+
+    def _mark(self, tick: int, time_s: float, phase: v1.TickPhase) -> None:
+        sent = [v1.TopicCount(topic=topic, count=count) for topic, count in sorted(self._sent.items())]
+        self._sent.clear()
+        self.bus.publish(topics.TIME, v1.TimeSync(
+            stamp=v1.Stamp(tick=tick, time_s=time_s), mode=v1.ClockMode.CLOCK_LOCKSTEP,
+            speed=1.0, phase=phase, sender=self.sender, sent=sent,
+        ))
+
+    def _next(self, phase: v1.TickPhase, end: float) -> tuple[v1.TimeSync, dict[str, list]]:
+        """
+        The other side's next marker in `phase` and the messages it counts.
+        The marker stays first in line until all its messages are here, so
+        a call that times out can be repeated.
+        """
+
+        while not self._marks:
+            self._marks.extend(mark for mark in self._time.take() if mark.phase == phase and mark.sender != self.sender)
+            if self._marks:
+                break
+            if time.monotonic() > end:
+                raise TimeoutError(f"no {phase.name} from the other side")
+            time.sleep(0.0002)
+        mark = self._marks[0]
+        counts = {entry.topic: entry.count for entry in mark.sent}
+        while True:
+            for topic, reader in self._readers.items():
+                self._received[topic].extend(reader.take())
+            missing = {topic: (len(self._received[topic]), counts[topic]) for topic in self._readers
+                       if len(self._received[topic]) < counts.get(topic, 0)}
+            if not missing:
+                break
+            if time.monotonic() > end:
+                raise TimeoutError(f"tick {mark.stamp.tick}: messages (got, sent) still missing {missing}")
+            time.sleep(0.0002)
+        self._marks.pop(0)
+        taken = {}
+        for topic, messages in self._received.items():
+            count = counts.get(topic, 0)
+            taken[topic], self._received[topic] = messages[:count], messages[count:]
+        return mark, taken
 
 
-class LockstepSimulator:
+class LockstepSimulator(_Side):
     """Simulator side: closes a tick's inputs and waits for the core to finish the tick."""
 
-    def __init__(self, bus, sender: str = "sim"):
-        self.bus = bus
-        self.sender = sender
-        self._time = bus.reader(topics.TIME)
+    def __init__(self, bus, output_topics: Iterable[str] = (), sender: str = "sim"):
+        super().__init__(bus, sender, output_topics)
 
     def input_complete(self, tick: int, time_s: float) -> None:
-        _mark(self.bus, tick, time_s, INPUT_COMPLETE, self.sender)
+        self._mark(tick, time_s, INPUT_COMPLETE)
 
-    def wait_done(self, tick: int, timeout_s: float = 10.0) -> None:
+    def wait_done(self, tick: int, timeout_s: float = 10.0) -> dict[str, list]:
+        """
+        The core's outputs of `tick` per topic in `output_topics`, once the
+        core has finished the tick. Earlier ticks the simulator did not
+        wait for are taken and dropped with their outputs.
+        """
+
         end = time.monotonic() + timeout_s
         while True:
-            for mark in self._time.take():
-                if mark.phase == TICK_DONE and mark.stamp.tick == tick:
-                    return
-            if time.monotonic() > end:
-                raise TimeoutError(f"core did not finish tick {tick} in {timeout_s} s")
-            time.sleep(0.0002)
+            try:
+                mark, outputs = self._next(TICK_DONE, end)
+            except TimeoutError as error:
+                raise TimeoutError(f"core did not finish tick {tick} in {timeout_s} s ({error})") from None
+            if mark.stamp.tick == tick:
+                return outputs
+            if mark.stamp.tick > tick:
+                raise RuntimeError(f"core finished tick {mark.stamp.tick} while the simulator waits for {tick}")
 
 
-class LockstepCore:
-    """Core side: takes a tick's inputs up to the simulator's PHASE_INPUT_COMPLETE, then reports the tick done."""
+class LockstepCore(_Side):
+    """Core side: takes a tick's inputs counted by the simulator's PHASE_INPUT_COMPLETE, then reports the tick done."""
 
-    def __init__(self, bus, input_topics: list[str], sender: str = "core"):
-        self.bus = bus
-        self.sender = sender
-        self._time = bus.reader(topics.TIME)
-        self._inputs = {topic: bus.reader(topic) for topic in input_topics}
-        self._pending: list = []
-        # inputs already taken that belong to a later tick (stamped messages)
-        self._early: dict[str, list] = {topic: [] for topic in input_topics}
+    def __init__(self, bus, input_topics: Iterable[str], sender: str = "core"):
+        super().__init__(bus, sender, input_topics)
 
     def next_tick(self, timeout_s: float = 10.0) -> tuple[int, float, dict[str, list]]:
         """(tick, time, inputs per topic) of the next tick the simulator closed."""
         end = time.monotonic() + timeout_s
-        while True:
-            # inputs first: everything published before the marker is already here
-            marks = self._time.take()
-            self._pending.extend(m for m in marks if m.phase == INPUT_COMPLETE)
-            if self._pending:
-                mark = self._pending.pop(0)
-                return mark.stamp.tick, mark.stamp.time_s, self._inputs_of(mark.stamp.tick)
-            if time.monotonic() > end:
-                raise TimeoutError(f"no tick closed in {timeout_s} s")
-            time.sleep(0.0002)
-
-    def _inputs_of(self, tick: int) -> dict[str, list]:
-        """
-        The inputs of `tick`. With the protocol (the simulator waits for
-        PHASE_TICK_DONE) only that tick's inputs are here; if the
-        simulator ran ahead, stamped inputs of later ticks are kept for
-        their own tick instead of being handed out early.
-        """
-
-        inputs = {}
-        for topic, reader in self._inputs.items():
-            now, later = [], []
-            for message in self._early[topic] + reader.take():
-                stamp = getattr(message, "stamp", None)
-                (later if stamp is not None and stamp.tick > tick else now).append(message)
-            self._early[topic] = later
-            inputs[topic] = now
-        return inputs
+        try:
+            mark, inputs = self._next(INPUT_COMPLETE, end)
+        except TimeoutError as error:
+            raise TimeoutError(f"no tick closed in {timeout_s} s ({error})") from None
+        return mark.stamp.tick, mark.stamp.time_s, inputs
 
     def done(self, tick: int, time_s: float) -> None:
-        _mark(self.bus, tick, time_s, TICK_DONE, self.sender)
+        self._mark(tick, time_s, TICK_DONE)
 
 
 def _demo_core(partition: str, ticks: int) -> int:
@@ -129,7 +183,7 @@ def _demo_core(partition: str, ticks: int) -> int:
     for _ in range(ticks):
         tick, time_s, inputs = core.next_tick()
         values = [m.value for m in inputs[topics.COORDINATION]]
-        bus.publish(topics.EVENTS, v1.Event(
+        core.publish(topics.EVENTS, v1.Event(
             stamp=v1.Stamp(tick=tick, time_s=time_s), event_id=f"{tick}.1", kind="LOCKSTEP_TICK",
             category=v1.EventCategory.EC_LIFECYCLE, source="core", target="", cause="",
             data_json=json.dumps({"values": values}),

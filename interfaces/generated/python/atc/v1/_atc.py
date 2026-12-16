@@ -82,12 +82,21 @@ class TickPhase(idl.IdlEnum, typename="atc.v1.TickPhase", default="PHASE_INPUT_C
 @dataclass
 @annotate.appendable
 @annotate.autoid("sequential")
+class TopicCount(idl.IdlStruct, typename="atc.v1.TopicCount"):
+    topic: types.bounded_str[32]
+    count: types.uint32
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
 class TimeSync(idl.IdlStruct, typename="atc.v1.TimeSync"):
     stamp: 'atc.v1.Stamp'
     mode: 'atc.v1.ClockMode'
     speed: types.float64
     phase: 'atc.v1.TickPhase'
     sender: types.bounded_str[24]
+    sent: types.sequence['atc.v1.TopicCount']
 
 @annotate.final
 class ProcessState(idl.IdlEnum, typename="atc.v1.ProcessState", default="PS_STARTING"):
@@ -672,8 +681,6 @@ class ClearanceIssued(idl.IdlStruct, typename="atc.v1.ClearanceIssued"):
     command_id: 'atc.v1.Id'
     command: 'atc.v1.Command'
 
-
-
 @annotate.final
 class SimControlKind(idl.IdlEnum, typename="atc.v1.SimControlKind", default="SC_PAUSE"):
     SC_PAUSE = auto()
@@ -709,7 +716,6 @@ class SimRunState(idl.IdlEnum, typename="atc.v1.SimRunState", default="SR_RUNNIN
     SR_RUNNING = auto()
     SR_PAUSED = auto()
     SR_COMPLETE = auto()
-
 @annotate.final
 class LiveLevel(idl.IdlEnum, typename="atc.v1.LiveLevel", default="LIVE_NONE"):
     LIVE_NONE = auto()
@@ -786,4 +792,5 @@ class InstructorPicture(idl.IdlStruct, typename="atc.v1.InstructorPicture"):
     routes: types.sequence['atc.v1.TruthRoute']
     score: Optional[types.float64]
     ai_notes: types.sequence['atc.v1.AiNote']
+
 
