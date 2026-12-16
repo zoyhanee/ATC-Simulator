@@ -1,0 +1,4 @@
+{
+  "about": "Golden cases whose outcome turns on a threshold (docs/architecture/20_system_reform.md section 7): `golden_check compare --tolerant` lists their differences as BORDERLINE instead of failing. Name -> why.",
+  "cases": {}
+}
