@@ -53,7 +53,7 @@ module v1 {
     string<32> scenario;
     uint32     seed;
     Seconds    start_clock_s;        // T+0의 현지 시각 (초)
-    string<16> observation_model;    // RADAR_NET / RADAR / IDEAL
+    string<16> observation_model;    // RADAR_NET (RADAR·IDEAL은 0-6b4b에서 은퇴)
     string<8>  schema_version;       // 세션 로그 스키마
     string     config_json;          // WAOSessionConfig 등 나머지 설정
     // 0-4d: 콘솔이 정적 자료(공역·기지·차트·ADIZ)를 같은 자료 파일에서 만들 때 쓰는 값
@@ -248,7 +248,7 @@ module v1 {
 
   // ------------------------------------------------------------------ 코어 출력
 
-  enum TrackSource { TRACK_RADAR, TRACK_ADSB, TRACK_FUSED, TRACK_IDEAL };
+  enum TrackSource { TRACK_RADAR, TRACK_ADSB, TRACK_FUSED, TRACK_IDEAL };   // TRACK_IDEAL: 0-6b4b부터 보내지 않음
 
   // 한 틱의 시스템 항적 (ASTERIX CAT062 참고). 배열 묶음.
   @appendable struct SystemTrackBatch {

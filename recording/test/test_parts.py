@@ -42,7 +42,7 @@ def headless_log(tmp_path_factory):
 
     out = str(tmp_path_factory.mktemp("parts") / "s.jsonl")
     args = argparse.Namespace(position="WAO1", difficulty="HARD", start="09:00", duration=8.0, script=False,
-                              plan=None, observation="RADAR_NET", civil=None, civil_start=0.0,
+                              plan=None, civil=None, civil_start=0.0,
                               no_separation=False, encounters=True, scoring=True, parts=True)
     run(args, 1, out, verbose=False)
     return out

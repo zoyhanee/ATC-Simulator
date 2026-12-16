@@ -447,6 +447,8 @@ python -m tools.replay_session logs/x.jsonl --until 1800 --out logs/x_replay.jso
 python -m ui.main --replay-session logs/x.jsonl                           # 콘솔에서 재생(명령 입력 불가)
 ```
 
+실제값(`IDEAL`)이나 이전 단일 레이더(`RADAR`) 관측으로 녹화한 로그(0-4 전 훈련 로그, 0-6b4b 전 `WAO1-SCRIPT` 로그)는 재생하지 않는다(관측 모델 은퇴).
+
 `--verify` 예: `radar sweeps 900, tracks 9034, missing 0, max position error 0.0004 NM, checkpoints 12 (mismatches 0), events 217/217 → REPLAY OK`
 
 규칙 기반 WAO로 데이터셋을 대량 생성:
@@ -750,7 +752,7 @@ AI와 견습생의 모든 명령은 **의사결정(Decision)**에서 나오고, 
 
 ### 관측 모델 (온톨로지 05)
 
-견습생 콘솔과 AI WAO는 **실제 상태(GroundTruth)가 아니라 관측(Observation)**을 보고 판단한다. WAO 세션 기본값은 `RADAR_NET`(장거리 레이더 사이트망). 설정 화면 "관측(레이더)"의 `RADAR NET` / `RADAR 4s` / `IDEAL` 또는 `--observation RADAR_NET|RADAR|IDEAL`로 고른다. `RADAR`(이전 단일 레이더 모델)는 예전 세션 로그 리플레이용으로 남겨 두었다.
+견습생 콘솔과 AI WAO는 **실제 상태(GroundTruth)가 아니라 관측(Observation)**을 보고 판단한다. 모든 세션(`WAO1-SCRIPT`·훈련 포함)은 `RADAR_NET`(장거리 레이더 사이트망)으로 본다. 실제값(`IDEAL`)과 이전 단일 레이더(`RADAR`) 관측은 0-6b4b에서 은퇴했고, 그 관측으로 녹화한 로그는 재생하지 않는다.
 
 #### 장거리 레이더 사이트망 (`RADAR_NET`, 기본)
 
@@ -763,17 +765,9 @@ AI와 견습생의 모든 명령은 **의사결정(Decision)**에서 나오고, 
 * 노이즈는 (seed, 항공기, 사이트, 회전 번호)로 정해지는 난수라 리플레이에서 똑같이 재현된다
 * 사이트 목록과 위치 근거는 아래 [레이더 사이트](#레이더-사이트) 참고
 
-#### 단일 레이더 (`RADAR`, 이전 모델)
-
-
-* **갱신 주기**: 레이더 1회전 4초마다 항적 갱신. 항적마다 커버리지 중심 기준 방위각에 따라 갱신 시점이 다르고, 사이에는 마지막 플롯을 표시
-* **플롯 정확도**: 위치 오차 σ 0.08 NM, heading σ 1°, 대지속도 σ 3 kt, 고도는 Mode C처럼 100 ft 단위, 수직속도는 직전 두 플롯의 고도 차로 계산
-* **커버리지**: 커버리지(가정: ADS-B 조회와 같은 두 원) 밖의 항적은 표시되지 않고, 12초 동안 플롯이 없으면 항적 소실
-
 #### 공통
 
 * **비행자료**(허가 고도·지정 heading·속도 지시·선회 방향·순항 여부, 소유·이양 정보)는 비행자료처리 정보라 정확
-* 노이즈는 (seed, 항공기, 회전 번호)로 정해지는 난수라 리플레이에서도 똑같이 재현된다
 * Observation에는 `observer`(포지션), `observation_id`, 항적별 품질(`quality`: 출처, 플롯 경과 시간, 정확도, 신뢰도, 마지막 플롯 사이트), 모델명이 들어간다. 선택 항적 패널에 `RADAR YMS plot 2s ago ±0.06NM` 표시
 * 콘솔의 항적 심볼·데이터블록·트레일·선택 패널·팝업·PICK·재배정 ETA는 모두 관측값으로 그린다. 레이더에 없는 항적은 `NO RADAR CONTACT`
 * 세션 로그의 `radar` 항적에는 실제값과 함께 `seen`(견습생이 본 값·플롯 경과 시간)이 기록되어, 학습 데이터에서 "본 것"과 "실제"를 모두 쓸 수 있다
@@ -1030,7 +1024,7 @@ ui/plan_editor.py              # 비행계획 편성 화면
 tools/make_day_plan.py         # 비행계획 JSON 생성
 runtime/state_events.py        # 상태 변화·명령 생명주기 이벤트
 runtime/world_state.py         # WorldState(상태 소유)·불변 스냅샷 이력
-runtime/observation_model.py   # 관측 모델(이상적 / 장거리 레이더 사이트망 / 이전 단일 레이더)
+runtime/observation_model.py   # 관측 모델(장거리 레이더 사이트망; 실제값은 세션 없는 엔진 시험용)
 operations/radar_sites.py      # 레이더 사이트(위치·높이·거리·회전·위상), 전파수평선·탐지 조건
 operations/data/radar_sites.json # 공개 자료 기반 사이트 목록 (실제 자료: radar_sites.local.json, git 제외)
 runtime/decision.py            # 의사결정 기록(목표·후보·선택·근거·신뢰도)

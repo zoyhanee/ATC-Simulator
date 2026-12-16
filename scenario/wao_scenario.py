@@ -65,6 +65,10 @@ class WAOScenario(BaseScenario):
     # sim.live_traffic.LiveTrafficManager: real civil ADS-B
     # traffic replaces the scripted civil flights when given.
     live_traffic: object | None = None
+    # site records of a recorded session (None: the default list); the trainee sees the
+    # radar network's picture (RADAR_NET, phase 0-6b4b: the IDEAL default is retired)
+    radar_sites: list | None = None
+    observation_model: object | None = field(default=None, init=False)
     grants_authority_on_spawn = False
     _world_time: float = field(default=0.0, init=False)
 
@@ -182,7 +186,17 @@ class WAOScenario(BaseScenario):
     def initialize(self, world: World) -> None:
         if self.live_traffic is not None:
             self.live_traffic.reset()
+        if self.observation_model is None:
+            from runtime.observation_model import make_observation_model
+
+            self.observation_model = make_observation_model("RADAR_NET", seed=self.seed, radar_sites=self.radar_sites)
         operations = self.build_operations()
+        if operations.session_config is None:
+            # recorded with the session: a replay sees the same radars (and tells it from an IDEAL log)
+            operations.session_config = {
+                "observation": "RADAR_NET",
+                "radar_sites": [site.to_record() for site in getattr(self.observation_model, "sites", ())],
+            }
         world.operations = operations
         operations.initialize(world)
 

@@ -165,8 +165,8 @@ def test_the_strip_of_an_ended_flight_leaves_the_picture() -> None:
     assert "FALCON01" not in picture.ended
 
 
-def test_an_ideal_picture_publishes_system_tracks_too() -> None:
-    # phase 0-4b: sessions without the core's tracker (WAO1-SCRIPT, older IDEAL logs) still reach the console
+def test_the_scripted_scenario_shows_the_core_trackers_picture() -> None:
+    # phase 0-6b4b: WAO1-SCRIPT observes through the radar network (its IDEAL default was retired)
     from bus import v1
     from scenario.wao_scenario import WAOScenario
 
@@ -175,16 +175,10 @@ def test_an_ideal_picture_publishes_system_tracks_too() -> None:
     for _ in range(120):
         engine.tick()
     picture.update()
-    observed = engine.last_observation.aircraft_states
-    assert engine.observation_model.name == "IDEAL" and observed
-    assert len(picture.tracks) == len(observed)
-    ops = engine.world.operations
-    assert {t.callsign for t in picture.tracks.values()} == {ops.callsign_for(f) for f in observed}
-    assert all(t.source == v1.TrackSource.TRACK_IDEAL.value and t.velocity_known for t in picture.tracks.values())
-    numbers = {t.callsign: t.track_number for t in picture.tracks.values()}
-    engine.tick()
-    picture.update()
-    assert all(numbers[t.callsign] == t.track_number for t in picture.tracks.values() if t.callsign in numbers)
+    assert engine.observation_model.name == "RADAR_NET"
+    assert engine.world.operations.session_config["observation"] == "RADAR_NET"
+    assert picture.tracks
+    assert all(t.source != v1.TrackSource.TRACK_IDEAL.value for t in picture.tracks.values())
 
 
 class _Queue:

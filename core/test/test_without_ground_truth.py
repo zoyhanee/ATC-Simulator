@@ -15,7 +15,11 @@ from controller.rule_based_wao import RuleBasedWAO
 from core.stca import ConflictPredictor
 from knowledge.flight_rules import FlightRules
 from runtime.observation import Observation
-from runtime.observation_model import RadarNetworkObservationModel, TrackQuality
+from runtime.observation_model import (
+    PerfectObservationModel,
+    RadarNetworkObservationModel,
+    TrackQuality,
+)
 from runtime.sim_event import EventKind
 from runtime.simulation_engine import SimulationEngine
 from runtime.test.test_observed_stca import fighter
@@ -66,6 +70,7 @@ def test_the_track_of_a_flight_the_core_ended_goes_at_once() -> None:
 
 def test_stca_alerts_a_pair_already_in_loss_of_separation() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    engine.observation_model = PerfectObservationModel()     # aircraft without flight plans: a truth picture (test only)
     a = fighter(36.0, 127.0, 90.0)
     b = fighter(36.0, 127.03, 270.0)                         # about 1.5 NM apart, same level
     for aircraft in (a, b):
@@ -112,7 +117,7 @@ def test_the_ai_does_not_move_a_sortie_back_and_forth_between_moas() -> None:
     # a regression check of this run, not a rule that a sortie never goes back
     args = argparse.Namespace(
         position="WAO6", difficulty="HARD", start="15:00", duration=8.0, script=False, plan=None,
-        observation="RADAR_NET", civil=None, civil_start=0.0, no_separation=False, encounters=False, scoring=False,
+        civil=None, civil_start=0.0, no_separation=False, encounters=False, scoring=False,
     )
     scenario, _name = make_scenario(args, 1)
     engine = SimulationEngine(world=World(), scenario=scenario)

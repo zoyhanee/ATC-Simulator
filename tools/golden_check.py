@@ -89,7 +89,7 @@ def _headless_case(case: dict, out: str) -> dict:
     args = argparse.Namespace(
         position=case.get("position", "WAO1"), difficulty=case.get("difficulty", "NORMAL"),
         start=case.get("start", "09:00"),
-        duration=case.get("duration", 60.0), script=case.get("script", False), plan=None, observation="RADAR_NET",
+        duration=case.get("duration", 60.0), script=case.get("script", False), plan=None,
         civil=civil, civil_start=0.0, no_separation=case.get("no_separation", False),
         encounters=case.get("encounters", False), scoring=False, parts=True,
     )

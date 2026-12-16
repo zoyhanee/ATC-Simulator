@@ -13,7 +13,7 @@ from tools.run_headless import run as run_headless
 
 def session(tmp_path, name, **options):
     args = argparse.Namespace(script=False, start="09:00", position="WAO1", difficulty="HARD", duration=12.0,
-                              plan=None, observation="RADAR", **options)
+                              plan=None, **options)
     path = str(tmp_path / f"{name}.jsonl")
     run_headless(args, 1, path, verbose=False)
     return SessionLog(path)

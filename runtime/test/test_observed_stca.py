@@ -14,7 +14,7 @@ from knowledge.aircraft_state import AircraftState
 from knowledge.geodesy import distance_nm
 from knowledge.location import Location
 from operations.flight_plan import build_flight_plan
-from runtime.observation_model import TrackQuality
+from runtime.observation_model import PerfectObservationModel, TrackQuality
 from runtime.sim_event import EventKind
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
@@ -56,6 +56,7 @@ def test_stca_alerts_only_on_observed_tracks() -> None:
 
 def test_engine_stca_uses_the_observation_and_holds_alerts() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    engine.observation_model = PerfectObservationModel()     # aircraft without flight plans: a truth picture (test only)
     a = fighter(36.0, 127.0, 90.0)
     b = fighter(36.0, 127.25, 270.0)
     engine.world.add_entity(a)
@@ -83,6 +84,7 @@ def test_engine_stca_uses_the_observation_and_holds_alerts() -> None:
 
 def test_engine_emits_alert_source() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    engine.observation_model = PerfectObservationModel()     # aircraft without flight plans: a truth picture (test only)
     a = fighter(36.0, 127.0, 90.0)
     b = fighter(36.0, 127.25, 270.0)
     engine.world.add_entity(a)
@@ -131,6 +133,7 @@ def test_engine_publishes_and_disposes_stca_alerts() -> None:
     from bus import Disposed, topics
 
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    engine.observation_model = PerfectObservationModel()     # aircraft without flight plans: a truth picture (test only)
     alerts = engine.bus.reader(topics.STCA)
     a = fighter(36.0, 127.0, 90.0)
     b = fighter(36.0, 127.25, 270.0)

@@ -101,7 +101,7 @@ def test_headless_open_loop_session_with_recorded_civil_traffic(tmp_path) -> Non
     record_live_session(civil, ticks=40)
     out = str(tmp_path / "enc.jsonl")
     args = argparse.Namespace(script=False, start="09:00", position="WAO1", difficulty="HARD", duration=6.0,
-                              plan=None, observation="RADAR", civil=str(civil), civil_start=0.0,
+                              plan=None, civil=str(civil), civil_start=0.0,
                               no_separation=True)
     run_headless(args, 1, out, verbose=False)
     log = SessionLog(out)

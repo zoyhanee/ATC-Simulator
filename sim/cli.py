@@ -33,8 +33,6 @@ def add_session_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--daily", action="append", default=[], metavar="BASE=N",
                         help="sorties (aircraft) per day of a base, e.g. SEOSAN=60 "
                              "(default: national total split by BASE_SORTIE_WEIGHT)")
-    parser.add_argument("--observation", default="RADAR_NET", choices=["RADAR_NET", "RADAR", "IDEAL"],
-                        help="what the trainee / AI sees: radar picture (default) or ground truth")
     parser.add_argument("--plan", default=None, help="day flight plan JSON (plans/...) to fly")
     parser.add_argument("--replay-session", default=None, help="replay a recorded session log (read-only)")
     parser.add_argument("--seed", type=int, default=7)
@@ -70,7 +68,6 @@ def session_config(args, parser: argparse.ArgumentParser) -> WAOSessionConfig:
         start_clock_s=hh * 3600.0 + mm * 60.0,
         duration_s=args.duration * 60.0,
         seed=args.seed,
-        observation=args.observation,
         encounters=args.encounters,
     )
 

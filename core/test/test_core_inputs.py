@@ -9,7 +9,7 @@ from commands.flight_view import FlightView
 from commands.navigation_commands import ResumeNavigationCommand
 from commands.speed_command import SpeedCommand
 from operations.cdcm import assess_reported
-from runtime.observation_model import TrackQuality
+from runtime.observation_model import PerfectObservationModel, TrackQuality
 from runtime.simulation_engine import SimulationEngine
 from runtime.test.test_observed_stca import fighter
 from runtime.world import World
@@ -84,6 +84,7 @@ def departure_point(engine, sortie):
 
 def test_stca_input_and_coverage_from_the_core() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    engine.observation_model = PerfectObservationModel()     # aircraft without flight plans: a truth picture (test only)
     a = fighter(36.0, 127.0, 90.0)
     b = fighter(36.0, 127.25, 270.0)
     engine.world.add_entity(a)

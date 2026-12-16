@@ -2,28 +2,17 @@
 Observation models (ontology 05): what an agent perceives of the
 ground truth.
 
-PerfectObservationModel       - the ground truth itself (tests, ideal mode)
+PerfectObservationModel       - the ground truth itself: engine unit tests
+                                without a session (no operational core)
 RadarNetworkObservationModel  - MCRC picture from the long-range radar
-                                sites (default, "RADAR_NET"), see below
-RadarObservationModel         - earlier single-radar picture ("RADAR"),
-                                kept so older session logs replay:
+                                sites ("RADAR_NET"), see below; the only
+                                model of a session since phase 0-6b4b
 
-* sweep: each track is updated once per antenna rotation
-  (sweep_s, default 4 s); the update time of a track depends on its
-  azimuth from the coverage centre, so tracks are not all refreshed
-  in the same tick. Between updates the last plot is shown.
-* plot accuracy: position noise (sigma_nm), heading / ground speed
-  noise, Mode C altitude in 100 ft steps, vertical speed from the
-  altitude change of the last two plots.
-* coverage: tracks outside the radar coverage (circles, ASSUMED: the
-  same two circles as the ADS-B query) are not plotted; a track not
-  plotted for max_coast_s is dropped (track lost).
-* flight data (cleared level, selected heading, speed restriction,
-  turn direction, cruise / Mach) comes from the flight data system
-  and is exact.
-
-The noise is drawn from a generator seeded with (seed, aircraft id,
-sweep number), so a session replays to the same observations.
+The IDEAL (ground truth) and single RADAR observations of a session were
+retired in phase 0-6b4b (truth bridge T19,
+docs/architecture/21_phase0_engine_split.md): they gave the agents and the
+console the simulated aircraft without the core's tracker. Session logs
+recorded with them are not replayed.
 
 RadarNetworkObservationModel (multi-radar; since phase 0-2 a facade over
 sim.radar_plots -> PlotBatch -> core.tracker, docs/architecture/21):
@@ -60,23 +49,12 @@ sim.radar_plots -> PlotBatch -> core.tracker, docs/architecture/21):
 
 from __future__ import annotations
 
-import math
-import random
-from collections import deque
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from typing import Any, Callable, ClassVar
-from uuid import UUID
 
 from knowledge.aircraft_state import AircraftState
-from knowledge.geodesy import destination, distance_nm, initial_bearing_deg
 from knowledge.location import Location
 from sim.radar_plots import RadarPlot  # noqa: F401  (re-exported; the console's track history)
-
-# ASSUMED coverage (lat, lon, radius NM) - not real radar sites
-DEFAULT_COVERAGE: tuple[tuple[float, float, float], ...] = (
-    (36.3, 127.8, 250.0),
-    (32.3, 126.3, 200.0),
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,98 +85,6 @@ class PerfectObservationModel:
     def observe(self, truth: dict, time: float):
         quality = {i: TrackQuality("TRUTH", 0.0, 0.0, True) for i in truth}
         return dict(truth), quality
-
-
-@dataclass
-class _Track:
-    state: object
-    plot_time: float
-    sweep: int
-    previous_alt: float | None = None
-    previous_time: float | None = None
-
-
-@dataclass
-class RadarObservationModel:
-    sweep_s: float = 4.0
-    sigma_nm: float = 0.08
-    heading_sigma_deg: float = 1.0
-    speed_sigma_kt: float = 3.0
-    altitude_step_ft: float = 100.0
-    max_coast_s: float = 12.0
-    coverage: tuple = DEFAULT_COVERAGE
-    seed: int = 0
-    name: str = "RADAR"
-    _tracks: dict = field(default_factory=dict)
-    # plots made by the last observe() (aircraft id, RadarPlot)
-    last_plots: list = field(default_factory=list)
-
-    def reset(self) -> None:
-        self._tracks.clear()
-        self.last_plots = []
-
-    def in_coverage(self, location: Location) -> bool:
-        return any(distance_nm(Location(lat, lon), location) <= radius for lat, lon, radius in self.coverage)
-
-    def _phase(self, location: Location) -> float:
-        lat, lon, _ = self.coverage[0]
-        azimuth = initial_bearing_deg(Location(lat, lon), location)
-        return azimuth / 360.0 * self.sweep_s
-
-    def _plot(self, aircraft_id: UUID, state, sweep: int, track: _Track | None, time: float):
-        rng = random.Random(f"{self.seed}:{aircraft_id}:{sweep}")
-        loc = state.location
-        offset = abs(rng.gauss(0.0, self.sigma_nm))
-        position = destination(Location(loc.latitude, loc.longitude), rng.uniform(0.0, 360.0), offset)
-        altitude = round(loc.altitude / self.altitude_step_ft) * self.altitude_step_ft
-        vertical = state.vertical_speed
-        if track is not None and track.state is not None and time > track.plot_time:
-            vertical = (altitude - track.state.location.altitude) / (time - track.plot_time) * 60.0
-            vertical = round(vertical / 100.0) * 100.0
-        return replace(
-            state,
-            location=Location(position.latitude, position.longitude, altitude),
-            heading=(state.heading + rng.gauss(0.0, self.heading_sigma_deg)) % 360.0,
-            ground_speed=max(0.0, state.ground_speed + rng.gauss(0.0, self.speed_sigma_kt)),
-            vertical_speed=vertical,
-        )
-
-    def observe(self, truth: dict, time: float):
-        observed, quality = {}, {}
-        self.last_plots = []
-        for aircraft_id, state in truth.items():
-            track = self._tracks.get(aircraft_id)
-            covered = self.in_coverage(state.location)
-            sweep = int(math.floor((time - self._phase(state.location)) / self.sweep_s))
-            if covered and (track is None or sweep > track.sweep):
-                plot = self._plot(aircraft_id, state, sweep, track, time)
-                track = _Track(plot, time, sweep)
-                self._tracks[aircraft_id] = track
-                loc = plot.location
-                self.last_plots.append(
-                    (aircraft_id, RadarPlot(time, loc.latitude, loc.longitude, loc.altitude, None, None, None))
-                )
-            if track is None:
-                continue
-            age = time - track.plot_time
-            if age > self.max_coast_s:
-                del self._tracks[aircraft_id]
-                continue
-            # flight data is current; the radar part is the last plot
-            observed[aircraft_id] = replace(
-                track.state,
-                target_heading=state.target_heading,
-                target_altitude=state.target_altitude,
-                target_speed=state.target_speed,
-                target_mach=state.target_mach,
-                cruise_speed=state.cruise_speed,
-                turn_direction=state.turn_direction,
-                fuel_minutes=state.fuel_minutes,
-            )
-            quality[aircraft_id] = TrackQuality("RADAR", age, self.sigma_nm, covered)
-        for aircraft_id in [a for a in self._tracks if a not in truth]:
-            del self._tracks[aircraft_id]
-        return observed, quality
 
 
 @dataclass
@@ -409,22 +295,21 @@ class RadarNetworkObservationModel:
         return observed, quality
 
 
-OBSERVATION_KINDS = ("RADAR_NET", "RADAR", "IDEAL")
+OBSERVATION_KINDS = ("RADAR_NET",)
 
 
 def make_observation_model(kind: str, seed: int = 0, radar_sites=None):
     """
-    RADAR_NET: long-range radar sites (radar_sites: records as kept in a
-    session header; None: operations.radar_sites default list),
-    RADAR: single-radar model of older sessions, otherwise IDEAL.
+    The observation model of a session: RADAR_NET, the long-range radar
+    sites (radar_sites: records as kept in a session header; None:
+    operations.radar_sites default list). The IDEAL and single RADAR
+    observations were retired (phase 0-6b4b): ValueError.
     """
 
     kind = (kind or "").upper()
-    if kind == "RADAR_NET":
-        from operations.radar_sites import load_radar_sites, sites_from_records
+    if kind != "RADAR_NET":
+        raise ValueError(f"observation {kind or 'IDEAL'!r} was retired (phase 0-6b4b): only RADAR_NET")
+    from operations.radar_sites import load_radar_sites, sites_from_records
 
-        sites = sites_from_records(radar_sites) if radar_sites else load_radar_sites()
-        return RadarNetworkObservationModel(sites=sites, seed=seed)
-    if kind == "RADAR":
-        return RadarObservationModel(seed=seed)
-    return PerfectObservationModel()
+    sites = sites_from_records(radar_sites) if radar_sites else load_radar_sites()
+    return RadarNetworkObservationModel(sites=sites, seed=seed)

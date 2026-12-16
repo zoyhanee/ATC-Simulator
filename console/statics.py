@@ -9,7 +9,7 @@ files both sides read:
   ADIZ): `build_airspace` with the MOAs and test areas the session's
   `SessionInfo` names;
 * the radar sites: the session's `SensorStatus` messages (the default
-  site list when the session has none, as before: an IDEAL picture);
+  site list when the session has none);
 * a base's runway in use: the chart's runway direction of the label in
   its `AerodromeState`, with that message's wind.
 

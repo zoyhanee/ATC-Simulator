@@ -55,7 +55,6 @@ def make_scenario(args, seed: int):
         duration_s=args.duration * 60.0,
         seed=seed,
         day_plan=DayPlan.load(args.plan) if args.plan else None,
-        observation=args.observation,
         encounters=args.encounters,
     )
     return WAOTrainingScenario(config=config, live_traffic=make_civil(args)), args.position
@@ -116,8 +115,6 @@ def main() -> None:
     parser.add_argument("--duration", type=float, default=60.0, help="minutes")
     parser.add_argument("--script", action="store_true", help="fixed WAO1 scenario")
     parser.add_argument("--plan", default=None, help="day flight plan JSON (default: generated)")
-    parser.add_argument("--observation", default="RADAR_NET", choices=["RADAR_NET", "RADAR", "IDEAL"],
-                        help="RADAR_NET long-range radar sites (default), RADAR older single radar, IDEAL truth")
     parser.add_argument("--civil", default=None, help="real civil traffic: session log or collect_adsb file")
     parser.add_argument("--civil-start", type=float, default=0.0, help="minutes into the civil recording")
     parser.add_argument("--no-separation", action="store_true", help="agent never resolves conflicts (open-loop)")

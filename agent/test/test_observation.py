@@ -64,7 +64,7 @@ class _Shadowed(SimulationEngine):
 def _run(position: str, ticks: int, encounters: bool = True):
     args = argparse.Namespace(
         position=position, difficulty="HARD", start="09:00", duration=60.0, script=False, plan=None,
-        observation="RADAR_NET", civil=None, civil_start=0.0, no_separation=False, encounters=encounters,
+        civil=None, civil_start=0.0, no_separation=False, encounters=encounters,
         scoring=False,
     )
     scenario, _ = make_scenario(args, 1)

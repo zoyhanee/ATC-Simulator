@@ -37,9 +37,7 @@ class DrillScenario(WAOScenario):
     drill: str = "TRANSIT"
     time_limit_s: float = 1800.0
     encounter_params: dict = field(default_factory=dict)
-    observation: str = "RADAR_NET"         # IDEAL for a drill log recorded before phase 0-4
-    radar_sites: list | None = None        # site records of a recorded session (None: default list)
-    observation_model: object | None = field(default=None, init=False)
+    observation: str = "RADAR_NET"         # the only kind since phase 0-6b4b (IDEAL / RADAR retired)
 
     def __post_init__(self) -> None:
         if self.drill not in DRILLS:

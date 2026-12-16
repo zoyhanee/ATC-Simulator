@@ -5,6 +5,8 @@ lifecycle events, checkpoints, deterministic replay.
 
 import json
 
+import pytest
+
 from commands.altitude_command import AltitudeCommand
 from commands.heading_command import HeadingCommand
 from commands.identity_command import SetIdentityCommand
@@ -103,6 +105,18 @@ def test_scripted_scenario_replays(tmp_path) -> None:
     path = tmp_path / "script.jsonl"
     record(path, WAOScenario(seed=7), name="WAO1-SCRIPT")
     assert ReplaySession(str(path)).verify().ok
+
+
+def test_a_session_observed_as_ideal_is_not_replayed(tmp_path) -> None:
+    """Phase 0-6b4b (T19): a log without the radar observation (before the retirement: IDEAL) is refused."""
+    path = tmp_path / "script.jsonl"
+    record(path, WAOScenario(seed=7), name="WAO1-SCRIPT", until=5.0)
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    lines[0]["metadata"]["session"] = None                  # as a WAO1-SCRIPT log recorded before phase 0-6b4b
+    old = tmp_path / "old.jsonl"
+    old.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    with pytest.raises(ValueError, match="observed as IDEAL cannot be replayed"):
+        ReplaySession(str(old)).build_engine()
 
 
 def test_command_causes_turn_and_completion(tmp_path) -> None:

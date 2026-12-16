@@ -18,7 +18,7 @@ class Observation:
     alerts      : predicted conflicts (conflict.prediction)
     observer    : position / agent the observation is made for
     quality     : per-track quality (runtime.observation_model.TrackQuality)
-    model       : observation model (IDEAL / RADAR)
+    model       : observation model (RADAR_NET; IDEAL only for an engine without a session)
 
     aircraft_states holds the PERCEIVED states (radar plots + flight
     data), not the ground truth. Losses of separation (ground truth) are

@@ -18,7 +18,7 @@ def ai_session(tmp_path_factory):
     """A 12-minute WAO6 HARD session flown by the rule-based WAO (has decisions)."""
     path = str(tmp_path_factory.mktemp("logs") / "wao6_seed3.jsonl")
     args = argparse.Namespace(script=False, start="09:00", position="WAO6", difficulty="HARD",
-                              duration=12.0, plan=None, observation="RADAR")
+                              duration=12.0, plan=None)
     run_headless(args, 3, path, verbose=False)
     return SessionLog(path)
 

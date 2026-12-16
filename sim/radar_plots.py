@@ -50,7 +50,7 @@ class RadarPlot:
     latitude: float
     longitude: float
     altitude_ft: float
-    site: str | None          # None: single-radar model
+    site: str | None          # code of the site that made the plot
     range_nm: float | None    # from the site
     bearing_deg: float | None # from the site
 

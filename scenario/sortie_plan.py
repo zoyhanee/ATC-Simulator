@@ -195,8 +195,8 @@ class WAOSessionConfig:
     duration_s: float = 3600.0
     seed: int = 7
     # observation model of the trainee / AI (runtime.observation_model):
-    # RADAR_NET (long-range radar sites), RADAR (single radar of older
-    # sessions) or IDEAL (ground truth)
+    # RADAR_NET (long-range radar sites), recorded with the session; the
+    # IDEAL and single RADAR observations were retired (phase 0-6b4b)
     observation: str = "RADAR_NET"
     # RADAR_NET sites as recorded with a session (None: the default
     # list, operations.radar_sites) - a replay uses the recorded ones
