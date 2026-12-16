@@ -163,14 +163,19 @@ class SessionRecorder:
         events = [next(queues[event_origin(e)]) for e in step.events if callable(getattr(e, "to_record", None))]
         self._write_batch("step", core, truth, events=events)
 
+    def checkpoint_due(self, time: float) -> bool:
+        """Whether a checkpoint is recorded at `time` (both parts keep the same cadence)."""
+        return self.core.checkpoint_due(time)
+
     def maybe_checkpoint(self, engine) -> None:
         """
         Full world snapshot (aircraft state incl. targets / modes and
-        the operational state) every checkpoint_interval_s.
+        the operational state) every checkpoint_interval_s: each part from
+        its side's engine (phase 0-6c5e).
         """
 
-        truth = self.truth.maybe_checkpoint(engine)
-        self._write_batch("checkpoint", self.core.maybe_checkpoint(engine), truth)
+        truth = self.truth.maybe_checkpoint(engine.simulator)
+        self._write_batch("checkpoint", self.core.maybe_checkpoint(engine.core), truth)
 
     def note(self, kind: str, time: float, **data: Any) -> None:
         """
@@ -188,6 +193,11 @@ class SessionRecorder:
 
 
 def checkpoint_record(engine) -> dict[str, Any]:
-    """A full checkpoint record (both parts), e.g. to compare a replay with its log."""
-    truth = truth_checkpoint(engine)
-    return merge_checkpoint(core_checkpoint(engine), truth)
+    """
+    A full checkpoint record (both parts), e.g. to compare a replay with
+    its log: both relationship graphs brought up to this tick first, as
+    at a recorded checkpoint (SimulationEngine.refresh_relationships).
+    """
+    engine.refresh_relationships()
+    truth = truth_checkpoint(engine.simulator)
+    return merge_checkpoint(core_checkpoint(engine.core), truth)

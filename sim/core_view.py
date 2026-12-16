@@ -44,8 +44,8 @@ simulator builds its copy from it alone (`take`):
                               state events, the loss of separation
     after the core's          the state at the end of this tick: the simulated
     relationships             world's relationships, the score
-                              (and again at a recorder checkpoint, after the
-                              core's relationship graph: recording.parts)
+                              (and again when a replay compares a checkpoint:
+                              SimulationEngine.refresh_relationships, 0-6c5e)
 
 so a simulated position no longer sees what the core did earlier in
 the same tick (it sees it one tick later, as it would over the bus).

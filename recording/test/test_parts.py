@@ -226,3 +226,30 @@ def test_alert_pair_names_an_aircraft_no_longer_simulated() -> None:
     # "a" has no simulated data (no callsign known); "b" left the simulation
     assert radar["alerts"][0]["pair"] == [None, "KAL1"]
     assert radar["tracks"][0]["callsign"] == "a" and radar["tracks"][0]["src"] == "SIM"
+
+
+def test_each_part_records_its_checkpoint_from_its_sides_engine(tmp_path) -> None:
+    """Phase 0-6c5e: the checkpoint's graphs are brought up to the tick in it; the core hands its state once."""
+    from pathlib import Path
+
+    from bus import topics, v1
+    from recording.session_recorder import SessionRecorder
+    from runtime.simulation_engine import SimulationEngine
+    from runtime.world import World
+    from scenario.wao_scenario import WAOScenario
+
+    engine = SimulationEngine(world=World(), scenario=WAOScenario())
+    engine.recorder = SessionRecorder(str(tmp_path / "c.jsonl"), scenario="WAO1", seed=7, position="WAO1",
+                                      controller="HUMAN", checkpoint_interval_s=5.0, parts=True)
+    states = engine.bus.reader(topics.CORE_STATE)
+    for _ in range(12):
+        engine.tick()
+        # at a checkpoint tick too: once after the commands, once at the end of the tick
+        assert [m.point for m in states.take()] == [v1.CoreStatePoint.CSP_COMMANDS, v1.CoreStatePoint.CSP_TICK_END]
+    engine.recorder.close(engine.result())
+    core, truth = part_paths(str(tmp_path / "c.jsonl"))
+    assert len(_records(core, "checkpoint")) == len(_records(truth, "checkpoint")) == 3     # at 1, 6 and 11 s
+    for record in _records(truth, "checkpoint"):
+        assert record["relationships"] and {r["p"] for r in record["relationships"]} <= TRUTH_PREDICATES
+    parts = (Path(__file__).parents[1] / "parts.py").read_text(encoding="utf-8")
+    assert "send_state" not in parts and "core_world" not in parts and "engine.core" not in parts

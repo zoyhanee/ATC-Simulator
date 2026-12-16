@@ -34,7 +34,10 @@ record's two halves come from the engine's step.track_info (the
 simulator's data of each aircraft) and step.flight_data (the core's
 flight data of each track it sees and flight it holds), the
 checkpoint's hand-offs from the flights the core holds (phase 0-6b2). Event origin is set
-where the event is made (runtime.sim_event.SimEvent.origin).
+where the event is made (runtime.sim_event.SimEvent.origin). Each part's
+checkpoint is made from its side's engine (phase 0-6c5e: CoreEngine,
+SimulatorEngine); the coordinator brings both relationship graphs up to
+the checkpoint's tick inside the tick.
 """
 
 from __future__ import annotations
@@ -42,8 +45,6 @@ from __future__ import annotations
 import json
 import os
 from typing import Any, TextIO
-
-from bus import v1
 
 PART_FORMAT = 1
 CORE, TRUTH = "core", "truth"
@@ -189,15 +190,18 @@ def truth_radar(step, time: float) -> dict[str, Any]:
 # checkpoint and catalog
 # ----------------------------------------------------------------------
 
-def truth_checkpoint(engine) -> dict[str, Any]:
+def truth_checkpoint(simulator) -> dict[str, Any]:
     """
     The aircraft of a checkpoint (true state, targets, modes) and the
-    relationships only the simulated world shows (T18). Brings both
-    relationship graphs up to this tick first (one process: the truth
-    graph names flights as the core's catalog does).
+    relationships only the simulated world shows (T18), from the
+    simulator's engine (sim.engine.SimulatorEngine, phase 0-6c5e). Its
+    relationship graph is brought up to this tick first; it names the
+    flights as the core's catalog does, from the core's state of the end
+    of the tick (the coordinator brought the core's graph up to this tick
+    before the core sent it: SimulationEngine.refresh_relationships).
     """
     aircraft = []
-    for a in engine.world.aircraft():
+    for a in simulator.world.aircraft():
         s = a.state
         navigation = getattr(a, "navigation", None)
         fix = None
@@ -227,23 +231,23 @@ def truth_checkpoint(engine) -> dict[str, Any]:
             "hold_fix": a.holding.fix_id if getattr(a, "holding", None) else None,
             "fuel_min": None if s.fuel_minutes is None else round(s.fuel_minutes, 2),
         })
-    record = {"type": "checkpoint", "tick": engine.clock.tick, "time": round(engine.time, 3), "aircraft": aircraft}
-    if engine.operations is not None:
-        # the relationships only the simulated world shows (T18). One process: the core's
-        # flight list of this tick first (the truth graph names flights as the core does),
-        # handed to the simulator as at the end of the tick (phase 0-6c3c2)
-        engine.core_world.relationships.update(engine.core)
-        engine.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
-        engine.simulator.take_core_state()
-        truth = engine.world.truth_relationships
-        truth.update(engine.simulator)
+    record = {"type": "checkpoint", "tick": simulator.clock.tick, "time": round(simulator.time, 3),
+              "aircraft": aircraft}
+    if simulator.operations is not None:
+        # the relationships only the simulated world shows (T18)
+        truth = simulator.world.truth_relationships
+        truth.update(simulator)
         record["relationships"] = truth.records(static=False)
     return record
 
 
-def core_checkpoint(engine) -> dict[str, Any]:
-    """The operational state of a checkpoint (hand-offs, sorties, MOA board ...), flights, the core's relationships."""
-    world = engine.core_world
+def core_checkpoint(core) -> dict[str, Any]:
+    """
+    The operational state of a checkpoint (hand-offs, sorties, MOA board
+    ...), flights, the core's relationships, from the core's engine
+    (runtime.core_engine.CoreEngine, phase 0-6c5e).
+    """
+    world = core.world
     operations = world.operations
     ops = None
     if operations is not None:
@@ -276,24 +280,24 @@ def core_checkpoint(engine) -> dict[str, Any]:
         }
     graph = world.relationships
     if operations is not None:
-        graph.update(engine.core)
+        graph.update(core)
     return {
         "type": "checkpoint",
-        "tick": engine.clock.tick,
-        "time": round(engine.time, 3),
+        "tick": core.clock.tick,
+        "time": round(core.time, 3),
         "operations": ops,
         "flights": world.catalog.flight_records(),
         "relationships": graph.records(static=False),
     }
 
 
-def catalog_record(engine) -> dict[str, Any]:
-    """Static entities and structural relationships (written once)."""
-    world = engine.core_world
+def catalog_record(core) -> dict[str, Any]:
+    """Static entities and structural relationships (written once), from the core's engine."""
+    world = core.world
     return {
         "type": "catalog",
-        "tick": engine.clock.tick,
-        "time": round(engine.time, 3),
+        "tick": core.clock.tick,
+        "time": round(core.time, 3),
         "entities": world.catalog.static_records(),
         "relationships": world.relationships.records(static=True),
     }
@@ -350,8 +354,12 @@ class _PartRecorder:
         self._next_radar = time + self.radar_interval_s
         return True
 
+    def checkpoint_due(self, time: float) -> bool:
+        """Whether a checkpoint is recorded at `time` (the coordinator asks before the end of the tick)."""
+        return time + 1e-9 >= self._next_checkpoint
+
     def _checkpoint_due(self, engine) -> bool:
-        if engine.time + 1e-9 < self._next_checkpoint:
+        if not self.checkpoint_due(engine.time):
             return False
         self._next_checkpoint = engine.time + self.checkpoint_interval_s
         return True
@@ -381,14 +389,15 @@ class CoreRecorder(_PartRecorder):
             records.append(core_radar(step, time))
         return self._batch("step", records)
 
-    def maybe_checkpoint(self, engine) -> list[dict[str, Any]]:
-        if not self._checkpoint_due(engine):
+    def maybe_checkpoint(self, core) -> list[dict[str, Any]]:
+        """The checkpoint of the core's engine (runtime.core_engine.CoreEngine), when one is due."""
+        if not self._checkpoint_due(core):
             return []
         records = []
-        if not self._catalog_written and engine.core_world.catalog.built:
+        if not self._catalog_written and core.world.catalog.built:
             self._catalog_written = True
-            records.append(catalog_record(engine))
-        records.append(core_checkpoint(engine))
+            records.append(catalog_record(core))
+        records.append(core_checkpoint(core))
         return self._batch("checkpoint", records)
 
     def note(self, kind: str, time: float, **data: Any) -> list[dict[str, Any]]:
@@ -418,10 +427,11 @@ class TruthRecorder(_PartRecorder):
             records.append(truth_radar(step, time))
         return self._batch("step", records)
 
-    def maybe_checkpoint(self, engine) -> list[dict[str, Any]]:
-        if not self._checkpoint_due(engine):
+    def maybe_checkpoint(self, simulator) -> list[dict[str, Any]]:
+        """The checkpoint of the simulator's engine (sim.engine.SimulatorEngine), when one is due."""
+        if not self._checkpoint_due(simulator):
             return []
-        return self._batch("checkpoint", [truth_checkpoint(engine)])
+        return self._batch("checkpoint", [truth_checkpoint(simulator)])
 
     def close(self, result: Any | None = None) -> list[dict[str, Any]]:
         records = []

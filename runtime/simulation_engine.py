@@ -83,7 +83,8 @@ class SimulationEngine:
        of the end of the tick); the simulated world's relationships,
        core: flight data; events -> Event messages,
        sim: score, scenario result; TimeSync PHASE_TICK_DONE;
-       step result (+ optional recorder)
+       step result (+ optional recorder). At a recorder checkpoint
+       both relationship graphs are brought up to this tick here.
     """
 
     # the simulated world (ground truth): the aircraft, their state, what only it shows
@@ -97,7 +98,8 @@ class SimulationEngine:
         default_factory=list,
     )
 
-    # Optional callable(step_result) e.g. a JSONL session recorder.
+    # Optional callable(step_result) e.g. a JSONL session recorder. A recorder that
+    # has maybe_checkpoint must also have checkpoint_due(time) (recording.SessionRecorder).
     recorder: Callable[[SimulationStepResult], None] | None = None
 
     # message bus between the core and the simulator (phase 0-2);
@@ -259,12 +261,18 @@ class SimulationEngine:
         # truth's losses (bridge T16, one process only); the core of a session never gets them
         self.core.predict_conflicts(self.last_observation, conflicts if self.core.reads_ground_truth else [])
 
-        # entity relationships (every radar sweep), each side's graph from its own engine (phase 0-6c5)
+        # entity relationships (every radar sweep), each side's graph from its own engine (phase 0-6c5);
+        # at a recorded checkpoint each side's graph of this tick (phase 0-6c5e)
+        checkpoint = self._checkpoint_due()
         self.core_world.relationships.maybe_update(self.core)
+        if checkpoint:
+            self.core_world.relationships.update(self.core)
         # lockstep hand-off (phase 0-6c2): the core's state at the end of the tick (with its STCA alerts)
         self.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
         self.simulator.take_core_state()
         self.world.truth_relationships.maybe_update(self.simulator)
+        if checkpoint:
+            self.world.truth_relationships.update(self.simulator)
         self.core.publish_flight_data()
 
         domain_events = self.core_world.drain_events()
@@ -294,6 +302,26 @@ class SimulationEngine:
                 checkpoint(self)
 
         return result
+
+    def _checkpoint_due(self) -> bool:
+        """Whether the recorder takes a checkpoint at the end of this tick (recording.parts.checkpoint_due)."""
+        due = getattr(self.recorder, "checkpoint_due", None)
+        return bool(due(self.clock.time)) if callable(due) else False
+
+    def refresh_relationships(self) -> None:
+        """
+        Both relationship graphs of this tick, out of the tick's order (a
+        replay's checkpoint comparison): the core's, its state of the end
+        of the tick to the simulator again (the truth graph names flights
+        as the core's catalog does), then the simulated world's. A recorded
+        checkpoint does the same inside the tick (phase 0-6c5e).
+        """
+        if self.operations is None:
+            return
+        self.core_world.relationships.update(self.core)
+        self.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
+        self.simulator.take_core_state()
+        self.world.truth_relationships.update(self.simulator)
 
     def _initialize_scenario(self) -> None:
         if self.scenario is None:
