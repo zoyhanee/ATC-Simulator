@@ -18,8 +18,9 @@ Operations.apply_coordination.
 
 It launches the flights of the simulator's own copy of the plan
 (sim.exercise_script, T12, phase 0-6b3c; civil plans filed during the
-session are read from topics.DAY_PLAN into it), and reads the core's
-sortie phases, MOA board, SSR codes and departure geometry through
+session are read from topics.DAY_PLAN into it; the transponder replies
+with the plan's SSR code, which the simulator allocates, phase 0-6c3c3),
+and reads the core's sortie phases, MOA board and departure geometry through
 sim.core_view.CoreView to decide when and where a flight starts
 (T11/T20, phase 0-6b3b). It keeps its own record of the civil flights it
 started (`civil_started`); the core marks its flight plans active when
@@ -99,7 +100,7 @@ class SimulatedTraffic:
         aircraft.state.cruise_speed = True
         aircraft.state.fuel_minutes = perf.endurance_min
         # the transponder replies with the flight plan's SSR code
-        aircraft.metadata["transponder_3a"] = self.core.ssr_code_for(sortie.callsign)
+        aircraft.metadata["transponder_3a"] = sortie.ssr_code
         return aircraft
 
     # ------------------------------------------------------------------
@@ -285,7 +286,7 @@ class SimulatedTraffic:
                 aircraft.metadata["origin"] = flight.origin
             if flight.metadata:
                 aircraft.metadata.update(flight.metadata)
-            aircraft.metadata["transponder_3a"] = self.core.ssr_code_for(flight.callsign)
+            aircraft.metadata["transponder_3a"] = flight.ssr_code
             world.add_entity(aircraft)
             self.civil_started[flight.callsign] = aircraft.id
             self.activate(world, aircraft, from_position=ACC_POSITION, callsign=flight.callsign)

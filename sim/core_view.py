@@ -20,7 +20,6 @@ of what the simulator needs from the core once the two run apart:
     flight_refs                           the core's flight list (EntityCatalog.flight_refs)
     cdcm_expected / cdcm_reported         FlightStrip (CDCM assessment, reported code)
     airborne_time / flight_known          FlightStrip (take-off time, flight held by the core)
-    ssr_code_for                          PlannedFlight / FlightStrip (SSR code)
     departure_geometry_to                 AerodromeState (active runway; the geometry is worked out here)
     stca_alerts                           the core's STCA predictions (by aircraft id)
 
@@ -54,9 +53,9 @@ the next copy; the sorties it launched are in
 `sim.traffic.SimulatedTraffic.launched`. The instructor's picture while
 the session is paused reads the last copy.
 `CoreView.of(operations)` gives the one view of a session, so that
-`reads` counts every read per kind. `ssr_code_for` is still a call
-into the core, not a read: the core allocates the code on first use (a
-flight the core has no plan for yet, an encounter; phase 0-6c3c3).
+`reads` counts every read per kind. The SSR codes are the simulator's
+own (sim.exercise_script, phase 0-6c3c3), so nothing here calls into the
+core.
 The departure geometry comes from the base's runway in use in the copy
 and the static airspace (operations.runway.departure_geometry), as the
 core works it out.
@@ -165,7 +164,6 @@ def _uuid(text: str | None) -> UUID | None:
 
 class CoreView:
     def __init__(self, operations) -> None:
-        self._ops = operations
         # static: the airspace and settings the departure geometry is worked out from
         self._airspace = operations.airspace
         self._config = operations.config
@@ -320,12 +318,7 @@ class CoreView:
         self.reads["stca_alerts"] += 1
         return list(self.state.stca_alerts)
 
-    # -- flight plan and aerodrome -----------------------------------------
-
-    def ssr_code_for(self, callsign: str) -> int:
-        """The flight plan's SSR code (a call into the core: it allocates the code on first use)."""
-        self.reads["ssr_code_for"] += 1
-        return self._ops.ssr_code_for(callsign)
+    # -- aerodrome ---------------------------------------------------------
 
     def departure_geometry_to(self, base_id: str, target) -> tuple:
         """Where a departure from the base's active runway is handed over (location, heading, climb, runway)."""

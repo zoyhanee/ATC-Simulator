@@ -34,7 +34,7 @@ def planned_flight(sortie) -> v1.PlannedFlight:
         handoff_chain=list(sortie.handoff_chain),
         origin="",
         destination="",
-        ssr_code=None,
+        ssr_code=sortie.ssr_code,
         route=[],
         cruise_altitude_ft=None,
         cruise_speed_kt=None,

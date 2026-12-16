@@ -17,8 +17,9 @@ Callsigns ENC01, ENC02 ... mark the injected flights.
 
 The injector is part of the simulator (the exercise's traffic). It
 files each encounter with the core as a civil flight plan - a
-PlannedFlight on topics.DAY_PLAN with its route, level, speed and the
-sortie it is for (phase 0-3e; operations.flight_plans files it) - and
+PlannedFlight on topics.DAY_PLAN with its route, level, speed, the
+sortie it is for (phase 0-3e; operations.flight_plans files it) and its
+SSR code, allocated by the simulator's plan (phase 0-6c3c3) - and
 the simulator's civil traffic reads it into its own copy of the plan
 (sim.exercise_script) and flies it like any other plan. It
 aims the encounter with the simulated aircraft's true state (position,
@@ -138,7 +139,7 @@ class EncounterInjector:
                 handoff_chain=[],
                 origin="",
                 destination="",
-                ssr_code=None,
+                ssr_code=operations.script.ssr.assign(callsign, military=False),
                 route=[v1.RoutePoint(identifier=name, lat_deg=p.latitude, lon_deg=p.longitude) for name, p in route],
                 cruise_altitude_ft=level,
                 cruise_speed_kt=self.speed_kt,

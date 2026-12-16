@@ -18,6 +18,13 @@ PlannedFlight messages on topics.DAY_PLAN, read by the simulator as by
 the core (operations.flight_plans): the last plan per callsign of a
 tick counts, a withdrawn one is dropped, a callsign already planned and
 a plan without a route of two points, a level or a speed are ignored.
+
+The simulator plays the flight-planning side for the SSR codes too
+(phase 0-6c3c3, user's choice 2026-12-16): the script allocates the
+code of each planned flight (`ssr`, in the core's order, so that both
+sides give the session's plan the same codes), an encounter is filed
+with its code, and the transponders of the aircraft it flies reply
+with them. The core takes the filed code (operations.flight_plans).
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ from typing import TYPE_CHECKING
 from bus import Disposed, topics, v1
 from knowledge.location import Location
 from knowledge.waypoint import Waypoint
+from operations.ssr import SsrCodes
 
 if TYPE_CHECKING:
     from operations.operations import DelayInjection
@@ -55,9 +63,11 @@ class SortiePlan:
     # the weapons controller reports overrun_s more in the MOA, overrun_notice_s before the release
     overrun_s: float
     overrun_notice_s: float
+    # the flight plan's SSR code (the simulator allocates it, ExerciseScript)
+    ssr_code: int | None = None
 
     @classmethod
-    def of(cls, sortie) -> SortiePlan:
+    def of(cls, sortie, ssr_code: int | None = None) -> SortiePlan:
         return cls(
             callsign=sortie.callsign,
             base_id=sortie.base_id,
@@ -72,6 +82,7 @@ class SortiePlan:
             initial_moa_occupant=sortie.initial_moa_occupant,
             overrun_s=sortie.overrun_s,
             overrun_notice_s=sortie.overrun_notice_s,
+            ssr_code=ssr_code,
         )
 
 
@@ -89,9 +100,11 @@ class CivilPlan:
     destination: str | None = None
     # copied to the aircraft's metadata (e.g. encounter_for)
     metadata: dict | None = None
+    # the flight plan's SSR code (the simulator allocates it, ExerciseScript)
+    ssr_code: int | None = None
 
     @classmethod
-    def of(cls, flight) -> CivilPlan:
+    def of(cls, flight, ssr_code: int | None = None) -> CivilPlan:
         return cls(
             callsign=flight.callsign,
             aircraft_type=flight.aircraft_type,
@@ -102,6 +115,7 @@ class CivilPlan:
             origin=flight.origin,
             destination=flight.destination,
             metadata=dict(flight.metadata) if flight.metadata else None,
+            ssr_code=ssr_code,
         )
 
     @classmethod
@@ -120,13 +134,23 @@ class CivilPlan:
             origin=plan.origin or None,
             destination=plan.destination or None,
             metadata={"encounter_for": plan.encounter_for} if plan.encounter_for else None,
+            ssr_code=plan.ssr_code,
         )
 
 
 class ExerciseScript:
     def __init__(self, sorties, civil_flights, delays) -> None:
-        self.sorties: dict[str, SortiePlan] = {s.callsign: SortiePlan.of(s) for s in sorties}
-        self.civil_flights: list[CivilPlan] = [CivilPlan.of(f) for f in civil_flights]
+        sorties, civil_flights = list(sorties), list(civil_flights)
+        # the plan's SSR codes: the sorties by take-off time, then the civil flights
+        # by start time, as the core allocates them (operations.Operations)
+        self.ssr = SsrCodes()
+        for sortie in sorted(sorties, key=lambda s: (s.takeoff_time, s.callsign)):
+            self.ssr.assign(sortie.callsign, military=True)
+        for flight in sorted(civil_flights, key=lambda f: (f.spawn_time, f.callsign)):
+            self.ssr.assign(flight.callsign, military=False)
+        self.sorties: dict[str, SortiePlan] = {
+            s.callsign: SortiePlan.of(s, self.ssr.code_of(s.callsign)) for s in sorties}
+        self.civil_flights: list[CivilPlan] = [CivilPlan.of(f, self.ssr.code_of(f.callsign)) for f in civil_flights]
         # scripted MOA delays (operations.operations.DelayInjection), in the scenario's order
         self.delays: list[DelayInjection] = [replace(delay) for delay in delays]
         self._reader = None
@@ -156,5 +180,8 @@ class ExerciseScript:
             if any(f.callsign == plan.callsign for f in self.civil_flights):
                 continue
             civil = CivilPlan.filed(plan)
-            if civil is not None:
-                self.civil_flights.append(civil)
+            if civil is None:
+                continue
+            if civil.ssr_code is None or not self.ssr.adopt(civil.callsign, civil.ssr_code, military=False):
+                civil = replace(civil, ssr_code=self.ssr.assign(civil.callsign, military=False))
+            self.civil_flights.append(civil)

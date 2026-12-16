@@ -179,8 +179,7 @@ def test_the_core_sends_its_state_as_a_message_and_only_when_it_changed() -> Non
     assert core.moa_status(free).occupant == "OTHER"
 
     source = (ROOT / "sim" / "core_view.py").read_text(encoding="utf-8")
-    calls = re.findall(r"self\._ops\.(\w+)", source)
-    assert set(calls) == {"ssr_code_for"}          # the SSR code is still a call (0-6c3c3)
+    assert "self._ops" not in source               # nothing is read from the core object (0-6c3c3)
 
 
 def test_the_pilot_flies_a_clearance_after_the_core_state_reaches_the_simulator() -> None:

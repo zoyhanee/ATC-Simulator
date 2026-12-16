@@ -47,6 +47,46 @@ def test_a_filed_civil_plan_becomes_a_core_flight_plan_and_flies() -> None:
     assert flight.spawned and ops.handoff.owner(flight.aircraft_id) == "ACC"
 
 
+def test_the_simulator_allocates_the_ssr_codes_and_the_core_takes_the_filed_one() -> None:
+    """
+    Phase 0-6c3c3 (user's choice 2026-12-16): the simulator allocates the
+    codes of its plan in the core's order, files a later plan with its
+    code, and the transponder of the flight replies with it.
+    """
+    eng = engine()
+    ops, script = eng.world.operations, eng.simulator.operations.script
+    planned = {s.callsign: s.ssr_code for s in script.sorties.values()}
+    planned |= {f.callsign: f.ssr_code for f in script.civil_flights}
+    assert planned and planned == {callsign: ops.ssr.code_of(callsign) for callsign in planned}
+
+    eng.bus.publish(topics.DAY_PLAN, plan(ssr_code=0o3456))
+    eng.bus.publish(topics.DAY_PLAN, plan("ENC02"))                  # no code: both sides allocate the same
+    while ops.now < 31.0:
+        eng.tick()
+    assert ops.ssr.code_of("ENC01") == 0o3456
+    assert ops.ssr.code_of("ENC02") == script.ssr.code_of("ENC02") is not None
+    for callsign in ("ENC01", "ENC02"):
+        flight = next(f for f in ops.civil_flights if f.callsign == callsign)
+        aircraft = eng.world.get_entity(flight.aircraft_id)
+        assert aircraft.metadata["transponder_3a"] == ops.ssr.code_of(callsign)
+
+
+def test_a_code_either_side_cannot_take_is_replaced_by_the_same_code_on_both() -> None:
+    eng = engine()
+    ops, script = eng.world.operations, eng.simulator.operations.script
+    taken = next(iter(ops.ssr.by_code))
+    eng.bus.publish(topics.DAY_PLAN, plan(ssr_code=taken))                     # another flight's
+    eng.bus.publish(topics.DAY_PLAN, plan("ENC02", ssr_code=0o7700))           # emergency, never given
+    eng.bus.publish(topics.DAY_PLAN, plan("ENC03", ssr_code=0o4100))           # military block
+    while ops.now < 31.0:
+        eng.tick()
+    for callsign in ("ENC01", "ENC02", "ENC03"):
+        code = ops.ssr.code_of(callsign)
+        assert code not in (None, taken, 0o7700, 0o4100) and code == script.ssr.code_of(callsign)
+        flight = next(f for f in ops.civil_flights if f.callsign == callsign)
+        assert eng.world.get_entity(flight.aircraft_id).metadata["transponder_3a"] == code
+
+
 def test_a_plan_the_core_cannot_clear_or_already_has_is_not_filed() -> None:
     eng = engine()
     ops = eng.world.operations

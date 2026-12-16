@@ -10,7 +10,10 @@ the next session (a late joiner of the TRANSIENT_LOCAL topic under DDS)
 does not file them again. Military plans and the civil plans of the
 session start are still given to Operations directly. The simulator
 reads the same messages into its own copy of the plan
-(sim.exercise_script) to fly them.
+(sim.exercise_script) to fly them. A plan comes with the SSR code the
+filer allocated (phase 0-6c3c3) and the core correlates its tracks by
+it (operations.ssr.SsrCodes.adopt); one without a code, or with a code
+the core cannot take, gets one of the core's.
 """
 
 from __future__ import annotations
@@ -60,6 +63,10 @@ class FlightPlanInbox:
             return
         if len(plan.route) < 2 or plan.cruise_altitude_ft is None or plan.cruise_speed_kt is None:
             return                                   # not a plan the core can clear
+        if plan.ssr_code is None or not ops.ssr.adopt(plan.callsign, plan.ssr_code, military=False):
+            # filed without a code the core can take: one of its own (the filer, allocating in the
+            # same order, gives its copy the same one)
+            ops.ssr.assign(plan.callsign, military=False)
         ops.civil_flights.append(CivilFlight(
             callsign=plan.callsign,
             aircraft_type=plan.aircraft_type,

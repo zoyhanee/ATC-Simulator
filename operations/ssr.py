@@ -14,6 +14,12 @@ Blocks (ASSUMED, not an official allocation):
 The special codes (0000, 1200, 2000, 7000, 7500, 7600, 7700) are never
 given. Codes are stored as the integer value of the octal digits
 (interfaces/atc.idl: "8진 코드를 정수로"): 4021(8) -> 0o4021.
+
+In training the simulator plays the flight-planning side: it allocates
+the codes of its plan (sim.exercise_script) and files a plan added
+later (an encounter) with its code; the core takes that code
+(`adopt`, operations.flight_plans; user's choice 2026-12-16). Both
+allocate the session's plan in the same order, so their codes agree.
 """
 
 from __future__ import annotations
@@ -61,6 +67,22 @@ class SsrCodes:
         self.by_callsign[callsign] = candidate
         self.by_code[candidate] = callsign
         return candidate
+
+    def adopt(self, callsign: str, code: int, military: bool) -> bool:
+        """
+        Take the code a flight plan was filed with (the flight-planning
+        side allocated it); False, and nothing recorded, when the code is
+        not one of the flight's block, the flight already has another
+        code or the code is another flight's.
+        """
+        low, high = MILITARY_BLOCK if military else CIVIL_BLOCK
+        if not low <= code <= high or code in SPECIAL:
+            return False
+        if self.by_callsign.get(callsign, code) != code or self.by_code.get(code, callsign) != callsign:
+            return False
+        self.by_callsign[callsign] = code
+        self.by_code[code] = callsign
+        return True
 
     def code_of(self, callsign: str) -> int | None:
         return self.by_callsign.get(callsign)

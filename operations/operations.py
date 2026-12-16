@@ -318,7 +318,11 @@ class Operations:
         return FlightRules.IFR
 
     def ssr_code_for(self, callsign: str) -> int:
-        """Flight-plan SSR code of a flight (allocated now for a plan added later, e.g. an encounter)."""
+        """
+        Flight-plan SSR code of a flight, allocated now for a plan the core
+        was given directly after the start (a test's flight); a filed plan
+        brings its code (operations.flight_plans, phase 0-6c3c3).
+        """
         return self.ssr.assign(callsign, military=callsign in self.sorties)
 
     def sortie_for(self, aircraft_id: UUID) -> Sortie | None:
