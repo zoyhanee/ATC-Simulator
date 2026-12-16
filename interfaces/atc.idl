@@ -549,7 +549,7 @@ module v1 {
 
   enum CoreStatePoint {
     CSP_START,                          // 세션 시작 (시뮬레이터가 이미 임무 중인 출격을 놓기 전)
-    CSP_OPERATIONS,                     // 작전 단계 시작 (지난 틱 끝의 상태, 틱 사이 협조 반영)
+    CSP_OPERATIONS,                     // 틱 사이: 코어가 시뮬레이터의 틱 사이 메시지를 받은 뒤 (받은 것이 있을 때만)
     CSP_COMMANDS,                       // 코어가 이번 틱의 명령을 처리한 뒤
     CSP_TICK_END                        // 틱 끝 (코어의 관계·STCA 예측 뒤)
   };

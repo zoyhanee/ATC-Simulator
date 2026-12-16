@@ -110,6 +110,22 @@ class CoreEngine:
         """The simulator's events (numbered here), coordination and progress of `step` (runtime.simulator_link)."""
         self.simulator_link.take(step)
 
+    def take_between_ticks(self) -> None:
+        """
+        What the simulator sent outside a tick's steps (session start, the
+        instructor's runway or wind): the core takes it and, if it took
+        anything, answers with its state (CSP_OPERATIONS, phase 0-6c5d) -
+        also when it refused a message (its ValueError is raised after the
+        state went), since the others were applied. Nothing taken, nothing
+        sent: the simulator's copy of the end of the last tick is the state.
+        """
+        taken = self.simulator_link.taken
+        try:
+            self.simulator_link.take(v1.SimStep.SS_BETWEEN_TICKS)
+        finally:
+            if self.simulator_link.taken != taken:
+                self.send_state(v1.CoreStatePoint.CSP_OPERATIONS)
+
     def send_state(self, point: v1.CoreStatePoint) -> None:
         """The core hands its state to the simulator, with its last STCA predictions (runtime.core_state)."""
         operations = self.world.operations

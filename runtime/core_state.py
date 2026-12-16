@@ -9,7 +9,8 @@ core holds, each base's runway in use, the core's flight list
 (EntityCatalog.flight_refs) and, at the end of the tick, its STCA
 predictions. The core sends one at each point of the tick where it
 hands its state to the simulator (v1.CoreStatePoint, the lockstep's two
-round trips, user's choice 2026-12-16); the simulator keeps nothing of
+round trips, user's choice 2026-12-16), at the session start, and
+between ticks when it took the simulator's messages (phase 0-6c5d); the simulator keeps nothing of
 the core's but this copy. Aircraft go by their id as text (both sides
 make it from the same seed and callsign, or the ADS-B address).
 

@@ -179,6 +179,31 @@ def test_the_core_sends_its_state_as_a_message_and_only_when_it_changed() -> Non
     assert "self._ops" not in source               # nothing is read from the core object (0-6c3c3)
 
 
+def test_the_core_answers_between_ticks_only_when_the_simulator_sent_something() -> None:
+    """Phase 0-6c5d: two hand-offs a tick; the state between ticks goes once, when the simulator's input came."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    reader = engine.bus.reader(topics.CORE_STATE)
+    P = v1.CoreStatePoint
+    for _ in range(5):
+        engine.tick()
+    assert [m.point for m in reader.take()] == [P.CSP_COMMANDS, P.CSP_TICK_END] * 5
+
+    engine.take_between_ticks()                      # nothing sent: nothing to answer
+    assert reader.take() == []
+    runways = engine.operations.runways
+    base = next(b for b, state in runways.items() if state.active is not None)
+    before = runways[base].active.label
+    wind_from = (runways[base].active.heading_true + 180.0) % 360.0     # a tailwind: the other end
+    engine.simulator.operations.instructor_wind(engine.world, base, wind_from, 20.0)
+    engine.take_between_ticks()
+    (answer,) = reader.take()
+    assert answer.point == P.CSP_OPERATIONS and not answer.unchanged
+    assert runways[base].active.label != before
+    assert engine.simulator.core_view.state.runways[base] == runways[base].active.label   # the copy at once
+    engine.tick()
+    assert [m.point for m in reader.take()] == [P.CSP_COMMANDS, P.CSP_TICK_END]
+
+
 def test_the_pilot_flies_a_clearance_after_the_core_state_reaches_the_simulator() -> None:
     """Phase 0-6c2: the clearances of a tick are flown with the core's state of hand-off 2, in the tick they are issued."""
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))

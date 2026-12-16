@@ -197,7 +197,11 @@ class SimulatedOperations:
         self.traffic.initial_occupants(world)
 
     def begin_tick(self, now: float, tick: int) -> None:
-        """The tick's clock (the core's state of this point came just before: SimulatorEngine.take_core_state)."""
+        """
+        The tick's clock. The simulator's copy of the core's state is the end
+        of the last tick's, or the core's answer to its messages sent between
+        ticks (phase 0-6c5d, SimulatorEngine.take_core_state).
+        """
         self.now = now
         self.tick = tick
 

@@ -19,7 +19,9 @@ one object.
 In one process the coordinator (runtime.simulation_engine) calls `take`
 right after the simulator's step, and for SS_BETWEEN_TICKS right after
 the simulator sent them (session start, the instructor) and again at the
-start of a tick's operations steps. A message without an order (not
+start of a tick's operations steps (CoreEngine.take_between_ticks: the
+core answers with its state only when it took something, phase 0-6c5d;
+`taken` counts the messages taken). A message without an order (not
 from the simulator) is taken first, at the next `take` of any step.
 A core without the MCRC operations runs no operations steps, so the
 simulator sends nothing with SS_BETWEEN_TICKS there.
@@ -43,6 +45,7 @@ class SimulatorLink:
         self._progress = bus.reader(topics.COMMAND_PROGRESS)
         self._plans = bus.reader(topics.FLIGHT_PLAN_FILED)
         self._waiting: list = []          # messages of a step not taken yet
+        self.taken = 0                    # messages taken in the session (counted before they are applied)
 
     def take(self, step: v1.SimStep) -> None:
         """Number the simulator's events of `step`, apply its coordination and progress, file its plans, in order."""
@@ -56,6 +59,7 @@ class SimulatorLink:
         self._waiting = [message for message in self._waiting if message.order is not None
                          and message.order.step != step]
         now.sort(key=lambda message: (message.order is not None, message.order.seq if message.order else 0))
+        self.taken += len(now)
         operations = self.world.operations
         failure = None
         for message in now:
@@ -80,6 +84,7 @@ class SimulatorLink:
     def clear(self) -> None:
         """A new session: what the old one's simulator sent is not taken."""
         self._waiting = []
+        self.taken = 0
         self._coordination.take()
         self._events.take()
         self._progress.take()

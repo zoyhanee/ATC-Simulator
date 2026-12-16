@@ -34,9 +34,11 @@ simulator builds its copy from it alone (`take`):
 
     session start             before the simulator puts the sorties already in
                               a MOA in place (Operations.initialize)
-    operations step start     the state as the tick's operations step starts
-                              (over the bus: the end of the last tick, TICK_DONE):
-                              the simulated positions and traffic of this tick
+    between ticks             only when the core took the simulator's messages
+                              sent between ticks (the session start's occupants,
+                              the instructor), right after them (phase 0-6c5d);
+                              otherwise the copy of the last tick's end stands for
+                              the simulated positions and traffic of the next tick
     after the core's commands the clearances and hand-offs of this tick: the
                               pseudo-pilot (sim.engine.fly_clearances), the motion's
                               state events, the loss of separation
