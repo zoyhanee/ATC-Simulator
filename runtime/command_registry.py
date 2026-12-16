@@ -86,11 +86,6 @@ class CommandRegistry:
         self._seq += 1
         return f"{tick}.c{self._seq}"
 
-    def peek_id(self, tick: int) -> str:
-        """The id new_id(tick) will give next (ClearanceIssued carries it)."""
-        seq = self._seq + 1 if tick == self._tick else 1
-        return f"{tick}.c{seq}"
-
     def create(self, command, tick: int, time: float, callsign: str | None, receiver: str | None,
                objective: str | None, parameters: dict) -> CommandRecord:
         record = CommandRecord(

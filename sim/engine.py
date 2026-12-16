@@ -39,7 +39,7 @@ class SimulatorEngine:
         self.world = world
         self.scenario = scenario
         self.bus = bus
-        # what the simulator sends the core: its events and coordination, with their place in the tick
+        # what the simulator sends the core: its events, coordination and command progress, with their place in the tick
         self.outbox = SimOutbox(bus)
         # the simulator's part of the session's operations (bind_operations, phase 0-6c3a)
         self.operations: SimulatedOperations | None = None
@@ -65,10 +65,14 @@ class SimulatorEngine:
             CoreView.of(operations).sync(engine)
 
     def fly_clearances(self) -> None:
-        """The clearances the core issued this tick, in order (they come with the core's state, phase 0-6c2)."""
+        """
+        The clearances the core issued this tick, in order (they come with
+        the core's state, phase 0-6c2); the motion they cause is theirs
+        (state events, command progress).
+        """
         if self._clearances is not None:
             for clearance in self._clearances.take():
-                self.pilot.apply(clearance)
+                self.state_events.follow(clearance, self.pilot.apply(clearance))
 
     def bind_operations(self) -> SimulatedOperations | None:
         """
@@ -128,6 +132,9 @@ class SimulatorEngine:
         core = CoreView.of(operations) if operations is not None else None
         with self.outbox.step(v1.SimStep.SS_MOTION):
             self.state_events.update(self.world, core, tick, time, self.outbox.emit)
+            # the clearances' progress (and those for no flying aircraft, cancelled when flown)
+            for command_id, status, changed in self.state_events.drain_progress():
+                self.outbox.progress(command_id, status, changed, time)
         self.history.record(self.world.state)
 
     def evaluate_separation(self, tick: int, time: float) -> list:

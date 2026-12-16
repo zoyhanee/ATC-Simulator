@@ -526,6 +526,17 @@ module v1 {
     Stamp   stamp;
     Id      command_id;
     Command command;
+    @optional Id executed_event;        // 이 지시를 기록한 COMMAND_EXECUTED 이벤트 id (상태 변화의 원인), 0-6c3c1 끝에 추가
+  };
+
+  // 훈련 모드 전용: 모의 조종사가 따르는 지시의 진행(EXECUTING·COMPLETED·CANCELLED, 0-6c3c1).
+  // 시뮬레이터가 기동을 보고 알리고, 코어가 자기 명령 기록에 반영한다. 같은 축의 새 지시가
+  // 앞 지시를 대신하는 것(COMMAND_SUPERSEDED)은 두 지시를 낸 코어가 스스로 안다.
+  @appendable struct CommandProgress {
+    Stamp         stamp;                // 바뀐 틱
+    Id            command_id;
+    CommandStatus status;               // CS_EXECUTING / CS_COMPLETED / CS_CANCELLED
+    @optional SimOrder order;
   };
 
   // ------------------------------------------------------------------ 시뮬레이터 제어 (콘솔·교관 → 시뮬레이터, 0-4d2)

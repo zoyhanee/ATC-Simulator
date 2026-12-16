@@ -79,7 +79,7 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 | T18 | `runtime/entity_catalog.py`, `runtime/relationships.py` (0-6 감사에서 찾음) | 비행 단계(시뮬레이터에 항공기가 있는지, 항법 모드, ADS-B 항공기의 metadata)와 관계(`operates`·`holdsAt`·`navigatesTo`·`follows`·`locatedIn`·`conflictsWith Active`)를 실제값에서 만든다. 0-6a에서 둘을 코어 체크포인트에 넣었지만 실제값이 섞여 있다 | 0-6b2: 코어가 아는 것으로 만드는 관계와 실제값 관계로 나누고, 병합 도구가 합친다. **0-6b2 제거**: 비행 단계는 코어 자료로(`flight_known`, 코어의 HOLD 허가, 코어 ADS-B 비행). 관계는 코어 그래프(`world.relationships`)와 실제값 그래프(`world.truth_relationships`, 체크포인트의 실제값 부분)로 나눔. 남은 것: 실제값 그래프가 코어의 비행 목록(`flight_refs`)과 STCA 경보를 읽음(0-6b3에서 메시지로). **0-6b4a 좁힘**: 실제값 그래프는 그 둘을 `CoreView`(`flight_refs`·`stca_alerts`)로만 읽음(같은 프로세스, 틱의 같은 시점) |
 | T19 | `SimulationEngine`의 IDEAL·RADAR 관측 모델 (0-6 감사) | 이 관측 모델을 고르면 코어의 공중상황이 실제값이다. RADAR는 허가 목표·연료까지 복사한다. 기본(레이더 망)은 해당 없음 | 0-6b4: 시뮬레이터 쪽 센서 모델로 옮기거나 은퇴(결정 필요). **0-6b4b 제거**(사용자 결정 2026-12-16: 은퇴): 세션의 관측은 레이더망(RADAR_NET)뿐. `WAO1-SCRIPT`도 레이더망, IDEAL·단일 RADAR로 녹화한 로그는 재생하지 않음. 실제값(IDEAL)은 세션 없는 엔진 단위 시험에만 |
 | T20 | `sim/traffic.py`, `sim/encounters.py`, `runtime/state_events.py`, `sim/engine.py`(점수), 분리 상실 평가의 `excluded_pairs`, `PseudoPilot`의 호출부호, 교관 활주로·바람 (0-6 감사) | 시뮬레이터가 코어의 MOA 현황판·출격 상태·SSR 표·활주로·민항 계획 목록·이양 소유자·호출부호 표를 직접 읽거나 고친다 | 0-6b3: 시뮬레이터는 버스 자료(스트립·현황판·계획·협조)와 자기 기록만 본다. **0-6b3b 좁힘**: 상대 포지션·교통·조우·점수·상태 변화 이벤트는 코어 상태를 `sim.core_view.CoreView` 하나로만 읽는다(이양 소유·제안, 다음 포지션, MOA 현황판, 출격 단계·배정 MOA·해제 시각·비행 id, CDCM 판정, SSR 부호, 활주로 출발 지점). 읽기마다 실을 메시지를 적어 두고 읽은 횟수를 센다. 아직 같은 프로세스에서 그 순간의 코어 객체를 읽는다(순서 유지). 남은 것: 교관 화면·활주로·바람(`sim/host.py`), `PseudoPilot`의 호출부호, 분리 상실 평가의 `excluded_pairs`. 출격·민항 계획 자료는 0-6b3c에서 시뮬레이터 대본으로(T12). **0-6b3d 제거**: 교관의 활주로·바람은 협조 메시지(`CO_ACTIVE_RUNWAY`·`CO_SURFACE_WIND`)로 코어에 알림. 교관 화면의 호출부호, 조종사가 허가받은 항공기를 찾는 것, 분리 상실 평가에서 뺄 쌍(무기통제 중인 출격)은 `CoreView`(호출부호·이양 소유)로 읽음. 남은 것: 콘솔에 내는 하루 계획(`operations.sorties`로 발행), 조우의 `engine_bus()`, 대본을 `operations.traffic`으로 찾는 것. **0-6b4a**: 하루 계획은 시뮬레이터 대본(`SortiePlan`, `planned_moa` 추가)으로 발행. 남은 것(조우·실측 ADS-B가 버스를 `operations.engine_bus()`로, 시뮬레이터 부분이 대본을 `operations.traffic`으로 찾음)은 시뮬레이터 부분이 아직 `Operations` 안에 있는 구조라 0-6c(프로세스 분리)에서 함께. **0-6c3a 제거**: 시뮬레이터 몫을 `sim.operations.SimulatedOperations`로 옮겨 `engine_bus()`와 `operations.traffic`을 없앰 |
-| T21 | 공유 객체 `CommandRecord`, `CivilFlight`, `DelayInjection` (0-6 감사) | 시뮬레이터가 코어 명령 기록의 진행 상태(EXECUTING·COMPLETED·CANCELLED), 민항 계획의 `spawned`·`aircraft_id`, 지연 주입의 `reported`를 쓴다 | 0-6b3: 명령 진행은 시뮬레이터 이벤트로, 계획 투입은 협조 메시지로, 지연 주입은 시뮬레이터 것. **0-6b3a 제거**: 명령 진행은 시뮬레이터가 `(command_id, 상태, 틱)`으로 보고하고(`StateEventTracker.drain_progress`) 코어가 기록에 씀(`CoreEngine.apply_command_progress`, 지금은 프로세스 안 대기열, F에서 메시지). 민항 `spawned`·`aircraft_id`는 코어가 `CO_FLIGHT_ACTIVATED`를 받을 때 쓰고 시뮬레이터는 자기 기록(`civil_started`)을 둠. 지연·초과 보고 여부는 시뮬레이터 기록(`delays_reported`·`overruns_reported`), `DelayInjection.reported` 삭제. **0-6b3c**: 지연 주입은 시뮬레이터 대본의 복사본(`sim.exercise_script`)으로 읽음 |
+| T21 | 공유 객체 `CommandRecord`, `CivilFlight`, `DelayInjection` (0-6 감사) | 시뮬레이터가 코어 명령 기록의 진행 상태(EXECUTING·COMPLETED·CANCELLED), 민항 계획의 `spawned`·`aircraft_id`, 지연 주입의 `reported`를 쓴다 | 0-6b3: 명령 진행은 시뮬레이터 이벤트로, 계획 투입은 협조 메시지로, 지연 주입은 시뮬레이터 것. **0-6b3a 제거**: 명령 진행은 시뮬레이터가 `(command_id, 상태, 틱)`으로 보고하고(`StateEventTracker.drain_progress`) 코어가 기록에 씀(`CoreEngine.apply_command_progress`, 지금은 프로세스 안 대기열, F에서 메시지). **0-6c3c1**: 진행은 `CommandProgress` 메시지, 명령 대체의 취소는 코어가 스스로 씀. 민항 `spawned`·`aircraft_id`는 코어가 `CO_FLIGHT_ACTIVATED`를 받을 때 쓰고 시뮬레이터는 자기 기록(`civil_started`)을 둠. 지연·초과 보고 여부는 시뮬레이터 기록(`delays_reported`·`overruns_reported`), `DelayInjection.reported` 삭제. **0-6b3c**: 지연 주입은 시뮬레이터 대본의 복사본(`sim.exercise_script`)으로 읽음 |
 | T22 | 명령의 호출부호 해석(`AircraftLabels.resolve`), CDCM·커밋의 항공기 존재 판정(`world.has_entity`) (0-6 감사) | 코어가 명령의 호출부호를 시뮬레이터 항공기 목록에서 찾고, 커밋 대상이 있는지·CDCM이 남았는지·커밋을 끝낼지를 시뮬레이터에 항공기가 있는지로 정한다 | **0-6b1 제거**: 호출부호는 코어의 비행(`flight_id_of`), 존재는 코어가 시작했고 끝내지 않은 비행 또는 아직 추적하는 ADS-B 비행(`Operations.flight_known`) |
 
 ## 6. 조각 A: 관측 분리 (구현)
@@ -117,7 +117,7 @@ python -m tools.golden_check compare <기준선 폴더> /tmp/golden_after     # 
 * 엔진은 메시지에서 **다시 만든 명령**으로 검증·기록·이벤트를 만든다. 그래서 메시지에 빠진 정보가 있으면 골든 검사에서 바로 드러난다. 기존 API 호환을 위해 결과(`last_command_results`)는 제출된 원래 객체를 가리키고, `command_id`·`status`도 원래 객체에 옮겨 적는다.
 * `sim/pilot.py`: 비행 지시를 항공기 목표값으로 바꾸는 코드는 여기 한 곳뿐이다(`PseudoPilot.apply`). 기존 명령 클래스의 `execute()`도 같은 함수를 부른다.
 * 계약 변경(`@appendable`, 끝에 추가): `ControlInput.agent`(입력 주체), `ControlInput.decision_ref`(앞서 보낸 결정 id), `FixRef.alt_ft`. `IdentityCode`는 `AUTO`를 담도록 4자로 늘렸다.
-* `ClearanceIssued.command_id`는 코어가 곧 기록할 명령 id(`CommandRegistry.peek_id`)다.
+* `ClearanceIssued.command_id`는 코어가 곧 기록할 명령 id(`CommandRegistry.peek_id`)다. **0-6c3c1**: 코어가 명령을 기록한 뒤 지시를 보내므로 기록된 id와 그 `COMMAND_EXECUTED` id(`executed_event`)를 싣는다.
 
 ### 7.1 조각 B 검증 결과 (2026-12-13)
 
@@ -237,8 +237,8 @@ SimulationEngine (조정자: 틱 순서 고정, 예전 속성 이름은 양쪽�
 * **이벤트 id 일원화**: id(`"<틱>.<n>"`)는 `World.emit` 한 곳에서 틱마다 하나의 번호로 붙는다. 시뮬레이터 이벤트(분리 상실, 상태 변화)와 코어 이벤트가 일어난 순서대로 번호를 받는다. `EventStream`은 틱 끝에 그 이벤트를 세션 로그와 같은 id로 `Event`(`atc_v1_events`) 메시지로 낸다(구독자가 있을 때만 만든다). 프로세스를 나누는 F에서는 시뮬레이터 이벤트도 코어가 번호를 붙이도록 코어로 보낸다. 0-6c3b2에서 이렇게 바꿨다(사용자 결정 2026-12-16 "코어가 번호", 16.3).
 * **TimeSync**: 관측·에이전트 결정까지 끝나면 `PHASE_INPUT_COMPLETE`(sender `sim`), 틱 끝에 `PHASE_TICK_DONE`(sender `core`). 지금은 표시일 뿐이고 F에서 lockstep 신호가 된다.
 * 아직 남은 직접 연결(F에서 메시지로):
-  * `CoreEngine.on_command_executed` → `SimulatorEngine.state_events.command_executed`: 실행된 비행 명령을 시뮬레이터가 따라가며 상태 변화·명령 완료 이벤트의 원인으로 잇는다. F에서는 `ClearanceIssued.command_id`로 잇는다. **0-6b3a**: 이제 기록 대신 `command_id`만 넘긴다.
-  * `SimulatorEngine.state_events.drain_progress` → `CoreEngine.apply_command_progress`: 조정자가 틱마다 두 번(명령 처리 뒤, 상태 기록 뒤) 시뮬레이터의 명령 진행 보고를 코어 기록에 넘긴다(0-6b3a).
+  * `CoreEngine.on_command_executed` → `SimulatorEngine.state_events.command_executed`: 실행된 비행 명령을 시뮬레이터가 따라가며 상태 변화·명령 완료 이벤트의 원인으로 잇는다. F에서는 `ClearanceIssued.command_id`로 잇는다. **0-6b3a**: 이제 기록 대신 `command_id`만 넘긴다. **0-6c3c1 제거**: 시뮬레이터는 지시(`ClearanceIssued.executed_event`)로 잇고, 명령 대체는 코어가 낸다.
+  * `SimulatorEngine.state_events.drain_progress` → `CoreEngine.apply_command_progress`: 조정자가 틱마다 두 번(명령 처리 뒤, 상태 기록 뒤) 시뮬레이터의 명령 진행 보고를 코어 기록에 넘긴다(0-6b3a). **0-6c3c1 제거**: `CommandProgress` 메시지로.
   * `Operations.update`: 모의 상대 포지션·교통(시뮬레이터)과 현황판·이양·CDCM(코어)을 한 함수 안에서 번갈아 부른다(조각 C, 이벤트 순서 보존).
   * 관측 파사드(`RadarNetworkObservationModel`): 플롯 생성(시뮬레이터)과 추적기(코어)를 조정자가 한 번에 부른다(조각 A).
   * `world.relationships.maybe_update(engine)`: 관계 그래프가 양쪽 결과를 함께 읽는다. **0-6b2**: 코어 그래프(`world.relationships`)와 실제값 그래프(`world.truth_relationships`)로 나눴다. 실제값 그래프가 코어의 비행 목록(`EntityCatalog.flight_refs`)과 STCA 경보를 읽는 것만 남음(16.2). **0-6b4a**: `CoreView`(`flight_refs`·`stca_alerts`)로 읽는다.
@@ -313,7 +313,7 @@ SimulationEngine (조정자: 틱 순서 고정, 예전 속성 이름은 양쪽�
 ```
 
 * `core/flight_data.py` (`FlightDataStore`, `FlightClearance`): 비행마다 항법 상태(LNAV/HEADING/HOLD), 허가 heading·선회 방향, 허가 고도, 지정 속도(kt·마하)·순항, Direct 지점, 체공 지점, 지정 수직속도, 연료 추정. 시뮬레이터를 import하지 않는다.
-  * `apply_clearance`: 코어가 발령한 비행 지시(`ClearanceIssued`와 같은 `v1.Command`). 모의 조종사(`sim/pilot.py`)와 같은 뜻으로 반영. `ControlBoundary`가 `ClearanceIssued`를 내기 직전에 `Operations.issued_clearance`로 부른다.
+  * `apply_clearance`: 코어가 발령한 비행 지시(`ClearanceIssued`와 같은 `v1.Command`). 모의 조종사(`sim/pilot.py`)와 같은 뜻으로 반영. `ControlBoundary`가 검증을 통과한 지시에 `Operations.issued_clearance`로 부른다(`ClearanceIssued`는 0-6c3c1부터 `COMMAND_EXECUTED`를 기록한 뒤 나감).
   * `apply_reported`: 상대 포지션이 준 지시(`CO_CLEARANCE`). 있는 값만 바뀐다.
   * `open`: 비행 시작 때. 민항은 비행계획의 순항 고도·속도.
   * `report_fuel` + `burn`: 조종사 연료 보고 뒤 틱마다(코어 틱 끝) 1분/분. 모의 항공기와 같은 식이라 값이 같다.
@@ -658,7 +658,7 @@ python -m recording.merge s.core.ndjson s.truth.ndjson -o merged.jsonl [--partia
   | 체크포인트 | 운용 상태·비행·관계, 정적 카탈로그 | 항공기 |
   | 그 밖 | 헤더, 콘솔 메모 | 결과(footer) |
 
-* **이벤트의 출처**는 만드는 곳에서 정한다: `SimEvent.origin`(기본 `core`, 로그에는 안 씀). 시뮬레이터 쪽(`sim/evaluation.py`, `runtime/state_events.py`, `sim/live_traffic.py`)이 `sim`으로 만든다. `sim`이 아닌 것은 모두 코어 기록. 기동 명령의 대체(`COMMAND_SUPERSEDED`)는 상태 추적기(시뮬레이터 쪽)가 내므로 실제값 쪽에 둠.
+* **이벤트의 출처**는 만드는 곳에서 정한다: `SimEvent.origin`(기본 `core`, 로그에는 안 씀). 시뮬레이터 쪽(`sim/evaluation.py`, `runtime/state_events.py`, `sim/live_traffic.py`)이 `sim`으로 만든다. `sim`이 아닌 것은 모두 코어 기록. 기동 명령의 대체(`COMMAND_SUPERSEDED`)는 상태 추적기(시뮬레이터 쪽)가 내므로 실제값 쪽에 둠(0-6c3c1부터는 두 지시를 낸 코어가 내므로 코어 쪽).
 * **부분 파일**: 첫 줄은 부분 이름과 헤더(실제값 쪽은 짝 맞춤용 `schema_version`·`scenario`·`seed`·`created_utc`만), 나머지는 묶음 `{"phase": step|checkpoint|note|footer, "tick", "records"}`. 이름이 `.core.ndjson`·`.truth.ndjson`라 `*.jsonl`을 읽는 도구는 건너뛴다(`tools/export_dataset.py`에 `logs/*`처럼 넓은 패턴을 주면 함께 잡힘). 체크포인트·메모 묶음마다 디스크에 쓴다.
 * **병합** (`recording/merge.py`): 틱 안에서 두 부분의 이벤트를 id 순으로, 그다음 레이더 기록(실제 항공기마다 코어의 항적·비행자료를 붙임, 경보 쌍은 시뮬레이터의 호출부호), 카탈로그, 체크포인트. 메모는 그것이 남겨진 틱 뒤에. 헤더는 코어 것, 결과는 실제값 것. 한쪽에만 있는 레이더·체크포인트, 다른 세션의 부분은 오류. 결과 파일은 다 쓴 뒤에 이름을 바꿔 반쯤 쓴 파일이 남지 않는다. 죽은 세션의 부분(마지막 줄이 잘림, 두 부분이 다른 곳에서 멈춤)은 `--partial`로 두 부분이 모두 가진 마지막 체크포인트까지 합친다.
 * **`SessionRecorder`는 두 녹화기를 그 자리에서 합친 것**이다(같은 병합 함수). 이벤트만은 엔진이 낸 순서대로 쓴다(파일 병합은 id 순서: 지금은 둘이 같음, 골든이 확인). `parts=True`면 두 부분도 로그 옆에 쓴다. 헤드리스 `--parts`. 기본은 끔.
@@ -698,7 +698,7 @@ python -m recording.merge s.core.ndjson s.truth.ndjson -o merged.jsonl [--partia
 
 #### 0-6b3a: 공유 객체 (구현과 검증, 2026-12-16, 클라우드 VM)
 
-* **명령 진행**(T21): 시뮬레이터(`StateEventTracker`)는 코어의 `CommandRecord`를 쥐지 않는다. 실행된 비행 명령은 `command_id`로 받고, EXECUTING(처음 일으킨 움직임)·COMPLETED·CANCELLED(대체, 항공기 이탈)를 `(command_id, 상태, 틱)`으로 쌓는다. 조정자가 명령 처리 뒤와 상태 기록 뒤에 그것을 코어(`CoreEngine.apply_command_progress`)에 넘기고, 코어가 기록에 쓴다. 그 사이에 기록 상태를 읽는 곳이 없어 상태 이력은 예전과 같다. 지금은 프로세스 안 대기열이고 F에서 메시지가 된다.
+* **명령 진행**(T21): 시뮬레이터(`StateEventTracker`)는 코어의 `CommandRecord`를 쥐지 않는다. 실행된 비행 명령은 `command_id`로 받고, EXECUTING(처음 일으킨 움직임)·COMPLETED·CANCELLED(대체, 항공기 이탈)를 `(command_id, 상태, 틱)`으로 쌓는다. 조정자가 명령 처리 뒤와 상태 기록 뒤에 그것을 코어(`CoreEngine.apply_command_progress`)에 넘기고, 코어가 기록에 쓴다. 그 사이에 기록 상태를 읽는 곳이 없어 상태 이력은 예전과 같다. 지금은 프로세스 안 대기열이고 F에서 메시지가 된다. **0-6c3c1**: 진행은 `CommandProgress` 메시지(이동 단계)이고, 대체로 인한 취소는 코어가 스스로 쓴다.
 * **민항 계획**(T21): 시뮬레이터는 자기가 띄운 민항 비행을 `civil_started`(호출부호 → 항공기 id)에 둔다. 계획의 `spawned`·`aircraft_id`는 코어가 `CO_FLIGHT_ACTIVATED`를 받을 때 쓴다(협조 메시지는 보내는 즉시 반영되므로 같은 시점).
 * **지연·연장 보고**(T21·T12): 스크립트 지연과 하루 계획의 임무 연장을 이미 보고했는지는 시뮬레이터 기록(`delays_reported`·`overruns_reported`)으로 본다. `DelayInjection.reported`는 지웠다. 연장 표시(`Sortie.overrun_reported`)와 새 `overrun_from`(처음 대체된 해제 시각)은 코어가 `CO_MOA_DELAY`를 받을 때 쓴다. 그래서 스크립트 지연도 연장으로 그린다. 콘솔 쪽 보기(`MOA_DELAY_REPORTED`로 그림)와 같아졌다(예전에는 코어 보기에서 빠져 있었음). 스트립의 연장 시작도 `해제 − overrun_s`(실제값 대본) 대신 보고된 이전 해제 시각이다.
 * **검증**: 골든 10건 동일(e32 대 e20), 합친 부분 10/10. 전체 705개 통과. 새 시험: 스크립트 지연도 코어의 시간표에 연장으로 그림.
@@ -795,5 +795,24 @@ python -m tools.golden_check compare --tolerant <기준선 폴더> /tmp/golden_a
 * **받는 쪽**(`runtime.simulator_link.SimulatorLink`, `CoreEngine.take_from_simulator`): 코어는 시뮬레이터 단계 하나가 끝날 때마다 그 단계의 메시지를 받아 순번 순서대로 적용한다(이벤트는 `world.emit`으로 번호를 붙이고, 협조 메시지는 `CoordinationLink.apply`). 다른 단계 표시의 메시지는 그 단계를 받을 때까지 남긴다. 틱 사이(교관의 비행장 상태, 세션 시작 때 놓는 점유 출격)의 메시지는 보낸 직후(`SimulationEngine.take_between_ticks`)와 운용 단계 첫머리에 받는다. 협조 메시지를 즉시 반영하던 `CoordinationSender.deliver`와 `CoordinationLink`의 reader는 없앴다.
 * **받지 못한 메시지**: 코어가 한 단계의 협조 메시지 하나를 거부해도(`apply_coordination`의 `ValueError`) 시뮬레이터는 그 단계의 메시지에 이미 따라 움직였으므로, 코어는 그 단계의 나머지를 적용한 뒤 처음 거부를 낸다.
 * **이벤트 자료**: 이벤트의 `data`는 JSON으로 건너가므로 코어가 번호를 붙인 이벤트의 자료는 세션 로그와 같은 모양이다(튜플은 리스트).
-* **아직 한 프로세스라 남는 것**: 코어가 명령을 처리하며 부르는 `on_command_executed`가 시뮬레이터의 상태 이벤트 추적기를 직접 부르고, 거기서 나는 `COMMAND_SUPERSEDED`는 코어 단계 안에서 `world.emit`으로 번호를 받는다. 비행 계획(`DAY_PLAN`, 키 있는 토픽)과 실측 ADS-B에는 자리 표시가 없고 코어의 해당 단계에서 읽는다. 0-6c3c에서 다룬다.
+* **아직 한 프로세스라 남는 것**: 코어가 명령을 처리하며 부르는 `on_command_executed`가 시뮬레이터의 상태 이벤트 추적기를 직접 부르고, 거기서 나는 `COMMAND_SUPERSEDED`는 코어 단계 안에서 `world.emit`으로 번호를 받는다. 비행 계획(`DAY_PLAN`, 키 있는 토픽)과 실측 ADS-B에는 자리 표시가 없고 코어의 해당 단계에서 읽는다. 0-6c3c에서 다룬다(명령 대체와 진행은 0-6c3c1).
 * **검증**: 골든 e51 대 e44 완전 일치 10/10, 합친 부분 10/10. 새 시험 3개(`runtime/test/test_engine_split.py`: 코어는 한 단계의 메시지를 시뮬레이터가 보낸 순서대로 번호를 붙이고 다른 단계 메시지는 남김, 거부한 협조 메시지가 그 단계의 나머지를 막지 않음, 시뮬레이터는 이벤트를 번호 없이 순번과 함께 보내고 코어가 같은 순서로 번호를 붙임). 전체 시험 724 통과(2 건너뜀), DDS 버스 부분 133 통과. ruff 추가 오류 없음.
+
+#### 0-6c3c: 프로세스 분리 계획 (2026-12-16, 클라우드 VM)
+
+0-6c3b2 뒤에 두 쪽이 아직 서로의 객체를 직접 건드리는 곳을 모두 찾았다. 하나씩 버스 메시지로 바꾸거나 프로세스마다 따로 두고, 조각마다 한 프로세스 골든이 그대로인지 확인한다.
+
+* **c1 명령 진행과 대체**: 코어가 명령을 처리하며 시뮬레이터의 상태 추적기를 직접 부르던 것(`on_command_executed`)과 시뮬레이터가 코어 명령 기록에 넘기던 진행(`apply_command_progress`)을 버스로.
+* **c2 코어 상태 메시지**: `CoreState` 사본(이양 상태, MOA 현황판, 출격 단계·배정 MOA·해제 시각·CDCM 판정과 보고 부호, 코어가 가진 비행, 항공기 id와 호출부호, 사용 활주로, STCA 경보)과 비행 목록(`flight_refs`)을 두 번째 전달과 틱 끝에 보내는 키 없는 메시지로. 키 있는 상태 토픽(`FlightStrip`, `MoaState` ...)은 lockstep이 셀 수 없고 틱 끝에만 나가므로 쓰지 않는다. 출발 지점 계산(`departure_geometry_on`)은 시뮬레이터가 자기 복사본으로.
+* **c3 SSR 코드와 비행 계획 순서**: 조우 항공기의 SSR 코드를 누가 정할지(사용자에게 여쭘, 2026-12-16). 조우 비행 계획은 통과 비행 단계에서 내고 같은 틱 민항 단계에서 띄우므로, 비행 계획에도 틱 안의 자리가 필요하다(`DAY_PLAN`은 키 있는 토픽).
+* **c4 세션 객체 나누기**: 시나리오 객체(코어 `Operations`와 시뮬레이터 몫을 함께 만듦, 결과 판정이 코어 출격 상태를 읽음), 관측 모델(플롯을 내고 같은 호출에서 받음), 실측 ADS-B 경로 표, 리플레이가 코어에 직접 쓰는 것(바람, 활주로, 근무 배치), 교관 화면의 AI 켜기를 프로세스마다 나눈다.
+* **c5 두 프로세스로 돌리기**: lockstep 왕복 두 번으로 시뮬레이터와 코어를 따로 띄우고, 녹화는 쪽마다 부분 파일을 남겨 `recording.merge`로 합쳐 골든과 비교한다.
+
+#### 0-6c3c1: 명령 진행은 메시지로, 명령 대체는 코어가 (구현과 검증, 2026-12-16, 클라우드 VM)
+
+* **명령 대체는 코어가**: 같은 축의 새 명령이 앞 명령을 대신하는 것은 두 명령을 낸 코어가 안다. 코어(`CoreEngine._supersede`)가 항공기와 축마다 따르고 있는 명령을 기억하고, 새 명령을 기록할 때 앞 명령을 `CANCELLED`로 바꾸고 `COMMAND_SUPERSEDED`를 낸다. 이벤트 자리와 내용은 예전과 같고, 출처만 코어라 녹화 부분 파일에서 코어 쪽에 실린다(합친 로그는 같음). 시뮬레이터가 완료나 취소를 알리면 코어는 그 명령을 더 따르지 않고, 이미 끝난 기록(대체로 취소된 명령)에 늦게 온 진행은 무시한다. 시뮬레이터 없이 코어만 돌려도 `COMMAND_SUPERSEDED`는 코어가 낸다.
+* **같은 축을 바꾼 명령**: 시뮬레이터도 같은 항공기·축에서 다른 명령으로 바뀌면 앞 명령을 `CANCELLED`로 알린다. 보통은 코어가 이미 취소한 기록이라 무시되지만, 같은 호출부호가 겹쳐 코어와 시뮬레이터가 다른 항공기를 잡은 경우에도 명령이 열린 채 남지 않게 한다.
+* **지시에 그 이벤트**: `ClearanceIssued` 끝에 `@optional Id executed_event`(그 지시를 기록한 `COMMAND_EXECUTED` id)를 더했다. 코어는 명령을 기록한 뒤 지시를 보낸다(`ControlBoundary.issue_clearance`). 시뮬레이터의 상태 추적기는 모의 조종사가 지시를 날릴 때(`StateEventTracker.follow`) 그 이벤트를 상태 변화의 원인으로 삼는다. 날 항공기가 없는 지시는 그때 취소로 알린다. `on_command_executed`와 `CommandRegistry.peek_id`는 없앴다.
+* **진행 메시지**: 새 토픽 `atc_v1_command_progress`(`CommandProgress`: 명령 id, 상태, 틱의 자리)로 시뮬레이터가 `EXECUTING`·`COMPLETED`·`CANCELLED`를 이동 단계(`SS_MOTION`)에서 보내고, 코어는 그 단계를 받을 때(`SimulatorLink`) 명령 기록에 반영한다.
+
+* **검증**: 골든 e53 대 e44 완전 일치 10/10, 합친 부분 10/10. 전체 시험 725 통과(2 건너뜀). 새 시험(`runtime/test/test_engine_split.py`: 지시는 자기 `COMMAND_EXECUTED`를 싣고, 명령 대체는 코어 출처이며 앞 명령은 취소, 진행은 이동 단계의 메시지로 와서 명령 기록이 따라감; 코어가 한 단계의 진행도 순서대로 받음). DDS 버스 부분 139 통과. ruff 추가 오류 없음.

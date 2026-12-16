@@ -81,13 +81,14 @@ class CoreEngine:
         self.stca_source = "OBSERVED"
         self.stca_hold_s = 8.0
         self.last_predictions: list = []
-        # set by the coordinator: the simulator follows executed flight commands
-        self.on_command_executed = None
-        # the simulator's events and coordination messages, taken at their place in the tick
-        self.simulator_link = SimulatorLink(world, bus)
+        # the flight command each aircraft follows per axis (aircraft_id, axis) -> (event id, command, command id)
+        # until the simulator reports it completed or cancelled: a newer one on the axis supersedes it (0-6c3c1)
+        self._flown: dict = {}
+        # the simulator's events, coordination messages and command progress, taken at their place in the tick
+        self.simulator_link = SimulatorLink(world, bus, self.apply_command_progress)
 
     def take_from_simulator(self, step: v1.SimStep) -> None:
-        """The simulator's events (numbered here) and coordination messages of `step` (runtime.simulator_link)."""
+        """The simulator's events (numbered here), coordination and progress of `step` (runtime.simulator_link)."""
         self.simulator_link.take(step)
 
     def grant_scenario_authority(self, scenario) -> None:
@@ -207,12 +208,18 @@ class CoreEngine:
         """Record the simulator's command status changes (command_id, status, tick).
 
         EXECUTING / COMPLETED / CANCELLED of flight commands come from the
-        simulator, which follows the manoeuvre; it never writes the records.
+        simulator, which follows the manoeuvre (CommandProgress); it never
+        writes the records. A command that ended is no longer followed;
+        a record that already ended (cancelled by a newer command) stays so.
         """
         for command_id, status, tick in progress:
             record = self.command_log.records.get(command_id)
-            if record is not None:
+            if record is not None and record.status not in ("COMPLETED", "CANCELLED"):
                 record.set_status(status, tick)
+            if status in ("COMPLETED", "CANCELLED"):
+                for key, flown in list(self._flown.items()):
+                    if flown[2] == command_id:
+                        del self._flown[key]
 
     def process_commands(self) -> None:
         """
@@ -259,6 +266,32 @@ class CoreEngine:
         )
         self._emit_command_event(result, receiver)
         self.control.settle(submitted, command, result)
+
+    def _supersede(self, event: SimEvent, aircraft_id, command_id: str) -> None:
+        """
+        A flight command replaces the one the aircraft follows on the same
+        axis (runtime.state_events.AXIS): the core issued both, so it
+        cancels the older one and raises COMMAND_SUPERSEDED (phase 0-6c3c1).
+        """
+        name = event.data.get("command", "")
+        axis = COMMAND_AXIS.get(name)
+        if axis is None or aircraft_id is None:
+            return
+        key = (aircraft_id, axis)
+        previous = self._flown.get(key)
+        if previous is not None:
+            previous_event, previous_command, previous_id = previous
+            record = self.command_log.records.get(previous_id) if previous_id is not None else None
+            if record is not None:
+                record.set_status("CANCELLED", event.tick)
+            self.world.emit(SimEvent(
+                tick=event.tick, kind=EventKind.COMMAND_SUPERSEDED, sim_time=event.sim_time,
+                source=event.source, target=event.target, cause=previous_event,
+                data={"callsign": event.data.get("callsign"), "command": previous_command,
+                      "command_id": previous_id, "status": "CANCELLED",
+                      "superseded_by": event.id, "superseded_by_command": command_id},
+            ))
+        self._flown[key] = (event.id, name, command_id)
 
     def _receiver_of(self, command) -> str | None:
         """
@@ -342,9 +375,9 @@ class CoreEngine:
         self.command_log.link_event(record, event.id)
         if result.success:
             if type(command).__name__ in COMMAND_AXIS:
-                # the simulator follows the manoeuvre (state-change events, command completion)
-                if self.on_command_executed is not None:
-                    self.on_command_executed(self.world, event, aircraft_id, record.command_id)
+                self._supersede(event, aircraft_id, record.command_id)
+                # the simulator's pseudo-pilot flies it (state-change events and completion are the simulator's)
+                self.control.issue_clearance(command, record.command_id, event.id)
             else:
                 # instant commands (hand-off, MOA reassignment, identity)
                 # take effect in the tick they are processed
@@ -539,4 +572,5 @@ class CoreEngine:
         self._staffed_inside.clear()
         self.scheduled_staffing.clear()
         self.simulator_link.clear()
+        self._flown.clear()
         self.command_processor.authority.aircraft_ids.clear()

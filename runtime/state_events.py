@@ -23,8 +23,14 @@ COMMAND_COMPLETED when the target is reached, or COMMAND_SUPERSEDED
 when a newer command on the same axis replaces it first. The
 command's CommandRecord (runtime.command_registry) follows:
 ACKNOWLEDGED -> EXECUTING (first motion it causes) -> COMPLETED, or
-CANCELLED. The tracker only reports those changes
-(drain_progress); the core applies them to its records. Hand-off, reassignment and identification commands are
+CANCELLED. The tracker follows the clearances the pseudo-pilot flies
+(`follow`, ClearanceIssued) and only reports EXECUTING / COMPLETED /
+CANCELLED (drain_progress; the simulator sends them as CommandProgress,
+phase 0-6c3c1); the core applies them to its records. A newer command
+on the same axis is the core's to see (it issued both): it raises
+COMMAND_SUPERSEDED and cancels the older one itself
+(runtime.core_engine.CoreEngine), and the tracker only follows the
+newer one. Hand-off, reassignment and identification commands are
 completed by the engine in the tick they are processed.
 
 Live ADS-B tracks are excluded (their motion comes from the feed).
@@ -34,6 +40,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from bus import v1
 from knowledge.aircraft import Aircraft
 from knowledge.nav_mode import NavMode
 from navigation.heading_math import heading_error
@@ -51,6 +58,18 @@ AXIS = {
     "VerticalSpeedCommand": "vertical",
     "SpeedCommand": "speed",
     "ResumeCruiseCommand": "speed",
+}
+
+# the command a flight clearance carries (ClearanceIssued) by its name in the core (runtime.control_boundary)
+COMMAND_OF_KIND = {
+    v1.CommandKind.CMD_HEADING: "HeadingCommand",
+    v1.CommandKind.CMD_DIRECT_TO: "DirectToCommand",
+    v1.CommandKind.CMD_HOLD: "HoldCommand",
+    v1.CommandKind.CMD_RESUME_NAV: "ResumeNavigationCommand",
+    v1.CommandKind.CMD_ALTITUDE: "AltitudeCommand",
+    v1.CommandKind.CMD_VERTICAL_SPEED: "VerticalSpeedCommand",
+    v1.CommandKind.CMD_SPEED: "SpeedCommand",
+    v1.CommandKind.CMD_RESUME_CRUISE: "ResumeCruiseCommand",
 }
 
 
@@ -92,9 +111,8 @@ class StateEventTracker:
         """The command status changes since the last drain, oldest first.
 
         The simulator does not write the core's command records: it reports
-        EXECUTING / COMPLETED / CANCELLED here and the engine hands them to
-        the core (an in-process queue for now, a message once the simulator
-        runs on its own).
+        EXECUTING / COMPLETED / CANCELLED here and sends them to the core
+        (CommandProgress, sim.engine.SimulatorEngine.record_state).
         """
         progress, self.progress = self.progress, []
         return progress
@@ -105,31 +123,30 @@ class StateEventTracker:
 
     # -- command lifecycle ------------------------------------------------
 
-    def command_executed(self, world, event: SimEvent, aircraft_id, command_id: str | None = None) -> None:
+    def follow(self, clearance: v1.ClearanceIssued, aircraft: Aircraft | None) -> None:
         """
-        The core executed a flight command (CoreEngine.on_command_executed).
-        A command it replaces on the same axis is superseded: its event goes
-        into the core's `world` at once, in the core's step - still a direct
-        call in one process, unlike the tracker's other events (`update`,
-        through the simulator's outbox since 0-6c3b2); to be settled with
-        the process split (0-6c3c).
+        The pseudo-pilot flies `clearance` on `aircraft` (None: not flying):
+        its motion from now on is caused by the clearance's COMMAND_EXECUTED
+        event. A command it replaces on the same axis was cancelled by the
+        core, which issued both (COMMAND_SUPERSEDED); a clearance for an
+        aircraft that is not flying is cancelled here.
         """
-        axis = AXIS.get(event.data.get("command", ""))
-        if axis is None or aircraft_id is None:
+        command = COMMAND_OF_KIND.get(clearance.command.body.discriminator, "")
+        axis = AXIS.get(command)
+        if axis is None:
             return
-        key = (aircraft_id, axis)
-        previous = self.active.get(key)
-        if previous is not None:
-            self._report(previous, "CANCELLED", event.tick)
-            world.emit(SimEvent(
-                tick=event.tick, kind=EventKind.COMMAND_SUPERSEDED, sim_time=event.sim_time, origin="sim",
-                source=event.source, target=event.target, cause=previous.event_id,
-                data={"callsign": event.data.get("callsign"), "command": previous.command,
-                      "command_id": previous.command_id, "status": "CANCELLED",
-                      "superseded_by": event.id,
-                      "superseded_by_command": command_id},
-            ))
-        self.active[key] = _Active(event.id, event.data.get("command", ""), event.tick, command_id)
+        tick = clearance.stamp.tick
+        active = _Active(clearance.executed_event or "", command, tick, clearance.command_id or None)
+        if aircraft is None:
+            self._report(active, "CANCELLED", tick)
+            return
+        key = (aircraft.id, axis)
+        replaced = self.active.get(key)
+        if replaced is not None and replaced.command_id != active.command_id:
+            # the core cancelled it when it recorded the newer one; reported too in case the core
+            # flew it on another aircraft (a duplicate callsign), so that it never stays open
+            self._report(replaced, "CANCELLED", tick)
+        self.active[key] = active
 
     def _cause(self, aircraft_id, axis: str) -> str | None:
         active = self.active.get((aircraft_id, axis))

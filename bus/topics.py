@@ -25,6 +25,8 @@ COMMAND_STATE = "atc_v1_command_state"
 CONTROL_INPUT = "atc_v1_control_input"
 CONTROL_RESULT = "atc_v1_control_result"
 CLEARANCE = "atc_v1_clearance"
+# how the aircraft follow the clearances (phase 0-6c3c1): simulator -> core, with its place in the tick
+COMMAND_PROGRESS = "atc_v1_command_progress"
 # the simulator side (phase 0-4d2): training control and the instructor's screen, not in operation
 SIM_CONTROL = "atc_v1_sim_control"
 SIM_STATUS = "atc_v1_sim_status"
@@ -52,6 +54,7 @@ TYPES: dict[str, type] = {
     CONTROL_INPUT: v1.ControlInput,
     CONTROL_RESULT: v1.ControlResult,
     CLEARANCE: v1.ClearanceIssued,
+    COMMAND_PROGRESS: v1.CommandProgress,
     SIM_CONTROL: v1.SimControl,
     SIM_STATUS: v1.SimStatus,
     SIM_SETUP: v1.SimSetup,

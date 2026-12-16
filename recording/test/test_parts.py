@@ -12,7 +12,7 @@ from recording.test.test_session_recorder import record_live_session
 SIM_KINDS = {
     "LOSS_OF_SEPARATION", "SEPARATION_RESTORED", "LIVE_TRAFFIC_SNAPSHOT", "TURN_STARTED", "HEADING_CHANGED",
     "CLIMB_STARTED", "DESCENT_STARTED", "ALTITUDE_CHANGED", "SPEED_CHANGED", "HOLDING_STARTED",
-    "COMMAND_COMPLETED", "COMMAND_SUPERSEDED", "AIRCRAFT_SPAWNED", "AIRCRAFT_REMOVED",
+    "COMMAND_COMPLETED", "AIRCRAFT_SPAWNED", "AIRCRAFT_REMOVED",
 }
 
 # relationships only the simulated world shows (runtime.relationships.TruthRelationships)

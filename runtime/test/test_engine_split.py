@@ -208,7 +208,8 @@ def test_the_core_numbers_a_step_s_messages_in_the_order_the_simulator_sent_them
         world.emit(SimEvent(tick=5, kind="APPLIED", sim_time=5.0, data={"text": message.text}))
 
     world.operations = SimpleNamespace(coordination=SimpleNamespace(apply=apply))
-    link, outbox = SimulatorLink(world, bus), SimOutbox(bus)
+    progress: list = []
+    link, outbox = SimulatorLink(world, bus, progress.extend), SimOutbox(bus)
     with outbox.step(v1.SimStep.SS_LAUNCH):
         outbox.emit(SimEvent(tick=5, kind="FIRST", sim_time=5.0, target="A", cause="4.2", data={"n": (1, 2)}))
         with outbox.step(v1.SimStep.SS_REPORT):
@@ -216,6 +217,8 @@ def test_the_core_numbers_a_step_s_messages_in_the_order_the_simulator_sent_them
         outbox.coordinate(_delay("second"))
     with outbox.step(v1.SimStep.SS_LAUNCH):
         outbox.emit(SimEvent(tick=5, kind="THIRD", sim_time=5.0))
+    with outbox.step(v1.SimStep.SS_MOTION):
+        outbox.progress("5.c1", "COMPLETED", 5, 5.0)
 
     link.take(v1.SimStep.SS_LAUNCH)
     first, second, third = world.drain_events()
@@ -224,6 +227,9 @@ def test_the_core_numbers_a_step_s_messages_in_the_order_the_simulator_sent_them
     assert first.data == {"n": [1, 2]}                     # as the session log has it (JSON)
     link.take(v1.SimStep.SS_REPORT)
     assert [(e.id, e.kind) for e in world.drain_events()] == [("5.4", "LATER")]
+    assert progress == []
+    link.take(v1.SimStep.SS_MOTION)
+    assert progress == [("5.c1", "COMPLETED", 5)]
 
 
 
@@ -237,7 +243,8 @@ def test_a_coordination_message_the_core_refuses_does_not_keep_the_rest_of_the_s
         world.emit(SimEvent(tick=5, kind="APPLIED", sim_time=5.0, data={"text": message.text}))
 
     world.operations = SimpleNamespace(coordination=SimpleNamespace(apply=apply))
-    link, outbox = SimulatorLink(world, bus), SimOutbox(bus)
+    progress: list = []
+    link, outbox = SimulatorLink(world, bus, progress.extend), SimOutbox(bus)
     with outbox.step(v1.SimStep.SS_LAUNCH):
         outbox.coordinate(_delay("bad"))
         outbox.emit(SimEvent(tick=5, kind="AFTER", sim_time=5.0))
@@ -251,7 +258,9 @@ def test_a_coordination_message_the_core_refuses_does_not_keep_the_rest_of_the_s
 
 def test_the_simulator_sends_its_events_unnumbered_and_the_core_numbers_them() -> None:
     """Phase 0-6c3b2: nothing on the simulator's side numbers an event (World.emit); the core does."""
-    for path in [*(ROOT / "sim").glob("*.py"), ROOT / "scenario" / "wao_scenario.py"]:
+    simulator_side = [*(ROOT / "sim").glob("*.py"), ROOT / "scenario" / "wao_scenario.py",
+                      ROOT / "runtime" / "state_events.py"]
+    for path in simulator_side:
         assert "world.emit(" not in path.read_text(encoding="utf-8"), path.name
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
@@ -263,9 +272,34 @@ def test_the_simulator_sends_its_events_unnumbered_and_the_core_numbers_them() -
     assert all(m.event_id == "" and m.order is not None for m in messages)
     assert [m.order.seq for m in messages] == sorted(m.order.seq for m in messages)
     assert {"TURN_STARTED", "ALTITUDE_CHANGED", "COMMAND_COMPLETED"} <= {m.kind for m in messages}
-    # numbered in the order sent; COMMAND_SUPERSEDED still goes straight into the core's world (0-6c3c)
+    # numbered in the order sent (COMMAND_SUPERSEDED is the core's since 0-6c3c1)
     in_order = [(m.stamp.tick, m.kind, m.target or None) for m in messages]
-    assert [(e.tick, e.kind, e.target) for e in numbered if e.kind != "COMMAND_SUPERSEDED"] == in_order
+    assert [(e.tick, e.kind, e.target) for e in numbered] == in_order
+
+
+
+def test_the_core_supersedes_its_commands_and_the_simulator_reports_their_progress() -> None:
+    """Phase 0-6c3c1: a clearance names its COMMAND_EXECUTED; the progress comes back as messages."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    engine.set_controllers([RuleBasedWAO(engine.world.operations.airspace, "WAO1")])
+    clearances = engine.bus.reader(topics.CLEARANCE)
+    progress = engine.bus.reader(topics.COMMAND_PROGRESS)
+    events = []
+    for _ in range(600):
+        events.extend(engine.tick().events)
+    executed = {e.id: e for e in events if e.kind == "COMMAND_EXECUTED"}
+    sent = clearances.take()
+    assert sent and all(executed[c.executed_event].data["command_id"] == c.command_id for c in sent)
+    superseded = [e for e in events if e.kind == "COMMAND_SUPERSEDED"]
+    assert superseded and all(e.origin == "core" and e.cause in executed for e in superseded)
+    records = engine.core.command_log.records
+    assert all(records[e.data["command_id"]].status == "CANCELLED" for e in superseded)
+    reported = progress.take()
+    assert {m.order.step for m in reported} == {v1.SimStep.SS_MOTION}
+    assert {m.status for m in reported} >= {v1.CommandStatus.CS_EXECUTING, v1.CommandStatus.CS_COMPLETED}
+    for message in reported:
+        if message.status == v1.CommandStatus.CS_COMPLETED:
+            assert records[message.command_id].status == "COMPLETED"
 
 
 def test_earlier_engine_attributes_reach_their_side() -> None:

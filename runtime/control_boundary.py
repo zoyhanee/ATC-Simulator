@@ -7,7 +7,8 @@ once cleared, on its way to the simulator:
     console / agent command
       -> ControlInput (bus)                     encode: callsign, issuer, agent, decision, parameters
       -> core: decode, validate, authorize      (on the core's own flight data, phase 0-3c / 0-6b1)
-      -> flight clearance: ClearanceIssued (bus) -> sim.pilot.PseudoPilot flies it
+      -> core: record (COMMAND_EXECUTED)
+      -> flight clearance: ClearanceIssued (bus, with that event, phase 0-6c3c1) -> sim.pilot.PseudoPilot flies it
          (the simulator, after the core's state reaches it: sim.engine, phase 0-6c2)
          MCRC command (hand-off, MOA, identity, commit): applied to the operational state
       -> ControlResult (bus)
@@ -377,7 +378,7 @@ class ControlBoundary:
         return own
 
     def process(self, command) -> CommandResult:
-        """Validate and authorize (core); a flight clearance goes to the pseudo-pilot (simulator)."""
+        """Validate and authorize (core); a flight clearance goes out once recorded (issue_clearance)."""
         refused = self._refused.pop(id(command), None)
         if refused is not None:
             # a command the core cannot receive is rejected, never applied around the contract (phase 0-6b1, T10)
@@ -393,13 +394,24 @@ class ControlBoundary:
                 issued = getattr(self.world.operations, "issued_clearance", None)
                 if callable(issued):
                     issued(command.aircraft_id, message)
-                self.bus.publish(topics.CLEARANCE, v1.ClearanceIssued(
-                    stamp=self._stamp(), command_id=self.registry.peek_id(self.clock.tick), command=message))
+                # the pseudo-pilot gets it once the core recorded it (issue_clearance)
             else:
                 command.execute(self.world)
             return CommandResult(success=True, command=command)
         except Exception as exc:  # noqa: BLE001 - recorded like the legacy engine
             return CommandResult(success=False, command=command, error=str(exc))
+
+    def issue_clearance(self, command, command_id: str, executed_event: str) -> None:
+        """
+        A flight clearance the core recorded (COMMAND_EXECUTED `executed_event`)
+        goes to the simulator's pseudo-pilot (ClearanceIssued, phase 0-6c3c1:
+        the event id is the cause of the motion it brings).
+        """
+        entry = self._messages.get(id(command))
+        if entry is None or entry[1].body.discriminator not in FLIGHT_KINDS:
+            return
+        self.bus.publish(topics.CLEARANCE, v1.ClearanceIssued(
+            stamp=self._stamp(), command_id=command_id, command=entry[1], executed_event=executed_event))
 
     def settle(self, submitted, handled, result: CommandResult) -> None:
         """After the core recorded the command: reply (ControlResult), mirror ids onto the submitted object."""

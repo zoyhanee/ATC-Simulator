@@ -14,7 +14,7 @@ FIX = v1.FixRef(identifier="M10-HL", lat_deg=36.5, lon_deg=128.0, alt_ft=0.0)
 
 def clearance(body: v1.CommandBody, callsign: str = "FALCON A") -> v1.ClearanceIssued:
     return v1.ClearanceIssued(stamp=v1.Stamp(tick=5, time_s=5.0), command_id="5.c1",
-                              command=v1.Command(callsign=callsign, body=body))
+                              command=v1.Command(callsign=callsign, body=body), executed_event=None)
 
 
 def pilot_and_aircraft() -> tuple[PseudoPilot, Aircraft]:

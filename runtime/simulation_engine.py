@@ -65,12 +65,13 @@ class SimulationEngine:
     5. observation (sim plots -> core tracks) -> agents decide ->
        core: decisions; TimeSync PHASE_INPUT_COMPLETE
     6. core: commands (validate, authorize, record; a cleared flight
-       command is published as ClearanceIssued), scheduled events;
-       the core records superseded commands the sim reports
+       command is published as ClearanceIssued with its COMMAND_EXECUTED
+       event; one replacing the command on the same axis supersedes it,
+       which the core sees itself, phase 0-6c3c1), scheduled events
     7. the core's state and clearances go to the sim (hand-off 2 of the
        lockstep); sim: the pseudo-pilot flies the clearances, guidance
-       and dynamics, state-change events (the core numbers them); the core
-       records the command progress the sim reports
+       and dynamics, state-change events (the core numbers them) and the
+       clearances' progress (CommandProgress; the core records it)
     8. sim: loss of separation (ground truth; the core numbers its
        events); core: STCA
     9. core relationships; the core's state goes to the sim (hand-off
@@ -154,9 +155,6 @@ class SimulationEngine:
             self.bus = default_bus()
         self.core = CoreEngine(self.world, self.clock, self.bus)
         self.simulator = SimulatorEngine(self.world, self.scenario, self.bus)
-        # executed flight commands: the simulator follows the manoeuvre
-        # (state-change events, command completion)
-        self.core.on_command_executed = self.simulator.state_events.command_executed
         self.events = EventStream(self.bus)
         self.day_plan = DayPlanPublisher()
 
@@ -226,8 +224,6 @@ class SimulationEngine:
         # the core has this tick's inputs (coordination, plots, control inputs)
         self.events.time_sync(tick, now, v1.TickPhase.PHASE_INPUT_COMPLETE, "sim")
         self.core.process_commands()
-        # superseded flight commands (CANCELLED)
-        self.core.apply_command_progress(self.simulator.state_events.drain_progress())
         processed_events = self.core.process_events()
 
         # lockstep hand-off (phase 0-6c2): the core's state after this tick's commands
@@ -235,9 +231,8 @@ class SimulationEngine:
         self.simulator.fly_clearances()
         self.simulator.move(dt)
         self.simulator.record_state(tick, now)
+        # with EXECUTING / COMPLETED / CANCELLED of the clearances the aircraft follow
         self.core.take_from_simulator(v1.SimStep.SS_MOTION)
-        # EXECUTING / COMPLETED / CANCELLED of the commands the aircraft follow
-        self.core.apply_command_progress(self.simulator.state_events.drain_progress())
         conflicts = self.simulator.evaluate_separation(tick, now)
         self.core.take_from_simulator(v1.SimStep.SS_SEPARATION)
         # STCA (scenarios without flight plans: truth bridge T16, pairs in loss of separation get no alert)

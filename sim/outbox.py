@@ -5,9 +5,10 @@ docs/architecture/21_phase0_engine_split.md section 16.3, 0-6c3b2).
 
 The core numbers every event of a session, the simulator's too (decided
 2026-12-16). So the simulator sends an event without an id
-(topics.SIM_EVENTS) and every message it sends the core - an event or a
-Coordination - carries a `v1.SimOrder`: the step of the tick that sent
-it and a sequence number over both topics. The core takes a step's
+(topics.SIM_EVENTS) and every message it sends the core - an event, a
+Coordination or the progress of a clearance (CommandProgress, phase
+0-6c3c1) - carries a `v1.SimOrder`: the step of the tick that sent
+it and a sequence number over all three topics. The core takes a step's
 messages at that step of its own order and applies them by sequence
 number (runtime.simulator_link), so the ids "<tick>.<n>" are the ones
 they had while both sides were one object.
@@ -25,6 +26,9 @@ from contextlib import contextmanager
 from bus import topics, v1
 from runtime.event_stream import event_message
 from runtime.sim_event import SimEvent
+
+PROGRESS = {"EXECUTING": v1.CommandStatus.CS_EXECUTING, "COMPLETED": v1.CommandStatus.CS_COMPLETED,
+            "CANCELLED": v1.CommandStatus.CS_CANCELLED}
 
 
 class SimOutbox:
@@ -54,3 +58,9 @@ class SimOutbox:
         """A coordination message (its `order` is set here)."""
         message.order = self._order()
         self.bus.publish(topics.COORDINATION, message)
+
+    def progress(self, command_id: str, status: str, tick: int, time: float) -> None:
+        """How an aircraft follows a clearance: EXECUTING / COMPLETED / CANCELLED (runtime.state_events)."""
+        self.bus.publish(topics.COMMAND_PROGRESS, v1.CommandProgress(
+            stamp=v1.Stamp(tick=tick, time_s=time), command_id=command_id, status=PROGRESS[status],
+            order=self._order()))

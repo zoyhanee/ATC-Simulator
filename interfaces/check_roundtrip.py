@@ -21,7 +21,7 @@ from atc.v1 import (  # noqa: E402  (generated)
     StcaAlert, AiNote, InstructorPicture, LiveLevel, SimControl, SimControlKind, SimRunState, SimStatus,
     SimSetup, FlightEnded,
     TruthPair, TruthRoute,
-    SetIdentityParams, SystemTrackBatch, TurnDirection, SimOrder, SimStep,
+    SetIdentityParams, SystemTrackBatch, TurnDirection, SimOrder, SimStep, CommandProgress, CommandStatus,
 )
 
 S = Stamp(tick=1200, time_s=1200.0)
@@ -115,6 +115,8 @@ def samples() -> dict:
         "Event (sim)": Event(stamp=S, event_id="", kind="TURN_STARTED", category=EventCategory.EC_STATE_CHANGE,
                              source="", target="FALCON A", cause="1200.3", data_json='{"from_deg": 90.0}',
                              order=SimOrder(step=SimStep.SS_MOTION, seq=7)),
+        "CommandProgress": CommandProgress(stamp=S, command_id="1200.c2", status=CommandStatus.CS_COMPLETED,
+                                           order=SimOrder(step=SimStep.SS_MOTION, seq=8)),
         "SimControl": SimControl(request_id="console.7", kind=SimControlKind.SC_SET_WIND, speed=0,
                                  base_id="GANGNEUNG", runway="", wind_direction_deg=330.0, wind_speed_kt=12.0,
                                  enabled=False, traffic="", note_kind="", data_json=""),

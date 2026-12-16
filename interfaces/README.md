@@ -40,7 +40,8 @@
 | `atc_v1_command_state` | CommandState | 코어 → 화면·에이전트 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | command_id |
 | `atc_v1_control_input` | ControlInput | 화면·에이전트 → 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_control_result` | ControlResult | 코어 → 입력 측 | RELIABLE | VOLATILE | KEEP_ALL | — |
-| `atc_v1_clearance` | ClearanceIssued | 코어 → 시뮬레이터 (훈련 전용) | RELIABLE | VOLATILE | KEEP_ALL | — |
+| `atc_v1_clearance` | ClearanceIssued | 코어 → 시뮬레이터 (훈련 전용; `executed_event`는 그 지시를 기록한 이벤트) | RELIABLE | VOLATILE | KEEP_ALL | — |
+| `atc_v1_command_progress` | CommandProgress | 시뮬레이터 → 코어 (훈련 전용; 지시의 진행, `order`와 함께) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_sim_control` | SimControl | 콘솔(교관·훈련 진행) → 시뮬레이터 (훈련 전용) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_sim_status` | SimStatus | 시뮬레이터 → 콘솔 (훈련 전용) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 8 | host |
 | `atc_v1_sim_setup` | SimSetup | 시뮬레이터 → 콘솔 (세션 설정 JSON, 훈련 전용) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | host |
@@ -55,7 +56,7 @@
 
 ```text
 시뮬레이터                                     코어
-  ├─ PlotBatch / AdsbBatch / Coordination / Event(sim_events) (틱 N) ─▶
+  ├─ PlotBatch / AdsbBatch / Coordination / Event(sim_events) / CommandProgress (틱 N) ─▶
   ├─ TimeSync(N, PHASE_INPUT_COMPLETE) ─────────▶  틱 N 처리 (입력은 토픽마다 보낸 순서)
   │                                              ├─ SystemTrackBatch, FlightStrip, StcaAlert, Event ...
   │◀──────────── ClearanceIssued (틱 N 발령분) ──┤

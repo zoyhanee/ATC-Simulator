@@ -150,11 +150,12 @@ class PseudoPilot:
     def __init__(self, resolve):
         self.resolve = resolve
 
-    def apply(self, clearance: v1.ClearanceIssued) -> None:
+    def apply(self, clearance: v1.ClearanceIssued):
+        """Fly the clearance; the aircraft that flies it (None: none is flying under its callsign)."""
         command = clearance.command
         aircraft = self.resolve(command.callsign)
         if aircraft is None:
-            return
+            return None
         body = command.body
         kind = body.discriminator
         value = body.value
@@ -177,3 +178,4 @@ class PseudoPilot:
             resume_navigation(aircraft)
         else:
             raise ValueError(f"{kind} is not a flight clearance")
+        return aircraft

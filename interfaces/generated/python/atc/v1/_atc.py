@@ -699,6 +699,17 @@ class ClearanceIssued(idl.IdlStruct, typename="atc.v1.ClearanceIssued"):
     stamp: 'atc.v1.Stamp'
     command_id: 'atc.v1.Id'
     command: 'atc.v1.Command'
+    executed_event: Optional['atc.v1.Id']
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class CommandProgress(idl.IdlStruct, typename="atc.v1.CommandProgress"):
+    stamp: 'atc.v1.Stamp'
+    command_id: 'atc.v1.Id'
+    status: 'atc.v1.CommandStatus'
+    order: Optional['atc.v1.SimOrder']
 
 @annotate.final
 class SimControlKind(idl.IdlEnum, typename="atc.v1.SimControlKind", default="SC_PAUSE"):
