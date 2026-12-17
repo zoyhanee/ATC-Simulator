@@ -386,6 +386,42 @@ def test_events_and_tick_markers_on_the_bus() -> None:
     assert categories["DECISION_MADE"] == v1.EventCategory.EC_DECISION
 
 
+def test_a_gated_core_runs_the_same_session() -> None:
+    """
+    Phase 0-6c5s: a core that reads the simulator's messages only as the simulator's markers count them
+    (bus.gate, as a core in a process of its own) runs the same session: the markers count every message
+    the core reads, none of them comes late.
+    """
+
+    def run(gated: bool) -> list:
+        engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), gate_core=gated)
+        engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
+        assert (engine.core_gate is not None) == gated
+        logged = []
+        for _ in range(600):
+            step = engine.tick()
+            logged.extend((e.id, e.kind, json.dumps(e.data, default=str, sort_keys=True)) for e in step.events)
+            seen = step.observation.aircraft_states
+            logged.append(sorted((str(k), s.location.latitude, s.location.longitude) for k, s in seen.items()))
+        engine.close()
+        return logged
+
+    gated = run(True)
+    assert gated == run(False) and len(gated) > 600
+
+
+def test_a_reset_leaves_no_reader_of_the_old_session_at_the_gate() -> None:
+    """The old session's core stops reading on reset (its ADS-B receiver), so the gate does not wait for it."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), gate_core=True)
+    readers = {topic: len(found) for topic, found in engine.core_gate._readers.items()}
+    assert readers[topics.ADSB] == 1
+    for _ in range(2):
+        engine.tick()
+        engine.reset()
+        assert {topic: len(found) for topic, found in engine.core_gate._readers.items()} == readers
+    engine.close()
+
+
 def test_each_tick_marker_counts_what_its_side_published() -> None:
     """
     Phase 0-6c5m: every message the engine publishes during the ticks is

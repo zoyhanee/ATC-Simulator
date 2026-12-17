@@ -9,7 +9,7 @@ across topics). The parts of a side (the core's control boundary, STCA,
 flight data, the simulator's outbox, radar plots ...) publish on the bus
 directly; giving each side a CountingBus over the shared bus counts all
 of them without the parts knowing. Everything else (readers, dispose,
-clear ...) goes to the shared bus unchanged.
+clear ...) goes to the bus under it unchanged.
 
 Only topics without a key are counted: a keyed topic keeps the last
 sample per key, so a receiver could never get all of them
@@ -48,7 +48,7 @@ class CountingBus:
         return sent
 
     def __getattr__(self, name: str):
-        # reader, has_readers, dispose, clear, close ... of the shared bus (reads only: an attribute
+        # reader, has_readers, dispose, clear, close ... of the bus under it (reads only: an attribute
         # set on this view stays on it). Before `bus` is set (a copy being built) nothing is delegated.
         bus = self.__dict__.get("bus")
         if bus is None:

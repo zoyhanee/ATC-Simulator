@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import UUID
 
 from bus import default_bus, topics, v1
 from bus.counting import CountingBus
+from bus.gate import GatedBus
 from commands.base_command import BaseCommand
 from controller.base_controller import BaseController
 from controller.controller_runner import ControllerRunner
@@ -160,12 +162,18 @@ class SimulationEngine:
     # core shares the simulated world (truth bridges, runtime.core_engine.CoreEngine.reads_ground_truth)
     core_world: World | None = None
 
+    # the core reads the simulator's messages through a gate that hands out only what the simulator's markers
+    # counted (bus.gate, phase 0-6c5s), as a core in a process of its own must; off by default (the engine's
+    # tests publish simulator topics on the bus directly), on for the whole engine with ATC_GATE_CORE=1
+    gate_core: bool = field(default_factory=lambda: os.environ.get("ATC_GATE_CORE") == "1")
+
     # the two sides of a tick
     simulator: SimulatorEngine = field(init=False)
     core: CoreEngine = field(init=False)
     # each side's view of `bus`, counting what the side publishes for its next tick marker (0-6c5m)
     core_bus: CountingBus = field(init=False)
     sim_bus: CountingBus = field(init=False)
+    core_gate: GatedBus | None = field(default=None, init=False)     # with gate_core: the core's readers' gate
     # Event / TimeSync messages on the bus
     events: EventStream = field(init=False)
     day_plan: DayPlanPublisher = field(init=False)            # the session's day plan on the bus (0-4b3)
@@ -205,7 +213,8 @@ class SimulationEngine:
             self.bus = default_bus()
         if self.core_world is None:
             self.core_world = World() if getattr(self.scenario, "builds_session_plan", False) else self.world
-        self.core_bus, self.sim_bus = CountingBus(self.bus), CountingBus(self.bus)
+        self.core_gate = GatedBus(self.bus, topics.FROM_SIMULATOR) if self.gate_core else None
+        self.core_bus, self.sim_bus = CountingBus(self.core_gate or self.bus), CountingBus(self.bus)
         self.core = CoreEngine(self.core_world, self.clock, self.core_bus, route_lookup=self.route_lookup,
                                truth=self.world)
         self.simulator = SimulatorEngine(self.world, self.scenario, self.sim_bus, clock=self.clock)
@@ -280,7 +289,7 @@ class SimulationEngine:
         # the simulator's inputs of the tick, in the order of two processes (phase 0-6c5q): its
         # operations steps and its radar plots go before the core starts its tick
         truth = self._simulator_inputs(tick, now)
-        self.events.time_sync(tick, now, v1.TickPhase.PHASE_INPUT_COMPLETE, "sim", self.sim_bus.take_sent())
+        self._sim_marker(v1.TickPhase.PHASE_INPUT_COMPLETE)
 
         # the core's tick on those inputs up to its commands (phase 0-6c5r: the core's half, runtime.core_tick)
         self.core_tick.commands(self.observation_picture, getattr(self.observation_model, "name", "IDEAL"),
@@ -290,7 +299,7 @@ class SimulationEngine:
         # bridge T16), its relationships at a recorded checkpoint of this tick (0-6c5e), its state for the
         # simulator (phase 0-6c2) and flight data (0-6c5k), its events, and its part of the result (0-6c5f)
         conflicts = self.simulator.fly(dt, tick, now)
-        self.events.time_sync(tick, now, v1.TickPhase.PHASE_FLIGHT_DONE, "sim", self.sim_bus.take_sent())
+        self._sim_marker(v1.TickPhase.PHASE_FLIGHT_DONE)
         checkpoint = self._checkpoint_due()
         record = self.recorder is not None
         core_part, events = self.core_tick.end(conflicts, checkpoint, record)
@@ -432,8 +441,17 @@ class SimulationEngine:
 
     def _sim_sent_between(self) -> None:
         """The simulator's marker after what it sent between ticks (0-6c5p), stamped with the last tick ended."""
-        self.events.time_sync(self.clock.tick, self.clock.time, v1.TickPhase.PHASE_BETWEEN_TICKS, "sim",
-                              self.sim_bus.take_sent())
+        self._sim_marker(v1.TickPhase.PHASE_BETWEEN_TICKS)
+
+    def _sim_marker(self, phase: v1.TickPhase) -> None:
+        """
+        A marker of the simulator with its counts since its last one (0-6c5m); a gated core takes it
+        and is handed the messages it counts (phase 0-6c5s), as a core in a process of its own.
+        """
+        sent = self.sim_bus.take_sent()
+        self.events.time_sync(self.clock.tick, self.clock.time, phase, "sim", sent)
+        if self.core_gate is not None:
+            self.core_gate.admit(sent)
 
     def _core_took_between(self) -> None:
         """The core's marker after its answer between ticks (0-6c5p): the simulator goes on once it has it."""
@@ -591,6 +609,8 @@ class SimulationEngine:
             flight_data.withdraw(self.bus, keep=(topics.AERODROMES, topics.FLIGHT_ENDED))
         # undelivered messages of the old session go; the new session's readers start empty
         self.bus.clear()
+        if self.core_gate is not None:
+            self.core_gate.drop_held()      # and what the core's gate held of it
         # and the old session's counts: the next session's first markers count its own messages (0-6c5m)
         self.core_bus.take_sent()
         self.sim_bus.take_sent()
@@ -639,6 +659,8 @@ class SimulationEngine:
         self._end_session()
         self.world.clear()
         self.core_world.clear()
+        if self.operations is not None:
+            self.operations.close_readers()     # the old session's core stops reading (and its gated readers go)
         self.core_world.operations = None
 
         if self.scenario is not None:

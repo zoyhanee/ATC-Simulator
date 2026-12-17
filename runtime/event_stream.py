@@ -25,7 +25,9 @@ docs/architecture/21_phase0_engine_split.md).
   core has taken it and answered, phase 0-6c5p). Each carries its
   sender's messages per topic since that sender's last marker (the
   sides' bus.counting views, phase 0-6c5m). In one process the
-  coordinator still calls both sides, so nobody waits for the counts.
+  coordinator still calls both sides, so nobody waits for the counts,
+  except a gated core (gate_core, bus.gate, phase 0-6c5s), which waits
+  for the simulator's.
 """
 
 from __future__ import annotations

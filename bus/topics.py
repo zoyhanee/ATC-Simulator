@@ -104,3 +104,8 @@ SIM_CHANNEL = frozenset({SIM_CONTROL, SIM_STATUS, SIM_SETUP, INSTRUCTOR})
 # reads it, so that DDS TRANSIENT_LOCAL keeps the last for a console that joins later, even one
 # that joins a paused simulator (bus.dds.DdsBus.retain; otherwise writers skip what nobody reads)
 RETAINED = frozenset({SYSTEM_TRACKS, FLIGHT_STRIPS, MOA_BOARD, EVENTS})
+
+# the counted topics the simulator sends the core (its operations steps' messages, radar plots, live
+# ADS-B, flight progress): a core that takes the simulator's markers reads them through a gate that
+# hands out only what the markers counted (bus.gate, phase 0-6c5s)
+FROM_SIMULATOR = frozenset({PLOTS, ADSB, COORDINATION, FLIGHT_PLAN_FILED, SIM_EVENTS, COMMAND_PROGRESS})
