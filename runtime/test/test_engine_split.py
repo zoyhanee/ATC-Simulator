@@ -36,8 +36,8 @@ def imported(path: Path) -> set[str]:
 
 
 def test_each_side_imports_nothing_of_the_other() -> None:
-    # the core's engine, its half of a tick (0-6c5r) and the core driven by the markers (0-6c5t)
-    for name in ("core_engine.py", "core_tick.py", "core_side.py"):
+    # the core's engine, its half of a tick (0-6c5r), the core driven by the markers (0-6c5t) and its process (0-6c5u)
+    for name in ("core_engine.py", "core_tick.py", "core_side.py", "core_process.py"):
         core = imported(ROOT / "runtime" / name)
         assert not {m for m in core if m.split(".")[0] in {"sim", "scenario", "physics", "navigation", "scoring"}}
     simulator = imported(ROOT / "sim" / "engine.py")
@@ -445,6 +445,8 @@ def test_a_core_driven_by_the_markers_runs_the_same_session() -> None:
             logged.append(sorted((str(k), s.location.latitude, s.location.longitude) for k, s in seen.items()))
         if split:
             assert engine.core_side.session == engine._session_info
+            assert engine.core.clock is not engine.clock        # its own, set from the markers (0-6c5u)
+            assert engine.core.clock.tick == engine.clock.tick == 300
             assert engine.observation_picture is engine.core_side.picture is not engine.observation_model.picture
         engine.close()
         return logged
@@ -504,6 +506,34 @@ def test_a_marker_the_core_side_does_not_get_stops_the_tick() -> None:
     with pytest.raises(TimeoutError):
         engine.tick()
     engine.close()
+
+
+def test_a_core_process_opens_the_session_on_a_bus_of_its_own() -> None:
+    """
+    Phase 0-6c5u: a core built from a bus and the rebuild only (its own world and clock, no ground truth) opens
+    the session the simulator announces and answers the marker that closes it; it stops reading on close.
+    """
+    from runtime.core_process import CoreProcess
+    from runtime.event_stream import EventStream
+    from scenario.session_rebuild import session_plan
+
+    announcing = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    info = announcing._session_info
+    announcing.close()
+    bus = InProcessBus()
+    process = CoreProcess(bus, session_plan)
+    states, marks = bus.reader(topics.CORE_STATE), bus.reader(topics.TIME)
+    bus.publish(topics.SESSION, info)
+    EventStream(bus).time_sync(0, 0.0, v1.TickPhase.PHASE_BETWEEN_TICKS, "sim", [])
+    loops = iter(range(3))
+    process.run(stop=lambda: next(loops, None) is None)
+    assert process.side.session == info and process.world.operations.trainee_position == info.trainee_position
+    assert process.core.truth is None and not process.core.reads_ground_truth
+    assert [(m.sender, m.phase) for m in marks.take()] == [("sim", v1.TickPhase.PHASE_BETWEEN_TICKS),
+                                                           ("core", v1.TickPhase.PHASE_BETWEEN_TAKEN)]
+    assert [state.point for state in states.take()] == [v1.CoreStatePoint.CSP_START]
+    process.close()
+    assert not bus.has_readers(topics.SESSION) and not bus.has_readers(topics.PLOTS)
 
 
 def test_each_tick_marker_counts_what_its_side_published() -> None:

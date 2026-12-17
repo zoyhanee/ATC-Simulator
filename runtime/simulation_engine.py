@@ -15,6 +15,7 @@ from controller.controller_runner import ControllerRunner
 from knowledge.aircraft_state import AircraftState
 from runtime.clock import SimulationClock
 from runtime.core_engine import CoreEngine
+from runtime.core_process import CoreProcess
 from runtime.core_side import CoreSide
 from runtime.core_tick import CoreTick
 from runtime.event_stream import EventStream
@@ -76,7 +77,10 @@ class SimulationEngine:
     runtime.core_tick.CoreTick (phase 0-6c5r). With split_core a core
     side (runtime.core_side.CoreSide, phase 0-6c5t) runs them on the
     simulator's markers it reads on the bus, as a core in a process of
-    its own does, and opens the session on the marker after SessionInfo.
+    its own does, and opens the session on the marker after SessionInfo;
+    the core is built by runtime.core_process.CoreProcess, with a clock
+    of its own that takes each marker's tick and time (0-6c5u): step 1
+    advances the simulator's clock only.
 
     1. advance clock (dt = clock.delta_time seconds)
     2. sim: scenario update (spawns); its operations steps
@@ -133,6 +137,8 @@ class SimulationEngine:
     # the simulated world (ground truth): the aircraft, their state, what only it shows
     world: World
     scenario: BaseScenario | None = None
+    # the session clock the coordinator advances; with split_core the simulator's only (the core keeps its own,
+    # set from the simulator's markers, phase 0-6c5u)
     clock: SimulationClock = field(
         default_factory=SimulationClock,
     )
@@ -188,7 +194,9 @@ class SimulationEngine:
 
     # the core's half of each tick, with the agents inside the core and their observation (phase 0-6c5r)
     core_tick: CoreTick = field(init=False)
-    # with split_core: the core driven by the markers (it opens the session and holds its radar picture)
+    # with split_core: the core built as a process of its own would (0-6c5u), and its side driven by the markers
+    # (it opens the session and holds its radar picture)
+    core_process: CoreProcess | None = field(default=None, init=False)
     core_side: CoreSide | None = field(default=None, init=False)
 
     _session_info: Any = field(default=None, init=False, repr=False)   # withdrawn when the engine closes
@@ -223,19 +231,26 @@ class SimulationEngine:
             self.bus = default_bus()
         if self.core_world is None:
             self.core_world = World() if getattr(self.scenario, "builds_session_plan", False) else self.world
-        split = self.split_core and getattr(self.scenario, "builds_session_plan", False)
-        self.core_gate = GatedBus(self.bus, topics.FROM_SIMULATOR) if self.gate_core or split else None
-        self.core_bus, self.sim_bus = CountingBus(self.core_gate or self.bus), CountingBus(self.bus)
-        self.core = CoreEngine(self.core_world, self.clock, self.core_bus, route_lookup=self.route_lookup,
-                               truth=self.world)
-        self.simulator = SimulatorEngine(self.world, self.scenario, self.sim_bus, clock=self.clock)
-        self.events = EventStream(self.core_bus)        # the core's events and the tick markers
-        self.core_tick = CoreTick(self.core, self.core_bus, self.events)
-        if split:
+        self.sim_bus = CountingBus(self.bus)
+        if self.split_core and getattr(self.scenario, "builds_session_plan", False):
             from scenario.session_rebuild import session_plan
 
-            # (the core side imports no scenario code: whoever runs the core passes the rebuild in)
-            self.core_side = CoreSide(self.core_tick, self.core_gate, session_plan, self.bus)
+            # the core built as a process of its own would build it (phase 0-6c5u), with a clock of its own; the
+            # simulated world only for an STCA TRUTH comparison (one process). (The core's modules import no
+            # scenario code: whoever runs the core passes the rebuild in.)
+            process = CoreProcess(self.bus, session_plan, world=self.core_world, route_lookup=self.route_lookup,
+                                  clock=SimulationClock(tick_rate=self.clock.tick_rate), truth=self.world)
+            self.core_process = process
+            self.core_gate, self.core_bus, self.core = process.gate, process.bus, process.core
+            self.events, self.core_tick, self.core_side = process.events, process.core_tick, process.side
+        else:
+            self.core_gate = GatedBus(self.bus, topics.FROM_SIMULATOR) if self.gate_core else None
+            self.core_bus = CountingBus(self.core_gate or self.bus)
+            self.core = CoreEngine(self.core_world, self.clock, self.core_bus, route_lookup=self.route_lookup,
+                                   truth=self.world)
+            self.events = EventStream(self.core_bus)        # the core's events and the tick markers
+            self.core_tick = CoreTick(self.core, self.core_bus, self.events)
+        self.simulator = SimulatorEngine(self.world, self.scenario, self.sim_bus, clock=self.clock)
         self.day_plan = DayPlanPublisher()
 
         try:
@@ -692,11 +707,12 @@ class SimulationEngine:
             if callable(detach):
                 detach()
         operations = self.operations
-        if operations is not None:
-            operations.close_readers()
-        if self.core_side is not None:
-            self.core_side.close()
-        self.core.close()
+        if self.core_process is not None:
+            self.core_process.close()       # the same: its operations' readers, its side's, the core's
+        else:
+            if operations is not None:
+                operations.close_readers()
+            self.core.close()
         self.simulator.close()
 
     def reset(self) -> None:

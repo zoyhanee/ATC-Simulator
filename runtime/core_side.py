@@ -5,7 +5,7 @@ its own runs: it learns everything of the session from the bus.
 
 The core takes the simulator's markers (topics.TIME, sender "sim") in
 order, admits the messages each counts through its gate (bus.gate,
-phase 0-6c5s) and answers:
+phase 0-6c5s), sets its clock to the marker's tick and time and answers:
 
 * PHASE_BETWEEN_TICKS: a session announced since the last marker
   (SessionInfo) is opened - the plan rebuilt from the session's settings
@@ -14,14 +14,13 @@ phase 0-6c5s) and answers:
   CSP_START; otherwise it takes what was sent between ticks and answers
   with its state if it took something. Then PHASE_BETWEEN_TAKEN (user
   decision "틱 사이 왕복", phase 0-6c5p).
-* PHASE_INPUT_COMPLETE: the core's clock goes to the marker's tick and
-  it runs its tick up to the commands (CoreTick.commands, which ends
+* PHASE_INPUT_COMPLETE: the core runs its tick up to the commands (CoreTick.commands, which ends
   with PHASE_COMMANDS_DONE).
 * PHASE_FLIGHT_DONE: the end of its tick (CoreTick.end, which ends with
   PHASE_TICK_DONE).
 
-A marker it was handed but did not answer (a step that raised) is answered
-first the next time. The SessionInfo is keyed and not counted, so on DDS
+The markers after one whose step raised are answered first the next
+time (the one that raised is not answered again). The SessionInfo is keyed and not counted, so on DDS
 between two processes it may come after the PHASE_BETWEEN_TICKS that closes
 it (DDS keeps the order of one topic only): the core process's entry point
 is to see that the marker announces a session.
@@ -31,7 +30,7 @@ whoever runs the core passes it in, so this module imports nothing of the
 simulator, the scenarios, physics, navigation or scoring. In one process
 the coordinator pumps the core after each of the simulator's markers
 (SimulationEngine with split_core); what it still hands the core
-directly (the console's commands, the replay's inputs, the agents, the
+directly (runtime.core_process.CoreProcess builds the core; the console's commands, the replay's inputs, the agents, the
 recorder's checkpoints, the simulated losses of separation of an STCA
 TRUTH comparison) comes on the bus in a process of its own, or stays in
 one process (the TRUTH comparison).
