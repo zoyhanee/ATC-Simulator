@@ -1,0 +1,167 @@
+"""
+The core driven by the simulator's markers on the bus (phase 0-6c5t,
+docs/architecture/21_phase0_engine_split.md), as a core in a process of
+its own runs: it learns everything of the session from the bus.
+
+The core takes the simulator's markers (topics.TIME, sender "sim") in
+order, admits the messages each counts through its gate (bus.gate,
+phase 0-6c5s) and answers:
+
+* PHASE_BETWEEN_TICKS: a session announced since the last marker
+  (SessionInfo) is opened - the plan rebuilt from the session's settings
+  (user decision "코어가 설정으로 다시 만듦"), the radar picture built from
+  the session's site records - and the core answers with its state at
+  CSP_START; otherwise it takes what was sent between ticks and answers
+  with its state if it took something. Then PHASE_BETWEEN_TAKEN (user
+  decision "틱 사이 왕복", phase 0-6c5p).
+* PHASE_INPUT_COMPLETE: the core's clock goes to the marker's tick and
+  it runs its tick up to the commands (CoreTick.commands, which ends
+  with PHASE_COMMANDS_DONE).
+* PHASE_FLIGHT_DONE: the end of its tick (CoreTick.end, which ends with
+  PHASE_TICK_DONE).
+
+A marker it was handed but did not answer (a step that raised) is answered
+first the next time. The SessionInfo is keyed and not counted, so on DDS
+between two processes it may come after the PHASE_BETWEEN_TICKS that closes
+it (DDS keeps the order of one topic only): the core process's entry point
+is to see that the marker announces a session.
+
+`rebuild` makes the plan from a SessionInfo (scenario.session_rebuild.session_plan):
+whoever runs the core passes it in, so this module imports nothing of the
+simulator, the scenarios, physics, navigation or scoring. In one process
+the coordinator pumps the core after each of the simulator's markers
+(SimulationEngine with split_core); what it still hands the core
+directly (the console's commands, the replay's inputs, the agents, the
+recorder's checkpoints, the simulated losses of separation of an STCA
+TRUTH comparison) comes on the bus in a process of its own, or stays in
+one process (the TRUTH comparison).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from typing import Any
+
+from bus import topics, v1
+from bus.gate import GatedBus
+from bus.inproc import Disposed
+from runtime.core_tick import CoreTick
+from runtime.observation_model import RadarPicture
+
+BETWEEN_TICKS = v1.TickPhase.PHASE_BETWEEN_TICKS
+INPUT_COMPLETE = v1.TickPhase.PHASE_INPUT_COMPLETE
+FLIGHT_DONE = v1.TickPhase.PHASE_FLIGHT_DONE
+
+
+def session_picture(info: v1.SessionInfo) -> RadarPicture:
+    """
+    The core's radar picture of a session: its tracker built from the site records the
+    session's settings carry (the ones the simulator plots with), the default sites without.
+    """
+    from operations.radar_sites import load_radar_sites, sites_from_records
+
+    records = json.loads(info.config_json or "{}").get("radar_sites")
+    return RadarPicture(sites=sites_from_records(records) if records else load_radar_sites())
+
+
+class CoreSide:
+    """The core of a session, answering the simulator's markers it finds on the bus."""
+
+    def __init__(self, core_tick: CoreTick, gate: GatedBus, rebuild: Callable[[v1.SessionInfo], Any],
+                 shared_bus: Any) -> None:
+        self.tick = core_tick
+        self.core = core_tick.core
+        self.gate = gate
+        self.rebuild = rebuild
+        # the simulator's markers and its session, read on the shared bus (neither is counted)
+        self._time = shared_bus.reader(topics.TIME)
+        self._session = shared_bus.reader(topics.SESSION)
+        self.session: v1.SessionInfo | None = None
+        self.picture: RadarPicture | None = None
+        # the end of the tick: whether the recorder takes a checkpoint at a time, and records the tick;
+        # the core's part of the last tick's result and its events
+        self.checkpoint_due: Callable[[float], bool] | None = None
+        self.record = False
+        # one process only: the simulated losses of separation of the tick, read by a core that reads the
+        # ground truth (an STCA TRUTH comparison, bridge T16)
+        self.losses: list = []
+        self.last_end: tuple | None = None
+        self._pending: list = []     # markers taken and not answered yet (a step that raised)
+
+    def pump(self, expected: int = 0, timeout_s: float = 10.0) -> int:
+        """
+        Answer every marker of the simulator that came, in order; the number answered. With
+        `expected`, wait until that many were answered (a bus that delivers later, DDS) or the
+        timeout passed.
+        """
+        answered = self._answer()
+        deadline = time.monotonic() + timeout_s
+        while answered < expected:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"{answered} of the simulator's {expected} markers came in {timeout_s} s")
+            time.sleep(0.001)
+            answered += self._answer()
+        return answered
+
+    def _answer(self) -> int:
+        answered = 0
+        self._pending.extend(mark for mark in self._time.take() if mark.sender == "sim")
+        while self._pending:
+            mark = self._pending.pop(0)
+            self.gate.admit(mark.sent)
+            clock = self.core.clock
+            clock.tick, clock.time = mark.stamp.tick, mark.stamp.time_s
+            answered += 1
+            if mark.phase == BETWEEN_TICKS:
+                self._between_ticks()
+            elif mark.phase == INPUT_COMPLETE:
+                self.tick.commands(self.picture, self.model)
+            elif mark.phase == FLIGHT_DONE:
+                checkpoint = self.checkpoint_due is not None and bool(self.checkpoint_due(clock.time))
+                losses = self.losses if self.core.reads_ground_truth else []
+                self.last_end = self.tick.end(losses, checkpoint, self.record)
+        return answered
+
+    @property
+    def model(self) -> str:
+        """The observation model's name the session announced."""
+        return self.session.observation_model if self.session is not None else "IDEAL"
+
+    def _between_ticks(self) -> None:
+        """
+        A session announced since the last marker is opened and answered at CSP_START; otherwise
+        the core takes what was sent between ticks (a message it refuses raises after its answer,
+        CoreEngine.take_between_ticks). Its marker goes either way.
+        """
+        announced = [info for info in self._session.take() if not isinstance(info, Disposed)]
+        core = self.core
+        try:
+            if announced:
+                self._open(announced[-1])
+                core.send_state(v1.CoreStatePoint.CSP_START)
+            else:
+                core.take_between_ticks()
+        finally:
+            clock = core.clock
+            self.tick.events.time_sync(clock.tick, clock.time, v1.TickPhase.PHASE_BETWEEN_TAKEN, "core",
+                                       self.tick.bus.take_sent())
+
+    def _open(self, info: v1.SessionInfo) -> None:
+        """The session's operations from its rebuilt plan, and the radar picture on the core's bus."""
+        self.session = info
+        self.core.open_session(self.rebuild(info))
+        if self.picture is not None:
+            self.picture.detach_bus()
+        self.picture = session_picture(info)
+        self.picture.attach_bus(self.tick.bus)
+        operations = self.core.world.operations
+        self.picture.set_flight_data(operations.ssr.by_code, operations.aircraft_id_for, operations.flight_store.get,
+                                     operations.flight_ended, operations.adsb.flight_of, operations.callsign_for)
+
+    def close(self) -> None:
+        if self.picture is not None:
+            self.picture.detach_bus()
+        self._time.close()
+        self._session.close()

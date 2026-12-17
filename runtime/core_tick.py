@@ -17,8 +17,9 @@ marker before it has come (bus.lockstep):
   PHASE_TICK_DONE.
 
 The one-process engine (runtime.simulation_engine.SimulationEngine) calls
-both halves between the simulator's; a core in a process of its own is to
-call them on the simulator's markers. Like the core engine, this module imports
+both halves between the simulator's; a core driven by the simulator's
+markers on the bus (runtime.core_side.CoreSide, phase 0-6c5t) calls them
+on those markers, as a core in a process of its own does. Like the core engine, this module imports
 nothing of the simulator, the scenarios, physics, navigation or scoring.
 """
 

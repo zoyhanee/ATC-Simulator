@@ -235,7 +235,7 @@ SimulationEngine (조정자: 틱 순서 고정, 예전 속성 이름은 양쪽�
 * `SimulationEngine`은 조정자다. 틱마다 양쪽 단계를 예전과 같은 순서로 부르므로 이벤트 순서와 id가 그대로다(0-6c5q부터는 두 프로세스의 순서로 부르며, 이벤트 순서와 id는 그대로다). 예전 속성 이름(`command_queue`, `stca_hold_s`, `scoring_enabled`, `last_conflicts` 등)은 담당 쪽 속성으로 위임한다(읽기·쓰기). 그래서 화면·도구·시험은 바뀌지 않았다.
 * `CoreEngine`은 시뮬레이터 패키지(`sim`, `scenario`, `physics`, `navigation`, `scoring`)를, `SimulatorEngine`은 코어 쪽(`commands`, `core`, `runtime.core_engine`)을 import하지 않는다(`runtime/test/test_engine_split.py`).
 * **이벤트 id 일원화**: id(`"<틱>.<n>"`)는 `World.emit` 한 곳에서 틱마다 하나의 번호로 붙는다. 시뮬레이터 이벤트(분리 상실, 상태 변화)와 코어 이벤트가 일어난 순서대로 번호를 받는다. `EventStream`은 틱 끝에 그 이벤트를 세션 로그와 같은 id로 `Event`(`atc_v1_events`) 메시지로 낸다(구독자가 있을 때만 만든다). 프로세스를 나누는 F에서는 시뮬레이터 이벤트도 코어가 번호를 붙이도록 코어로 보낸다. 0-6c3b2에서 이렇게 바꿨다(사용자 결정 2026-12-16 "코어가 번호", 16.3).
-* **TimeSync**: 관측·에이전트 결정까지 끝나면(0-6c5q부터는 시뮬레이터의 운영 단계와 플롯 뒤, 코어가 틱을 시작하기 전) `PHASE_INPUT_COMPLETE`(sender `sim`), 틱 끝에 `PHASE_TICK_DONE`(sender `core`). 0-6c5l부터 명령 처리 뒤 `PHASE_COMMANDS_DONE`(core), 비행 단계 뒤 `PHASE_FLIGHT_DONE`(sim)도 낸다. 0-6c5m부터 표시마다 보낸 쪽이 지난 표시 뒤 보낸 키 없는 토픽 메시지 수를 싣지만, 한 프로세스에서는 아무도 기다리지 않는다(0-6c5s부터 `gate_core`이면 코어가 시뮬레이터 표시의 수를 기다린다). 0-6c5p부터 틱 사이 왕복의 `PHASE_BETWEEN_TICKS`(sim)·`PHASE_BETWEEN_TAKEN`(core)도 낸다. F에서 lockstep 신호가 된다.
+* **TimeSync**: 관측·에이전트 결정까지 끝나면(0-6c5q부터는 시뮬레이터의 운영 단계와 플롯 뒤, 코어가 틱을 시작하기 전) `PHASE_INPUT_COMPLETE`(sender `sim`), 틱 끝에 `PHASE_TICK_DONE`(sender `core`). 0-6c5l부터 명령 처리 뒤 `PHASE_COMMANDS_DONE`(core), 비행 단계 뒤 `PHASE_FLIGHT_DONE`(sim)도 낸다. 0-6c5m부터 표시마다 보낸 쪽이 지난 표시 뒤 보낸 키 없는 토픽 메시지 수를 싣지만, 한 프로세스에서는 아무도 기다리지 않는다(0-6c5s부터 `gate_core`이면 코어가 시뮬레이터 표시의 수를 기다리고, 0-6c5t부터 `split_core`이면 코어 쪽이 버스의 표시를 읽어 답한다). 0-6c5p부터 틱 사이 왕복의 `PHASE_BETWEEN_TICKS`(sim)·`PHASE_BETWEEN_TAKEN`(core)도 낸다. F에서 lockstep 신호가 된다.
 * 아직 남은 직접 연결(F에서 메시지로):
   * `CoreEngine.on_command_executed` → `SimulatorEngine.state_events.command_executed`: 실행된 비행 명령을 시뮬레이터가 따라가며 상태 변화·명령 완료 이벤트의 원인으로 잇는다. F에서는 `ClearanceIssued.command_id`로 잇는다. **0-6b3a**: 이제 기록 대신 `command_id`만 넘긴다. **0-6c3c1 제거**: 시뮬레이터는 지시(`ClearanceIssued.executed_event`)로 잇고, 명령 대체는 코어가 낸다.
   * `SimulatorEngine.state_events.drain_progress` → `CoreEngine.apply_command_progress`: 조정자가 틱마다 두 번(명령 처리 뒤, 상태 기록 뒤) 시뮬레이터의 명령 진행 보고를 코어 기록에 넘긴다(0-6b3a). **0-6c3c1 제거**: `CommandProgress` 메시지로.
@@ -882,7 +882,7 @@ python -m tools.golden_check compare --tolerant <기준선 폴더> /tmp/golden_a
 * **함께 쓰는 객체**: `World`(코어: 운영·목록·관계·이벤트, 시뮬레이터: 항공기·상태·실제값 관계), 관측 모델 객체(플롯 생성기와 추적기), 시계(조정자만 돌림), 시나리오 초기화(코어 `Operations`와 시뮬레이터 몫을 함께 만듦), 녹화기(두 부분을 바로 합침)를 쪽마다 하나씩으로. `World`와 시나리오 초기화는 **0-6c5b에서**, 관측 모델은 **0-6c5c에서 구현**(아래).
 * **세션 시작·재설정·끝과 틱 사이 입력**: 시작 때의 왕복, 정지 중 교관 입력(둘 다 틱 사이 왕복, **0-6c5p에서 구현**), `bus.clear()`(프로세스 안에서만), 세션 끝 판정.
 * **lockstep**: 지금 한 틱에 코어 → 시뮬레이터 전달이 세 번(`CSP_OPERATIONS`, `CSP_COMMANDS`와 허가, `CSP_TICK_END`와 이벤트)이다. `CSP_OPERATIONS`는 틱 사이 입력 뒤에만 바뀐다(WAO1 1500틱에 한 번). 표시(`TickPhase`)는 둘뿐이고, 부품들이 버스에 직접 내므로 lockstep이 세지 못한다. 버스 앞에 세는 층을 두고 틱 중간 표시를 더한다. 틱 중간 표시는 **0-6c5l에서 더했고**, 세는 층과 네 표시의 수는 **0-6c5m에서 구현했다**. 틱마다의 `CSP_OPERATIONS`는 **0-6c5d에서 없앴다**(아래).
-* **조정자를 쪽마다의 호출로**: 틱의 운영 단계를 쪽마다 한 번에 부른다(**0-6c5i에서 구현**), 비행 단계도(**0-6c5j에서 구현**), 틱 끝 단계도(**0-6c5k에서 구현**). 틱 순서를 두 프로세스의 순서로(**0-6c5q에서 구현**). 코어의 틱 두 몫을 조정자 밖으로(**0-6c5r에서 구현**). 표시가 센 만큼만 코어에 내주는 문(**0-6c5s에서 구현**).
+* **조정자를 쪽마다의 호출로**: 틱의 운영 단계를 쪽마다 한 번에 부른다(**0-6c5i에서 구현**), 비행 단계도(**0-6c5j에서 구현**), 틱 끝 단계도(**0-6c5k에서 구현**). 틱 순서를 두 프로세스의 순서로(**0-6c5q에서 구현**). 코어의 틱 두 몫을 조정자 밖으로(**0-6c5r에서 구현**). 표시가 센 만큼만 코어에 내주는 문(**0-6c5s에서 구현**). 버스의 표시로 도는 코어 쪽(**0-6c5t에서 구현**).
 * **마지막 조각**: 코어 프로세스 진입점(세션 계획은 `SessionInfo`로 다시 만듦, **0-6c5o에서 구현**; 리플레이면 코어 쪽 피드 `CoreInputFeed`를 함께 돌림, 0-6c5n), 시뮬레이터가 틱을 몰고, 쪽마다 녹화 부분을 남겨 `recording.merge`로 합친 뒤 골든과 비교한다.
 
 #### 0-6c5a: 세션의 코어는 실제값을 받지 않는다 (구현과 검증, 2026-12-16, 클라우드 VM)
@@ -1016,7 +1016,7 @@ python -m tools.golden_check compare --tolerant <기준선 폴더> /tmp/golden_a
 
 * **문제**: 코어 쪽 틱 진행(운영 단계, 근무·입력, 관측과 에이전트, 명령, `PHASE_COMMANDS_DONE`; 비행 접수, STCA, 틱 끝, 이벤트, 코어 몫의 결과, `PHASE_TICK_DONE`)이 한 프로세스 조정자(`SimulationEngine.tick`) 안에 있었다. 코어 프로세스는 `SimulationEngine` 없이 이 진행을 돌려야 한다.
 * **구현**: `runtime/core_tick.py`의 `CoreTick`이 코어의 두 몫을 맡는다. `commands(picture, model, truth, scenario)`는 `PHASE_INPUT_COMPLETE` 뒤의 몫, `end(losses, checkpoint, record)`는 `PHASE_FLIGHT_DONE` 뒤의 몫이다. 코어 안 에이전트(`RuleBasedWAO`, 사용자 결정 "코어 프로세스 안")와 그 실행기, 지난 틱의 관측도 `CoreTick`이 가진다. 조정자는 두 몫을 시뮬레이터의 몫 사이에서 부르고, `last_observation`과 `controller_runner`는 `CoreTick`의 것을 그대로 보여 준다.
-* **분리 규칙**: `core_tick.py`도 `core_engine.py`처럼 시뮬레이터, 시나리오, 물리, 항법, 점수를 가져오지 않는다(시험이 본다). 관측 모델의 코어 쪽 반쪽(`RadarPicture`)과 실제값·시나리오는 아직 조정자가 넘긴다. 실제값과 시나리오는 비행계획 없는 실행(한 프로세스)에서만 읽는다.
+* **분리 규칙**: `core_tick.py`도 `core_engine.py`처럼 시뮬레이터, 시나리오, 물리, 항법, 점수를 가져오지 않는다(시험이 본다). 관측 모델의 코어 쪽 반쪽(`RadarPicture`)과 실제값·시나리오는 아직 조정자가 넘긴다. 실제값과 시나리오는 비행계획 없는 실행(한 프로세스)에서만 읽는다. 0-6c5t의 코어 쪽(`split_core`)은 자기 그림을 스스로 만들고 실제값·시나리오를 받지 않는다.
 * **검증**: 골든 10개 경우가 기준(e44)과 모두 같다(e89, 검토 반영 뒤 e90). 전체 시험 764건 통과, DDS 버스 시험 195건 통과. `core_tick.py`가 시뮬레이터 쪽을 가져오지 않는지는 `test_each_side_imports_nothing_of_the_other`가 본다.
 
 #### 0-6c5s: 표시가 센 만큼만 코어에 내주는 문 (구현과 검증, 2026-12-17, 클라우드 VM)
@@ -1025,3 +1025,17 @@ python -m tools.golden_check compare --tolerant <기준선 폴더> /tmp/golden_a
 * **구현**: `bus/gate.py`의 `GatedBus`는 받는 쪽의 버스 보기다. 문을 건 토픽(`topics.FROM_SIMULATOR`: 플롯, ADS-B, 협조, 비행계획, 시뮬레이터 이벤트, 지시 진행)의 읽개는 지금까지 표시가 들여보낸 메시지만 내준다. 받는 쪽이 상대 표시를 받아 `admit(sent)`를 부르면, 문은 각 읽개가 그 수만큼 더 받을 때까지 기다린 뒤 내준다. 먼저 온 메시지는 다음 표시까지 붙잡는다. 다른 토픽(콘솔의 제어 입력 등)과 보내기는 그대로 공유 버스로 간다. 세션이 끝나면 붙잡은 것도 버린다(`drop_held`). 문의 읽개는 상대가 다음 표시로 셀 메시지를 보내기 전에 있어야 하므로, 코어는 표시 바로 뒤에 읽개를 만든다. 재설정하면 지난 세션 코어의 ADS-B 읽개를 닫아, 문이 그 읽개를 기다리지 않는다(전에는 닫지 않아 읽개가 재설정마다 하나씩 남았다).
 * **한 프로세스에서 켜기**: `SimulationEngine(gate_core=True)` 또는 `ATC_GATE_CORE=1`이면 코어가 문을 거쳐 읽고, 조정자는 시뮬레이터의 세 표시(`PHASE_INPUT_COMPLETE`, `PHASE_FLIGHT_DONE`, `PHASE_BETWEEN_TICKS`)마다 그 수로 문을 연다. 표시의 수가 코어가 읽는 메시지를 하나라도 빼먹으면 결과가 달라지므로, 이 모드가 수 세기 전체를 시험한다. 기본은 끔이다. 엔진 시험 몇 개가 시뮬레이터 토픽을 버스에 직접 보내기 때문이다.
 * **검증**: 문을 켠 골든 10개 경우가 기준(e44)과 모두 같다(e91). 문을 켠 전체 시험은 751건 통과, 13건 실패였다. 13건은 모두 시험이 시뮬레이터 토픽(ADS-B, 비행계획)을 표시 없이 버스에 직접 보내거나 코어 버스가 공유 버스 바로 위라고 보는 시험이다. 문을 끈 골든도 같다(e92, 검토 반영 뒤 e93). 문을 끈 전체 시험 771건 통과, DDS 버스 시험 202건 통과. 새 시험은 문을 켠 세션과 끈 세션의 600틱 결과가 같은지, 재설정 뒤 문에 지난 세션의 읽개가 남지 않는지, 문의 읽개가 들여보낸 것만 내주는지를 본다.
+
+#### 0-6c5t: 버스의 표시로 도는 코어 쪽 (구현과 검증, 2026-12-17, 클라우드 VM)
+
+* **문제**: 0-6c5r의 `CoreTick`과 0-6c5s의 문은 따로 도는 코어가 쓸 부품이지만, 그것을 부르는 것은 여전히 조정자였다. 조정자가 코어에게 세션 계획을 건네고(다시 만든 계획), 관측 모델의 코어 쪽 반쪽을 건네고, 시뮬레이터 표시 뒤에 코어의 몫을 직접 불렀다. 따로 도는 코어는 이 모두를 버스에서 알아야 한다.
+* **구현**: `runtime/core_side.py`의 `CoreSide`가 공유 버스에서 시뮬레이터의 표시(`atc_v1_time`, 보낸 쪽 `sim`)와 `SessionInfo`를 읽는다. 표시를 받으면 그 수만큼 문을 열고(`admit`), 시계를 표시의 틱·시각으로 맞춘 뒤 답한다.
+  * `PHASE_BETWEEN_TICKS`: 그 사이 알린 `SessionInfo`가 있으면 세션을 연다. 계획은 넘겨받은 `rebuild`(`scenario.session_rebuild.session_plan`)로 다시 만들고(사용자 결정 "코어가 설정으로 다시 만듦"), 레이더 그림(`RadarPicture`)은 세션 설정의 레이더 사이트 기록(`config_json`의 `radar_sites`, 없으면 기본 사이트)으로 스스로 만들어 코어 버스에 붙이고 비행 자료를 준다. 그리고 `CSP_START`로 답한다. 알린 세션이 없으면 틱 사이 메시지를 받는다. 어느 쪽이든 `PHASE_BETWEEN_TAKEN`을 낸다(사용자 결정 "틱 사이 왕복").
+  * `PHASE_INPUT_COMPLETE`: `CoreTick.commands`(끝에 `PHASE_COMMANDS_DONE`).
+  * `PHASE_FLIGHT_DONE`: `CoreTick.end`(끝에 `PHASE_TICK_DONE`).
+  * 답하다 실패한 표시 뒤의 표시는 버리지 않고 다음에 먼저 답한다. 기다리는 표시가 시간 안에 오지 않으면 `TimeoutError`를 낸다(조정자가 다른 틱의 코어 결과를 합치지 않도록).
+* **분리 규칙**: `core_side.py`도 시뮬레이터, 시나리오, 물리, 항법, 점수를 가져오지 않는다(시험이 본다). 다시 만들기는 코어를 돌리는 쪽이 넘긴다.
+* **한 프로세스에서 켜기**: `SimulationEngine(split_core=True)` 또는 `ATC_SPLIT_CORE=1`. 세션 계획을 만드는 시나리오에서만 켜지고, 문(0-6c5s)도 함께 켠다. 조정자는 시뮬레이터 표시마다 코어 쪽을 한 번 돌리고(`pump`), 세션을 열거나 `CSP_START`·`PHASE_BETWEEN_TAKEN`을 내지 않으며, 레이더 그림은 코어 쪽 것을 보여 준다(`observation_picture`; 시나리오 관측 모델의 그림은 쓰지 않음). 기본은 끔이다. 관측 모델의 그림이나 문이 없음을 보는 시험이 있기 때문이다.
+* **아직 조정자가 직접 넘기는 것**: 코어 안 에이전트(`set_controllers`), 콘솔의 명령, 리플레이의 코어 입력(0-6c5n), 기록기의 검사점 여부와 기록 여부, STCA 실제값 비교(TRUTH)의 분리 상실(한 프로세스 전용, 브리지 T16), 비행장 상태 발행과 리플레이의 관계 갱신. 이것들은 코어 프로세스 진입점과 함께 버스로 옮기거나 한 프로세스에 남긴다.
+* **알려진 한계**: `SessionInfo`는 키 있는 토픽이라 세지 않는다. DDS는 한 토픽의 순서만 지키므로, 두 프로세스에서는 그것을 닫는 `PHASE_BETWEEN_TICKS`보다 늦게 올 수 있다. 진입점에서 표시가 세션 알림을 함께 말하게 한다. 한 프로세스의 DDS는 보낼 때 바로 전하므로 문제없다.
+* **검증**: 코어 쪽을 켠 골든 10개 경우가 기준(e44)과 모두 같다(e94, 검토 반영 뒤 e96). 끈 골든도 같다(e95, e97). 끈 전체 시험 775건 통과(2건 건너뜀), DDS 버스 시험 206건 통과. 켠 전체 시험은 745건 통과, 30건 실패였다. 30건은 모두 켠 모드에서 예상되는 것이다: 시험이 시뮬레이터 토픽을 표시 없이 버스에 직접 보냄(13건, 0-6c5s의 문과 같음), 시험이 엔진의 관측 모델을 바꿔 끼우거나 그 추적기를 읽음(14건, 코어 쪽은 자기 그림을 씀), 문이 없음·모델의 그림을 보는 엔진 분리 시험(3건). 새 시험은 코어 쪽을 켠 세션과 끈 세션의 600틱 결과가 재설정을 끼고도 같은지, 코어 쪽이 시뮬레이터 표시마다 한 번씩 차례로 답하는지, STCA 실제값 비교에서만 분리 상실을 받는지, 오지 않는 표시가 틱을 멈추는지를 본다.

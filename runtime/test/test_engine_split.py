@@ -36,7 +36,8 @@ def imported(path: Path) -> set[str]:
 
 
 def test_each_side_imports_nothing_of_the_other() -> None:
-    for name in ("core_engine.py", "core_tick.py"):      # the core's engine and its half of a tick (0-6c5r)
+    # the core's engine, its half of a tick (0-6c5r) and the core driven by the markers (0-6c5t)
+    for name in ("core_engine.py", "core_tick.py", "core_side.py"):
         core = imported(ROOT / "runtime" / name)
         assert not {m for m in core if m.split(".")[0] in {"sim", "scenario", "physics", "navigation", "scoring"}}
     simulator = imported(ROOT / "sim" / "engine.py")
@@ -419,6 +420,89 @@ def test_a_reset_leaves_no_reader_of_the_old_session_at_the_gate() -> None:
         engine.tick()
         engine.reset()
         assert {topic: len(found) for topic, found in engine.core_gate._readers.items()} == readers
+    engine.close()
+
+
+def test_a_core_driven_by_the_markers_runs_the_same_session() -> None:
+    """
+    Phase 0-6c5t: a core that learns the session from the bus (its SessionInfo, rebuilt from the settings) and
+    runs each part of its tick on the simulator's markers (runtime.core_side, as a core in a process of its own
+    does) runs the same session as the core the coordinator calls, with a radar picture of its own.
+    """
+
+    def run(split: bool) -> list:
+        engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), split_core=split, gate_core=split)
+        engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
+        assert (engine.core_side is not None) == split and (engine.core_gate is not None) == split
+        logged = []
+        for tick in range(600):
+            if tick == 300:
+                engine.reset()      # the session again: the core side opens it again on its marker
+                engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
+            step = engine.tick()
+            logged.extend((e.id, e.kind, json.dumps(e.data, default=str, sort_keys=True)) for e in step.events)
+            seen = step.observation.aircraft_states
+            logged.append(sorted((str(k), s.location.latitude, s.location.longitude) for k, s in seen.items()))
+        if split:
+            assert engine.core_side.session == engine._session_info
+            assert engine.observation_picture is engine.core_side.picture is not engine.observation_model.picture
+        engine.close()
+        return logged
+
+    split = run(True)
+    assert split == run(False) and len(split) > 600
+
+
+def test_a_core_side_answers_each_marker_once() -> None:
+    """
+    Phase 0-6c5t: the core side answers each of the simulator's markers it reads on the bus with its own
+    (BETWEEN_TICKS -> BETWEEN_TAKEN, INPUT_COMPLETE -> COMMANDS_DONE, FLIGHT_DONE -> TICK_DONE), in order.
+    """
+    bus = InProcessBus()
+    marks = bus.reader(topics.TIME)
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus, split_core=True)
+    for _ in range(2):
+        engine.tick()
+    engine.take_between_ticks()
+    phases = [(m.sender, m.phase) for m in marks.take()]
+    p = v1.TickPhase
+    between = [("sim", p.PHASE_BETWEEN_TICKS), ("core", p.PHASE_BETWEEN_TAKEN)]
+    tick = [("sim", p.PHASE_INPUT_COMPLETE), ("core", p.PHASE_COMMANDS_DONE),
+            ("sim", p.PHASE_FLIGHT_DONE), ("core", p.PHASE_TICK_DONE)]
+    # the session's start (its SessionInfo, then the simulator's operations placed), two ticks, a round trip
+    assert phases == between * 2 + tick * 2 + between
+    assert engine.core_side.pump() == 0     # nothing left to answer
+    engine.close()
+
+
+def test_a_core_side_gets_the_truth_losses_only_in_a_truth_comparison() -> None:
+    """
+    Phase 0-6c5t: in one process the coordinator hands a core side the tick's simulated losses before the
+    simulator's FLIGHT_DONE; the core reads them only in an STCA TRUTH comparison (bridge T16), as before.
+    """
+    for source, given in (("OBSERVED", 0), ("TRUTH", 1)):
+        engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), split_core=True)
+        engine.core.stca_source = source
+        truth = [SimpleNamespace(first_aircraft_id=None, second_aircraft_id=None)]
+        engine.simulator.evaluate_separation = lambda tick, now, truth=truth: truth     # a loss in the ground truth
+        losses = []
+        predict = engine.core.predict_conflicts
+        engine.core.predict_conflicts = lambda observation, g, predict=predict, losses=losses: (
+            losses.append(len(g)), predict(observation, g))[1]
+        for _ in range(3):
+            engine.tick()
+        assert losses == [given] * 3
+        engine.close()
+
+
+def test_a_marker_the_core_side_does_not_get_stops_the_tick() -> None:
+    """Phase 0-6c5t: the coordinator never joins another tick's core result (a marker that does not come)."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), split_core=True)
+    engine.tick()
+    pump = engine.core_side.pump
+    engine.core_side.pump = lambda expected=0: pump(expected=expected + 1, timeout_s=0.05)
+    with pytest.raises(TimeoutError):
+        engine.tick()
     engine.close()
 
 
