@@ -365,6 +365,36 @@ def test_the_instructors_ai_setting_reaches_the_cores_agents_in_a_round_trip(spl
     engine.close()
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_the_core_sends_its_agents_notes_when_they_change(split: bool) -> None:
+    """
+    Phase 0-6c5z (user decision "코어가 따로 보냄"): the agents' last reason per flight, also of a decision that
+    gave no command, goes to the simulator as AiNotes, all of them and only in a tick they changed, counted by
+    the core's PHASE_COMMANDS_DONE; the simulator keeps the last one it took and drops it on a reset.
+    """
+
+    bus = _LoggedBus()
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus, split_core=split,
+                              gate_core=split)
+    agent = RuleBasedWAO(engine.operations.airspace, "WAO1")
+    engine.set_controllers([agent])
+    sent = 0
+    for _ in range(600):
+        bus.log.clear()
+        engine.tick()
+        notes = [m for topic, m in bus.log if topic == topics.AI_NOTES]
+        counted = [{entry.topic: entry.count for entry in m.sent}.get(topics.AI_NOTES, 0)
+                   for topic, m in bus.log if topic == topics.TIME and m.phase == v1.TickPhase.PHASE_COMMANDS_DONE]
+        assert counted == [len(notes)] and len(notes) <= 1
+        sent += len(notes)
+        expected = [(str(c)[:16], str(t)[:256]) for c, t in agent.rationale.items()]
+        assert [(n.callsign, n.rationale) for n in engine.simulator.ai_notes] == expected
+    assert 0 < sent < 600
+    engine.reset()
+    assert engine.simulator.ai_notes == []
+    engine.close()
+
+
 def test_an_engine_without_a_session_sends_nothing_between_ticks() -> None:
     """No flight plans (one process only): no SessionInfo, no round trip at the start."""
     bus = _LoggedBus()

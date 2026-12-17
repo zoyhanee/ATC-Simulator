@@ -22,7 +22,7 @@ from atc.v1 import (  # noqa: E402  (generated)
     SimSetup, FlightEnded,
     TruthPair, TruthRoute,
     SetIdentityParams, SystemTrackBatch, TurnDirection, SimOrder, SimStep, CommandProgress, CommandStatus,
-    TimeSync, TickPhase, TopicCount, ClockMode, AiSetting,
+    TimeSync, TickPhase, TopicCount, ClockMode, AiSetting, AiNotes,
     CoreSnapshot, CoreStatePoint, HandoffRef, SortieRef, CallsignRef, RunwayRef, CatalogFlight, CatalogLink, StcaPair,
 )
 
@@ -136,6 +136,7 @@ def samples() -> dict:
                                            phase="ENROUTE", aircraft_id=A)],
             catalog_links=[CatalogLink(aircraft_id=A, entity_id="Flight:FALCON A")]),
         "AiSetting": AiSetting(stamp=S, enabled=False),
+        "AiNotes": AiNotes(stamp=S, notes=[AiNote(callsign="FALCON A", rationale="MOA 1 busy: holding at HOLD1")]),
         "SimControl": SimControl(request_id="console.7", kind=SimControlKind.SC_SET_WIND, speed=0,
                                  base_id="GANGNEUNG", runway="", wind_direction_deg=330.0, wind_speed_kt=12.0,
                                  enabled=False, traffic="", note_kind="", data_json=""),

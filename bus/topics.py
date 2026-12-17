@@ -34,6 +34,8 @@ COMMAND_PROGRESS = "atc_v1_command_progress"
 CORE_STATE = "atc_v1_core_state"
 # the instructor's AI on/off for the agents inside the core (phase 0-6c5y): simulator -> core, between ticks
 AI_SETTING = "atc_v1_ai_setting"
+# the last reason of the agents inside the core per flight (phase 0-6c5z): core -> simulator, for the instructor
+AI_NOTES = "atc_v1_ai_notes"
 # the simulator side (phase 0-4d2): training control and the instructor's screen, not in operation
 SIM_CONTROL = "atc_v1_sim_control"
 SIM_STATUS = "atc_v1_sim_status"
@@ -65,6 +67,7 @@ TYPES: dict[str, type] = {
     COMMAND_PROGRESS: v1.CommandProgress,
     CORE_STATE: v1.CoreSnapshot,
     AI_SETTING: v1.AiSetting,
+    AI_NOTES: v1.AiNotes,
     SIM_CONTROL: v1.SimControl,
     SIM_STATUS: v1.SimStatus,
     SIM_SETUP: v1.SimSetup,
@@ -114,10 +117,10 @@ RETAINED = frozenset({SYSTEM_TRACKS, FLIGHT_STRIPS, MOA_BOARD, EVENTS})
 FROM_SIMULATOR = frozenset({PLOTS, ADSB, COORDINATION, FLIGHT_PLAN_FILED, SIM_EVENTS, COMMAND_PROGRESS,
                             AI_SETTING})
 
-# the counted topics the core sends the simulator (clearances, its state, its numbered events): a
-# simulator that takes the core's markers reads them through a gate the same way (runtime.sim_side,
-# phase 0-6c5v)
-FROM_CORE = frozenset({CLEARANCE, CORE_STATE, EVENTS})
+# the counted topics the core sends the simulator (clearances, its state, its numbered events, its agents'
+# notes): a simulator that takes the core's markers reads them through a gate the same way (runtime.sim_side,
+# phase 0-6c5v; 0-6c5z)
+FROM_CORE = frozenset({CLEARANCE, CORE_STATE, EVENTS, AI_NOTES})
 
 # keyed topics whose writes the writer's next marker announces all the same (phase 0-6c5w; bus.counting): the
 # receiver waits until a new sample came. KEEP_LAST 1 per key may merge two writes into one, so a count says

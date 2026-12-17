@@ -700,6 +700,14 @@ module v1 {
 
   @appendable struct AiNote { Callsign callsign; string<256> rationale; };
 
+  // 훈련 전용: 코어 안 AI WAO가 호출부호마다 남긴 마지막 판단 이유 전체 (0-6c5z, 사용자 결정 2026-12-17
+  // "코어가 따로 보냄"). 지시를 내지 않은 판단의 이유도 담는다(결정 기록 DECISION_MADE에는 지시를 낸 판단만).
+  // 바뀐 틱에만, 에이전트가 판단한 뒤 PHASE_COMMANDS_DONE이 센다. 시뮬레이터는 교관 화면에 싣는다. 키가 없어 셀 수 있다.
+  @appendable struct AiNotes {
+    Stamp            stamp;
+    sequence<AiNote> notes;
+  };
+
   // 교관 화면: 시뮬레이터의 실제값과 AI WAO의 판단 이유 (틱마다, 읽는 쪽이 있을 때만).
   // 교육생 콘솔의 공중상황이 아니다.
   @appendable struct InstructorPicture {

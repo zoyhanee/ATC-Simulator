@@ -45,6 +45,7 @@
 | `atc_v1_command_progress` | CommandProgress | 시뮬레이터 → 코어 (훈련 전용; 지시의 진행, `order`와 함께) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_core_state` | CoreSnapshot | 코어 → 시뮬레이터 (훈련 전용; 시뮬레이터가 읽는 코어 상태 사본, 세션 시작·틱 사이(받은 것이 있을 때)·틱 안의 넘김 자리마다) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_ai_setting` | AiSetting | 시뮬레이터 → 코어 (훈련 전용; 교관이 켜고 끈 코어 안 AI WAO, 세션 시작과 요청 때 틱 사이 왕복으로, 0-6c5y) | RELIABLE | VOLATILE | KEEP_ALL | — |
+| `atc_v1_ai_notes` | AiNotes | 코어 → 시뮬레이터 (훈련 전용; 코어 안 AI WAO의 호출부호마다 마지막 판단 이유, 바뀐 틱에만, 교관 화면용, 0-6c5z) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_sim_control` | SimControl | 콘솔(교관·훈련 진행) → 시뮬레이터 (훈련 전용) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_sim_status` | SimStatus | 시뮬레이터 → 콘솔 (훈련 전용) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 8 | host |
 | `atc_v1_sim_setup` | SimSetup | 시뮬레이터 → 콘솔 (세션 설정 JSON, 훈련 전용) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | host |
@@ -70,6 +71,7 @@
   ├─ PlotBatch / AdsbBatch / Coordination / Event(sim_events) (틱 N 운영 단계) ─▶
   ├─ TimeSync(N, PHASE_INPUT_COMPLETE) ─────────▶  틱 N 1단계 (입력·추적기·에이전트·명령)
   │                                              ├─ SystemTrackBatch, ControlResult ...
+  │◀──────────── AiNotes (AI 판단 이유가 바뀐 틱만, 0-6c5z) ┤
   │◀──────────── ClearanceIssued (틱 N 발령분) ──┤
   │◀──────────── CoreSnapshot (명령 처리 뒤) ────┤
   │◀──────────── TimeSync(N, PHASE_COMMANDS_DONE) ┤

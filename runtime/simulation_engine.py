@@ -82,7 +82,7 @@ class SimulationEngine:
     the core is built by runtime.core_process.CoreProcess, with a clock
     of its own that takes each marker's tick and time (0-6c5u): step 1
     advances the simulator's clock only. The simulator then reads the
-    core's clearances, state and events behind a gate of its own,
+    core's clearances, state, events and agents' notes behind a gate of its own,
     admitted on the core's markers (runtime.sim_side.SimSide, 0-6c5v).
     On DDS the core may join the bus as a participant of its own in the
     same partition (core_participant, 0-6c5x): what the two sides send

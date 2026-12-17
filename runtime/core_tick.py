@@ -9,7 +9,8 @@ marker before it has come (bus.lockstep):
   (taking the simulator's messages at each step's place), staffing, the
   console's control inputs, its picture from the radar plots on the bus,
   the agents inside the core (RuleBasedWAO, user decision
-  "코어 프로세스 안"), the commands and their events; then its state after
+  "코어 프로세스 안") and their notes for the instructor (AiNotes,
+  0-6c5z), the commands and their events; then its state after
   the commands (CSP_COMMANDS) and PHASE_COMMANDS_DONE.
 * `end` after PHASE_FLIGHT_DONE: the simulator's flight messages, STCA,
   the end of the tick (relationships, state, flight data), the tick's
@@ -48,6 +49,9 @@ class CoreTick:
         self.controllers: list = []
         self._ai_settings = bus.reader(topics.AI_SETTING)
         self.ai_enabled: bool | None = None     # the last setting taken (None: none yet, the agents' own)
+        # the agents' last reason per flight as last sent to the simulator, for the instructor (0-6c5z, user
+        # decision "코어가 따로 보냄")
+        self._notes_sent: list = []
         self.controller_runner: ControllerRunner | None = None
         # the observation of the last tick: the agents' and the console's (its control inputs name it)
         self.last_observation: Observation | None = None
@@ -86,7 +90,11 @@ class CoreTick:
         self._ai_settings.close()
 
     def reset(self) -> None:
-        """Forget the last observation and the tick in progress (the agents and their runner stay)."""
+        """
+        Forget the last observation, the tick in progress and the notes sent (the bus dropped them; the agents
+        and their runner stay).
+        """
+        self._notes_sent = []
         self.last_observation = None
         self._observation = None
         self._processed = []
@@ -153,7 +161,24 @@ class CoreTick:
         if runner is not None:
             runner.run(observation)
         self.core.record_decisions(runner.decisions if runner is not None else [])
+        self.send_ai_notes()
         return observation
+
+    def send_ai_notes(self) -> None:
+        """
+        The agents' last reason per flight (RuleBasedWAO.rationale, also of a decision that gave no command),
+        all of them and only when they changed, for the instructor's picture (phase 0-6c5z). The core's
+        PHASE_COMMANDS_DONE counts it.
+        """
+        notes = []
+        for controller in self.controllers:
+            for callsign, text in (getattr(controller, "rationale", None) or {}).items():
+                notes.append(v1.AiNote(str(callsign)[:16], str(text)[:256]))
+        if notes == self._notes_sent:
+            return
+        self._notes_sent = notes
+        clock = self.core.clock
+        self.bus.publish(topics.AI_NOTES, v1.AiNotes(stamp=v1.Stamp(tick=clock.tick, time_s=clock.time), notes=notes))
 
     def observe(self, picture: Any, model: str, truth: dict) -> Observation:
         """

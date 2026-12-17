@@ -55,6 +55,9 @@ class SimulatorEngine:
         self._clearances = bus.reader(topics.CLEARANCE) if bus is not None else None
         # the core's state, at each hand-off of the tick (runtime.core_state, phase 0-6c3c2)
         self._core_state = bus.reader(topics.CORE_STATE) if bus is not None else None
+        # the last reason of the agents inside the core per flight, for the instructor (phase 0-6c5z)
+        self._ai_notes = bus.reader(topics.AI_NOTES) if bus is not None else None
+        self.ai_notes: list = []
         # the core's numbered events (topics.EVENTS) the score reads, in a session (bind_operations, phase 0-6c5g)
         self._core_events = None
         # the simulator's own events the core numbered this tick, with their ids (take_core_events, phase 0-6c5h)
@@ -81,8 +84,13 @@ class SimulatorEngine:
         """
         The core's state as it handed it to the simulator (phase 0-6c2, a
         hand-off of the lockstep; a CoreSnapshot message since 0-6c3c2):
-        the simulator's copy (sim.core_view.CoreState) becomes the newest.
+        the simulator's copy (sim.core_view.CoreState) becomes the newest;
+        so do the notes of the agents inside the core (ai_notes, 0-6c5z).
         """
+        if self._ai_notes is not None:
+            sent = self._ai_notes.take()
+            if sent:
+                self.ai_notes = list(sent[-1].notes)
         view = self.core_view
         if self._core_state is None or view is None:
             return
@@ -163,6 +171,8 @@ class SimulatorEngine:
             self._clearances.close()
         if self._core_state is not None:
             self._core_state.close()
+        if self._ai_notes is not None:
+            self._ai_notes.close()
         if self._core_events is not None:
             self._core_events.close()
         if self.operations is not None:
@@ -389,6 +399,9 @@ class SimulatorEngine:
             self._clearances.take()
         if self._core_state is not None:
             self._core_state.take()
+        if self._ai_notes is not None:
+            self._ai_notes.take()
+        self.ai_notes = []
         if self._core_events is not None:
             self._core_events.take()
         if self.outbox.sent is not None:

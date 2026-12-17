@@ -10,9 +10,9 @@ PHASE_COMMANDS_DONE, PHASE_FLIGHT_DONE -> PHASE_TICK_DONE), stamped
 with the same tick. The simulator takes the core's markers (topics.TIME,
 sender "core") in order and admits the messages each counts through its
 gate (bus.gate over `topics.FROM_CORE`: clearances, the core's state,
-its numbered events) before it reads them. The symmetric half of
-runtime.core_side, which admits the simulator's messages on the
-simulator's markers.
+its numbered events, its agents' notes) before it reads them. The
+symmetric half of runtime.core_side, which admits the simulator's
+messages on the simulator's markers.
 
 `wait` admits up to the answer to the simulator's last marker: an
 earlier answer that came late (a core step that raised after its marker

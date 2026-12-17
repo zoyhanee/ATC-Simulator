@@ -924,6 +924,14 @@ class AiNote(idl.IdlStruct, typename="atc.v1.AiNote"):
 @dataclass
 @annotate.appendable
 @annotate.autoid("sequential")
+class AiNotes(idl.IdlStruct, typename="atc.v1.AiNotes"):
+    stamp: 'atc.v1.Stamp'
+    notes: types.sequence['atc.v1.AiNote']
+
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
 class InstructorPicture(idl.IdlStruct, typename="atc.v1.InstructorPicture"):
     stamp: 'atc.v1.Stamp'
     los: types.sequence['atc.v1.TruthPair']

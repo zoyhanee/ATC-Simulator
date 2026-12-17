@@ -504,7 +504,7 @@ class SimulatorHost:
         """
         The simulator's ground truth for the instructor (not the trainee's picture): the pairs in
         loss of separation (T17), the own route or holding fix of the flights the core names, the
-        score, and the AI WAO's last reason per flight.
+        score, and the AI WAO's last reason per flight as the core sent it (0-6c5z).
         """
 
         engine = self.engine
@@ -523,7 +523,7 @@ class SimulatorHost:
                     routes.append(route)
         notes = []
         if self.agent is not None and self.setup.ai:     # the setting it sent the core (0-6c5y)
-            notes = [v1.AiNote(callsign[:16], text[:256]) for callsign, text in self.agent.rationale.items()]
+            notes = list(engine.simulator.ai_notes)     # what the core sent of its agents (0-6c5z)
         return v1.InstructorPicture(
             stamp=v1.Stamp(engine.clock.tick, engine.time), los=pairs, routes=routes,
             score=float(engine.scoring_engine.score) if engine.scoring_enabled else None, ai_notes=notes,
