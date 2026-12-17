@@ -68,4 +68,5 @@ class CoreProcess:
         if operations is not None:
             operations.close_readers()
         self.side.close()
+        self.core_tick.close()
         self.core.close()

@@ -44,6 +44,7 @@
 | `atc_v1_clearance` | ClearanceIssued | 코어 → 시뮬레이터 (훈련 전용; `executed_event`는 그 지시를 기록한 이벤트) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_command_progress` | CommandProgress | 시뮬레이터 → 코어 (훈련 전용; 지시의 진행, `order`와 함께) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_core_state` | CoreSnapshot | 코어 → 시뮬레이터 (훈련 전용; 시뮬레이터가 읽는 코어 상태 사본, 세션 시작·틱 사이(받은 것이 있을 때)·틱 안의 넘김 자리마다) | RELIABLE | VOLATILE | KEEP_ALL | — |
+| `atc_v1_ai_setting` | AiSetting | 시뮬레이터 → 코어 (훈련 전용; 교관이 켜고 끈 코어 안 AI WAO, 세션 시작과 요청 때 틱 사이 왕복으로, 0-6c5y) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_sim_control` | SimControl | 콘솔(교관·훈련 진행) → 시뮬레이터 (훈련 전용) | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_sim_status` | SimStatus | 시뮬레이터 → 콘솔 (훈련 전용) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 8 | host |
 | `atc_v1_sim_setup` | SimSetup | 시뮬레이터 → 콘솔 (세션 설정 JSON, 훈련 전용) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | host |
@@ -62,9 +63,9 @@
   ├─ TimeSync(0, PHASE_BETWEEN_TICKS) ──────────▶
   │◀──────────── CoreSnapshot (CSP_START) ───────┤
   │◀──────────── TimeSync(0, PHASE_BETWEEN_TAKEN) ┤
-  ├─ (틱 사이) 교관 입력·시작 배치 Coordination ▶
+  ├─ (틱 사이) 교관 입력·시작 배치 Coordination, AI 켜기·끄기 AiSetting ▶
   ├─ TimeSync(N-1, PHASE_BETWEEN_TICKS) ────────▶
-  │◀──────────── CoreSnapshot (틱 사이, 받은 것이 있을 때만) ┤
+  │◀──────────── CoreSnapshot (틱 사이, 운영이 받은 것이 있을 때만) ┤
   │◀──────────── TimeSync(N-1, PHASE_BETWEEN_TAKEN) ┤
   ├─ PlotBatch / AdsbBatch / Coordination / Event(sim_events) (틱 N 운영 단계) ─▶
   ├─ TimeSync(N, PHASE_INPUT_COMPLETE) ─────────▶  틱 N 1단계 (입력·추적기·에이전트·명령)
@@ -82,7 +83,7 @@
   ├─ 실제값 관계·점수 → 틱 N+1
 ```
 
-틱 사이에 시뮬레이터가 보낸 것(세션 시작, 교관의 활주로·바람; 정지 중에도)은 그때마다 왕복한다(0-6c5p, 사용자 결정 2026-12-17 "틱 사이 왕복"). 시뮬레이터는 `PHASE_BETWEEN_TAKEN`을 받은 뒤 다음 틱으로 가므로 교관 입력은 지금처럼 바로 반영된다. 두 표시의 stamp는 마지막으로 끝난 틱(세션 시작은 0)이다.
+틱 사이에 시뮬레이터가 보낸 것(세션 시작, 교관의 활주로·바람; 정지 중에도)은 그때마다 왕복한다(0-6c5p, 사용자 결정 2026-12-17 "틱 사이 왕복"). 교관의 AI 켜기·끄기(`AiSetting`)도 같은 왕복으로 간다(0-6c5y, 사용자 결정 "시뮬레이터가 틱 사이에 전달"). 코어는 안의 에이전트를 켜거나 끄고, 보내는 상태가 바뀌지 않으므로 `CoreSnapshot` 없이 표시로만 답한다. 시뮬레이터는 `PHASE_BETWEEN_TAKEN`을 받은 뒤 다음 틱으로 가므로 교관 입력은 지금처럼 바로 반영된다. 두 표시의 stamp는 마지막으로 끝난 틱(세션 시작은 0)이다.
 
 그림은 두 프로세스의 순서다. 한 프로세스 엔진(`runtime/simulation_engine.py`)도 0-6c5q부터 같은 순서로 돈다: 시뮬레이터의 운영 단계와 플롯 뒤에 `PHASE_INPUT_COMPLETE`, 코어의 틱 끝 뒤에 `PHASE_TICK_DONE`, 그 뒤에 시뮬레이터의 틱 끝(실제값 관계·점수). 그래서 시뮬레이터의 틱 끝에 보낸 메시지는 그 쪽의 다음 표시(보통 다음 틱의 `PHASE_INPUT_COMPLETE`, 그 사이에 틱 사이 왕복이 있으면 `PHASE_BETWEEN_TICKS`)가 센다.
 

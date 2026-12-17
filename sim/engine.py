@@ -89,6 +89,15 @@ class SimulatorEngine:
         for message in self._core_state.take():
             view.take(message)
 
+    def send_ai_setting(self, enabled: bool) -> None:
+        """
+        The instructor's AI on/off for the agents inside the core (0-6c5y): the simulator sends it, and the
+        coordinator closes it with a round trip between ticks.
+        """
+        if self.bus is not None:
+            stamp = v1.Stamp(tick=self.clock.tick, time_s=self.clock.time)
+            self.bus.publish(topics.AI_SETTING, v1.AiSetting(stamp=stamp, enabled=bool(enabled)))
+
     def publish_plots(self, model, truth: dict, time: float) -> None:
         """
         The radar sites' plots of the simulated aircraft (`truth`: their

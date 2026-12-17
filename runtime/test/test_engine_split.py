@@ -335,6 +335,36 @@ def test_the_instructors_input_between_ticks_is_a_round_trip() -> None:
     assert phases == ["PHASE_INPUT_COMPLETE", "PHASE_COMMANDS_DONE", "PHASE_FLIGHT_DONE", "PHASE_TICK_DONE"]
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_the_instructors_ai_setting_reaches_the_cores_agents_in_a_round_trip(split: bool) -> None:
+    """
+    Phase 0-6c5y (user decision "시뮬레이터가 틱 사이에 전달"): the simulator sends the instructor's AI
+    on/off and closes it with PHASE_BETWEEN_TICKS, which counts it; the core turns its agents on or off
+    when it takes the round trip and answers with the marker alone (its state did not change).
+    """
+
+    bus = _LoggedBus()
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus, split_core=split,
+                              gate_core=split)
+    agent = RuleBasedWAO(engine.operations.airspace, "WAO1")
+    engine.set_controllers([agent])
+    assert agent.enabled
+    for _ in range(2):
+        engine.tick()
+    for enabled in (False, True, False):
+        bus.log.clear()
+        engine.set_ai(enabled)
+        assert agent.enabled is enabled
+        assert [m.enabled for topic, m in bus.log if topic == topics.AI_SETTING] == [enabled]
+        assert _exchange(bus.log) == [("PHASE_BETWEEN_TICKS", "sim", 2, {topics.AI_SETTING: 1}),
+                                      ("PHASE_BETWEEN_TAKEN", "core", 2, {})]
+    # agents the core gets after the setting follow it too
+    later = RuleBasedWAO(engine.operations.airspace, "WAO1")
+    engine.set_controllers([later])
+    assert not later.enabled
+    engine.close()
+
+
 def test_an_engine_without_a_session_sends_nothing_between_ticks() -> None:
     """No flight plans (one process only): no SessionInfo, no round trip at the start."""
     bus = _LoggedBus()

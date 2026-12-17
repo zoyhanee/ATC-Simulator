@@ -197,8 +197,8 @@ class SimulatorHost:
         plan = self.plan
         if plan is not None and self.replay is None:
             self.agent = RuleBasedWAO(plan.airspace, plan.trainee_position or None)
-            self.agent.enabled = self.setup.ai
             self.engine.set_controllers([self.agent])
+            self.engine.set_ai(self.setup.ai)       # the agent runs inside the core: its setting goes there (0-6c5y)
         self._accumulator = 0.0
         if self.speed_locked:
             self.speed_index = 0
@@ -403,9 +403,10 @@ class SimulatorHost:
         elif kind == K.SC_SET_AI:
             if self.agent is None:
                 raise Rejected("no AI WAO in this session")
+            # to the agent inside the core, between ticks (0-6c5y); the setup says so once the core took it
+            self.engine.set_ai(bool(message.enabled))
             self.setup.ai = bool(message.enabled)
             self._setup_json = self.setup.to_json()
-            self.agent.enabled = self.setup.ai
             self._instructor_sent = None          # its notes change: the picture again, also paused
             if self.recorder is not None:
                 self.recorder.note("AI_TOGGLED", self.engine.time, enabled=self.setup.ai)
@@ -521,7 +522,7 @@ class SimulatorHost:
                 if route is not None:
                     routes.append(route)
         notes = []
-        if self.agent is not None and self.agent.enabled:
+        if self.agent is not None and self.setup.ai:     # the setting it sent the core (0-6c5y)
             notes = [v1.AiNote(callsign[:16], text[:256]) for callsign, text in self.agent.rationale.items()]
         return v1.InstructorPicture(
             stamp=v1.Stamp(engine.clock.tick, engine.time), los=pairs, routes=routes,

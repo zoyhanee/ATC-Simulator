@@ -811,6 +811,14 @@ class CoreSnapshot(idl.IdlStruct, typename="atc.v1.CoreSnapshot"):
     catalog_flights: types.sequence['atc.v1.CatalogFlight']
     catalog_links: types.sequence['atc.v1.CatalogLink']
 
+
+@dataclass
+@annotate.appendable
+@annotate.autoid("sequential")
+class AiSetting(idl.IdlStruct, typename="atc.v1.AiSetting"):
+    stamp: 'atc.v1.Stamp'
+    enabled: bool
+
 @annotate.final
 class SimControlKind(idl.IdlEnum, typename="atc.v1.SimControlKind", default="SC_PAUSE"):
     SC_PAUSE = auto()

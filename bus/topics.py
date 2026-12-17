@@ -32,6 +32,8 @@ CLEARANCE = "atc_v1_clearance"
 COMMAND_PROGRESS = "atc_v1_command_progress"
 # the core's state as the simulator reads it (phase 0-6c3c2): core -> simulator, at each hand-off of the tick
 CORE_STATE = "atc_v1_core_state"
+# the instructor's AI on/off for the agents inside the core (phase 0-6c5y): simulator -> core, between ticks
+AI_SETTING = "atc_v1_ai_setting"
 # the simulator side (phase 0-4d2): training control and the instructor's screen, not in operation
 SIM_CONTROL = "atc_v1_sim_control"
 SIM_STATUS = "atc_v1_sim_status"
@@ -62,6 +64,7 @@ TYPES: dict[str, type] = {
     CLEARANCE: v1.ClearanceIssued,
     COMMAND_PROGRESS: v1.CommandProgress,
     CORE_STATE: v1.CoreSnapshot,
+    AI_SETTING: v1.AiSetting,
     SIM_CONTROL: v1.SimControl,
     SIM_STATUS: v1.SimStatus,
     SIM_SETUP: v1.SimSetup,
@@ -106,9 +109,10 @@ SIM_CHANNEL = frozenset({SIM_CONTROL, SIM_STATUS, SIM_SETUP, INSTRUCTOR})
 RETAINED = frozenset({SYSTEM_TRACKS, FLIGHT_STRIPS, MOA_BOARD, EVENTS})
 
 # the counted topics the simulator sends the core (its operations steps' messages, radar plots, live
-# ADS-B, flight progress): a core that takes the simulator's markers reads them through a gate that
-# hands out only what the markers counted (bus.gate, phase 0-6c5s)
-FROM_SIMULATOR = frozenset({PLOTS, ADSB, COORDINATION, FLIGHT_PLAN_FILED, SIM_EVENTS, COMMAND_PROGRESS})
+# ADS-B, flight progress, the instructor's AI setting): a core that takes the simulator's markers reads
+# them through a gate that hands out only what the markers counted (bus.gate, phase 0-6c5s; 0-6c5y)
+FROM_SIMULATOR = frozenset({PLOTS, ADSB, COORDINATION, FLIGHT_PLAN_FILED, SIM_EVENTS, COMMAND_PROGRESS,
+                            AI_SETTING})
 
 # the counted topics the core sends the simulator (clearances, its state, its numbered events): a
 # simulator that takes the core's markers reads them through a gate the same way (runtime.sim_side,

@@ -134,9 +134,9 @@ class SimulationEngine:
        (+ optional recorder: each part from its side's). At a recorder
        checkpoint both relationship graphs are brought up to this tick here.
 
-    Between ticks (session start, the instructor's runway or wind, also
-    while paused): what the simulator sends goes with a round trip of its
-    own, TimeSync PHASE_BETWEEN_TICKS (simulator) and PHASE_BETWEEN_TAKEN
+    Between ticks (session start, the instructor's runway or wind or AI
+    on/off, also while paused): what the simulator sends goes with a round
+    trip of its own, TimeSync PHASE_BETWEEN_TICKS (simulator) and PHASE_BETWEEN_TAKEN
     (core) (take_between_ticks, phase 0-6c5p).
     """
 
@@ -349,6 +349,15 @@ class SimulationEngine:
 
         self.core.submit_command(command)
 
+    def set_ai(self, enabled: bool) -> None:
+        """
+        Turn the agents inside the core on or off (the instructor, phase 0-6c5y): the simulator sends the
+        setting and closes it with a round trip between ticks, so it takes effect at once, also while paused
+        (user decision "시뮬레이터가 틱 사이에 전달").
+        """
+        self.simulator.send_ai_setting(enabled)
+        self.take_between_ticks()
+
     def submit_decision(self, decision) -> None:
         self.core.submit_decision(decision)
 
@@ -527,10 +536,11 @@ class SimulationEngine:
         The round trip between ticks (phase 0-6c5p, user decision "틱 사이 왕복"):
         the core takes what the simulator sent outside a tick's steps (session
         start, the instructor's runway or wind, also while paused; phase
-        0-6c3b2) right after it was sent, so it takes effect at once as
-        before. The simulator closes what it sent with PHASE_BETWEEN_TICKS;
-        the core answers with its state only when it took something (phase
-        0-6c5d) and with PHASE_BETWEEN_TAKEN, and the simulator takes that
+        0-6c3b2; the instructor's AI on/off, 0-6c5y) right after it was sent,
+        so it takes effect at once as before. The simulator closes what it
+        sent with PHASE_BETWEEN_TICKS; the core answers with its state only
+        when its operations took something (phase 0-6c5d; not for an AI
+        setting, which changes no state it sends) and with PHASE_BETWEEN_TAKEN, and the simulator takes that
         copy before its next tick. A core side answers on the marker (phase 0-6c5t).
         """
 
@@ -544,6 +554,7 @@ class SimulationEngine:
         try:
             self.core.take_between_ticks()
         finally:
+            self.core_tick.take_ai_setting()
             self._core_took_between()
             self.simulator.take_core_state()
 
@@ -792,6 +803,7 @@ class SimulationEngine:
         else:
             if operations is not None:
                 operations.close_readers()
+            self.core_tick.close()
             self.core.close()
         self.simulator.close()
         if self.sim_side is not None:

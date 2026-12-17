@@ -5,11 +5,12 @@
 
 """
 
-from ._atc import AdsbBatch, AerodromeState, AiNote, AircraftId, AircraftType, AltitudeParams, BaseId, Callsign, CallsignRef, Candidate, CatalogFlight, CatalogLink, Category, ClearanceIssued, ClearedValues, ClockMode, Command, CommandBody, CommandKind, CommandOutcome, CommandProgress, CommandState, CommandStatus, CommitParams, ControlInput, ControlResult, Coordination, CoordinationKind, CoreSnapshot, CoreStatePoint, Decision, DegTrue, DirectToParams, Event, EventCategory, Feet, FeetPerMin, FixRef, FlightEnded, FlightKind, FlightStatus, FlightStrip, HandoffRef, HeadingParams, Heartbeat, HoldParams, Id, IdentityCode, InstructorPicture, Knots, LiveLevel, MoaId, MoaState, NavMode, Nm, NoParams, Objective, OfferHandoffParams, Origin, PLOT_MODE3A_VALID, PLOT_MODEC_VALID, PLOT_MODES_VALID, PlannedFlight, PlotBatch, PositionId, ProcessState, ReassignMoaParams, RoutePoint, RunwayRef, Seconds, SensorStatus, SessionInfo, SetIdentityParams, SimControl, SimControlKind, SimOrder, SimRunState, SimSetup, SimStatus, SimStep, SortieRef, SpeedParams, Stamp, StcaAlert, StcaPair, SystemMode, SystemTrackBatch, TickPhase, TimeSync, TopicCount, TrackSource, TruthPair, TruthRoute, TurnDirection, VerticalSpeedParams
+from ._atc import AdsbBatch, AerodromeState, AiNote, AiSetting, AircraftId, AircraftType, AltitudeParams, BaseId, Callsign, CallsignRef, Candidate, CatalogFlight, CatalogLink, Category, ClearanceIssued, ClearedValues, ClockMode, Command, CommandBody, CommandKind, CommandOutcome, CommandProgress, CommandState, CommandStatus, CommitParams, ControlInput, ControlResult, Coordination, CoordinationKind, CoreSnapshot, CoreStatePoint, Decision, DegTrue, DirectToParams, Event, EventCategory, Feet, FeetPerMin, FixRef, FlightEnded, FlightKind, FlightStatus, FlightStrip, HandoffRef, HeadingParams, Heartbeat, HoldParams, Id, IdentityCode, InstructorPicture, Knots, LiveLevel, MoaId, MoaState, NavMode, Nm, NoParams, Objective, OfferHandoffParams, Origin, PLOT_MODE3A_VALID, PLOT_MODEC_VALID, PLOT_MODES_VALID, PlannedFlight, PlotBatch, PositionId, ProcessState, ReassignMoaParams, RoutePoint, RunwayRef, Seconds, SensorStatus, SessionInfo, SetIdentityParams, SimControl, SimControlKind, SimOrder, SimRunState, SimSetup, SimStatus, SimStep, SortieRef, SpeedParams, Stamp, StcaAlert, StcaPair, SystemMode, SystemTrackBatch, TickPhase, TimeSync, TopicCount, TrackSource, TruthPair, TruthRoute, TurnDirection, VerticalSpeedParams
 __all__ = [
 	"AdsbBatch",
 	"AerodromeState",
 	"AiNote",
+	"AiSetting",
 	"AircraftId",
 	"AircraftType",
 	"AltitudeParams",

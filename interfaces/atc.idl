@@ -625,6 +625,14 @@ module v1 {
     sequence<CatalogLink>   catalog_links;
   };
 
+  // 훈련 전용: 코어 안 AI WAO를 켜고 끈다 (0-6c5y). 교관의 요청(SimControl SC_SET_AI)은 시뮬레이터가 받아
+  // 검사하고 기록한 뒤, 틱 사이 왕복으로 코어에 보낸다(PHASE_BETWEEN_TICKS가 센다; 사용자 결정 "시뮬레이터가
+  // 틱 사이에 전달"). 세션을 시작할 때도 처음 값을 보낸다. 키가 없어 셀 수 있다.
+  @appendable struct AiSetting {
+    Stamp   stamp;
+    boolean enabled;
+  };
+
   // ------------------------------------------------------------------ 시뮬레이터 제어 (콘솔·교관 → 시뮬레이터, 0-4d2)
   // 훈련 진행(정지·배속·재시작·시나리오 적재)과 교관 조작(활주로·바람·AI·교통)은 관제 입력(ControlInput)이
   // 아니라 시뮬레이터에 보내는 요청이다. 운용에는 없는 통로. 결과는 SimStatus의 last_request_*.

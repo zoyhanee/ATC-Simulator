@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from bus import v1
+from bus import topics, v1
 from controller.controller_runner import ControllerRunner
 from runtime.core_engine import CoreEngine
 from runtime.event_stream import EventStream
@@ -43,8 +43,11 @@ class CoreTick:
         # the core's counting view of the bus: what it sent since its last marker goes on the next one (0-6c5m)
         self.bus = bus
         self.events = events
-        # the agents inside the core and their runner (None: no agents)
+        # the agents inside the core and their runner (None: no agents); the instructor turns them on and off with
+        # the simulator's AiSetting between ticks (0-6c5y, user decision "시뮬레이터가 틱 사이에 전달")
         self.controllers: list = []
+        self._ai_settings = bus.reader(topics.AI_SETTING)
+        self.ai_enabled: bool | None = None     # the last setting taken (None: none yet, the agents' own)
         self.controller_runner: ControllerRunner | None = None
         # the observation of the last tick: the agents' and the console's (its control inputs name it)
         self.last_observation: Observation | None = None
@@ -59,8 +62,28 @@ class CoreTick:
     def set_controllers(self, controllers: list) -> None:
         """The agents that decide inside the core, each tick on the core's observation."""
         self.controllers = controllers       # the caller's list itself, as before (the engine copies it)
+        self._apply_ai_setting()             # agents set after the instructor's setting follow it too
         self.controller_runner = (ControllerRunner(controllers=self.controllers, command_queue=self.core.command_queue)
                                   if self.controllers else None)
+
+    def take_ai_setting(self) -> None:
+        """
+        The instructor's AI on/off the simulator sent between ticks (0-6c5y): the agents inside the core
+        follow the last one. The round trip's marker counts it, so a core behind the gate gets it there.
+        """
+        settings = self._ai_settings.take()
+        if settings:
+            self.ai_enabled = bool(settings[-1].enabled)
+            self._apply_ai_setting()
+
+    def _apply_ai_setting(self) -> None:
+        if self.ai_enabled is not None:
+            for controller in self.controllers:
+                controller.enabled = self.ai_enabled
+
+    def close(self) -> None:
+        """Stop reading the AI settings (a core on a bus that outlives it)."""
+        self._ai_settings.close()
 
     def reset(self) -> None:
         """Forget the last observation and the tick in progress (the agents and their runner stay)."""

@@ -12,7 +12,8 @@ phase 0-6c5s), sets its clock to the marker's tick and time and answers:
   (user decision "코어가 설정으로 다시 만듦"), the radar picture built from
   the session's site records - and the core answers with its state at
   CSP_START; otherwise it takes what was sent between ticks and answers
-  with its state if it took something. Then PHASE_BETWEEN_TAKEN (user
+  with its state if it took something (the instructor's AI on/off turns
+  its agents on or off with no state answer, 0-6c5y). Then PHASE_BETWEEN_TAKEN (user
   decision "틱 사이 왕복", phase 0-6c5p).
 * PHASE_INPUT_COMPLETE: the core runs its tick up to the commands (CoreTick.commands, which ends
   with PHASE_COMMANDS_DONE).
@@ -146,6 +147,7 @@ class CoreSide:
             else:
                 core.take_between_ticks()
         finally:
+            self.tick.take_ai_setting()     # the instructor's AI on/off, whatever else came (0-6c5y)
             clock = core.clock
             self.tick.events.time_sync(clock.tick, clock.time, v1.TickPhase.PHASE_BETWEEN_TAKEN, "core",
                                        self.tick.bus.take_sent())

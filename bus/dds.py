@@ -64,6 +64,7 @@ QOS_TABLE: dict[str, tuple[bool, bool, int, bool]] = {
     topics.CLEARANCE: (True, False, 0, False),
     topics.COMMAND_PROGRESS: (True, False, 0, False),
     topics.CORE_STATE: (True, False, 0, False),
+    topics.AI_SETTING: (True, False, 0, False),
     topics.SIM_CONTROL: (True, False, 0, False),
     topics.SIM_STATUS: (True, True, 8, True),     # each request's outcome reaches the console (SimLink)
     topics.SIM_SETUP: (True, True, 1, True),
