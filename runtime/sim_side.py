@@ -47,11 +47,11 @@ ANSWERS = {
 
 
 class SimSide:
-    """The simulator's reading of the core's markers on the shared bus, admitting what each counts."""
+    """The simulator's reading of the core's markers on the bus, admitting what each counts."""
 
     def __init__(self, gate: GatedBus, shared_bus: Any) -> None:
         self.gate = gate
-        # the core's markers, read on the shared bus (they are not counted)
+        # the core's markers, read on the bus (the simulator's participant on DDS; they are not counted)
         self._time = shared_bus.reader(topics.TIME)
         self._pending: list = []     # markers taken and not admitted yet (messages that did not come)
         self.last = None             # the last marker admitted

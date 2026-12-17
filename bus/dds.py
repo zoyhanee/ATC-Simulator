@@ -128,6 +128,7 @@ class DdsReader:
 class DdsBus:
     def __init__(self, partition: str | None = None, domain_id: int = 0):
         self.partition = partition or f"atc-{uuid.uuid4().hex[:12]}"
+        self.domain_id = domain_id
         self.participant = DomainParticipant(domain_id)
         scope = Qos(Policy.Partition([self.partition]))
         self._publisher = Publisher(self.participant, qos=scope)

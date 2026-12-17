@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from bus import topics, v1
-from bus.inproc import InProcessBus
+from bus.inproc import Disposed, InProcessBus
 from controller.rule_based_wao import RuleBasedWAO
 from runtime.sim_event import SimEvent
 from runtime.simulation_engine import SimulationEngine
@@ -435,6 +435,84 @@ def test_a_reset_leaves_no_reader_of_the_old_session_at_the_gate() -> None:
         engine.tick()
         engine.reset()
         assert {topic: len(found) for topic, found in engine.core_gate._readers.items()} == readers
+    engine.close()
+
+
+def test_a_core_on_a_participant_of_its_own_runs_the_same_session_on_dds() -> None:
+    """
+    Phase 0-6c5x: a core that joins the DDS bus as a participant of its own in the engine's partition (as a
+    core in a process of its own) runs the same session: everything each side reads of the other crosses
+    DDS, each side sends only on its own participant, and the core withdraws its session state there.
+    """
+    pytest.importorskip("cyclonedds")
+    from bus.dds import DdsBus
+
+    def run(own: bool) -> list:
+        bus = DdsBus()
+        console = DdsBus(partition=bus.partition)       # a console in a process of its own
+        strips = console.reader(topics.FLIGHT_STRIPS)
+        engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus, split_core=True,
+                                  core_participant=own)
+        engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
+        core_bus = engine.core_shared_bus
+        assert (core_bus is not bus) == own and core_bus.partition == bus.partition
+        logged = []
+        for tick in range(300):
+            if tick == 150:
+                engine.reset()      # the core withdraws the old session's state on its own participant
+                engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
+            step = engine.tick()
+            logged.extend((e.id, e.kind, json.dumps(e.data, default=str, sort_keys=True)) for e in step.events)
+            seen = step.observation.aircraft_states
+            logged.append(sorted((str(k), s.location.latitude, s.location.longitude) for k, s in seen.items()))
+        if own:
+            # each side's messages on its own participant only: the core's state, events and strips
+            # (and their withdrawal), the simulator's plots, session and markers
+            for topic in (topics.CORE_STATE, topics.EVENTS, topics.FLIGHT_STRIPS):
+                assert core_bus.published[topic] > 0 and bus.published[topic] == 0, topic
+            assert core_bus.disposed[topics.FLIGHT_STRIPS] > 0 and bus.disposed[topics.FLIGHT_STRIPS] == 0
+            for topic in (topics.PLOTS, topics.SESSION):
+                assert bus.published[topic] > 0 and core_bus.published[topic] == 0, topic
+            assert bus.published[topics.TIME] == core_bus.published[topics.TIME] > 0     # one answer per marker
+        engine.close()
+        if own:
+            assert core_bus.participant is None         # the engine closes the core's participant
+            assert any(isinstance(strip, Disposed) for strip in strips.take())      # its withdrawal reached the console
+        console.close()
+        return logged
+
+    own = run(True)
+    assert own == run(False) and len(own) > 300
+
+
+def test_a_core_participant_needs_the_dds_bus() -> None:
+    """
+    Phase 0-6c5x: an in-process bus has no participants to join: a core of its own there is refused before the
+    engine makes a reader on the bus.
+    """
+    bus = InProcessBus()
+    with pytest.raises(ValueError, match="DDS"):
+        SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus, split_core=True, core_participant=True)
+    assert not any(bus.has_readers(topic) for topic in topics.TYPES)
+
+
+def test_a_core_participant_publishes_what_the_bus_retains_on_dds() -> None:
+    """
+    Phase 0-6c5x: the core's participant keeps the topics the simulator's bus publishes with no reader
+    (`retain`, python -m sim): a console that joins later gets the core's strips and MOA states.
+    """
+    pytest.importorskip("cyclonedds")
+    from bus.dds import DdsBus
+
+    bus = DdsBus()
+    bus.retain = topics.RETAINED
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus, split_core=True,
+                              core_participant=True)
+    assert engine.core_shared_bus.retain == topics.RETAINED
+    for _ in range(30):
+        engine.tick()
+    assert engine.core_shared_bus.published[topics.FLIGHT_STRIPS] > 0
+    assert engine.core_shared_bus.published[topics.MOA_BOARD] > 0
     engine.close()
 
 

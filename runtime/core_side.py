@@ -75,8 +75,8 @@ class CoreSide:
         self.core = core_tick.core
         self.gate = gate
         self.rebuild = rebuild
-        # the simulator's markers and its session, read on the shared bus (neither is gated; the marker that
-        # closes a session counts it, phase 0-6c5w)
+        # the simulator's markers and its session, read on the bus (the core's participant of its own on DDS,
+        # 0-6c5x; neither is gated; the marker that closes a session counts it, phase 0-6c5w)
         self._time = shared_bus.reader(topics.TIME)
         self._session = shared_bus.reader(topics.SESSION)
         self.session: v1.SessionInfo | None = None
