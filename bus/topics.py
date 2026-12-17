@@ -70,7 +70,7 @@ TYPES: dict[str, type] = {
 
 # Topics with a key (DDS KEEP_LAST per instance, bus.dds.QOS_TABLE): a reader keeps
 # the last sample of each key, so their messages cannot be counted for the lockstep
-# (bus.counting, bus.lockstep).
+# (bus.counting, bus.lockstep), except `ANNOUNCED` (below).
 KEYED: frozenset[str] = frozenset({
     SESSION, HEARTBEAT, SENSOR_STATUS, DAY_PLAN, FLIGHT_STRIPS, FLIGHT_ENDED, MOA_BOARD, AERODROMES, STCA,
     COMMAND_STATE, SIM_STATUS, SIM_SETUP,
@@ -114,3 +114,9 @@ FROM_SIMULATOR = frozenset({PLOTS, ADSB, COORDINATION, FLIGHT_PLAN_FILED, SIM_EV
 # simulator that takes the core's markers reads them through a gate the same way (runtime.sim_side,
 # phase 0-6c5v)
 FROM_CORE = frozenset({CLEARANCE, CORE_STATE, EVENTS})
+
+# keyed topics whose writes the writer's next marker announces all the same (phase 0-6c5w; bus.counting): the
+# receiver waits until a new sample came. KEEP_LAST 1 per key may merge two writes into one, so a count says
+# "at least one". The session (SessionInfo) a core opens on the marker that closes it, which on DDS between
+# two processes may come before the session (DDS keeps the order within one topic only)
+ANNOUNCED = frozenset({SESSION})

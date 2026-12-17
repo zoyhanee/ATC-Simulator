@@ -20,10 +20,11 @@ phase 0-6c5s), sets its clock to the marker's tick and time and answers:
   PHASE_TICK_DONE).
 
 The markers after one whose step raised are answered first the next
-time (the one that raised is not answered again). The SessionInfo is keyed and not counted, so on DDS
-between two processes it may come after the PHASE_BETWEEN_TICKS that closes
-it (DDS keeps the order of one topic only): the core process's entry point
-is to see that the marker announces a session.
+time (the one that raised is not answered again). The SessionInfo is
+keyed, so on DDS between two processes it may come after the
+PHASE_BETWEEN_TICKS that closes it (DDS keeps the order of one topic
+only): that marker announces it (its count of the session,
+`topics.ANNOUNCED`, phase 0-6c5w), and the core waits for it.
 
 `rebuild` makes the plan from a SessionInfo (scenario.session_rebuild.session_plan):
 whoever runs the core passes it in, so this module imports nothing of the
@@ -74,7 +75,8 @@ class CoreSide:
         self.core = core_tick.core
         self.gate = gate
         self.rebuild = rebuild
-        # the simulator's markers and its session, read on the shared bus (neither is counted)
+        # the simulator's markers and its session, read on the shared bus (neither is gated; the marker that
+        # closes a session counts it, phase 0-6c5w)
         self._time = shared_bus.reader(topics.TIME)
         self._session = shared_bus.reader(topics.SESSION)
         self.session: v1.SessionInfo | None = None
@@ -93,18 +95,19 @@ class CoreSide:
         """
         Answer every marker of the simulator that came, in order; the number answered. With
         `expected`, wait until that many were answered (a bus that delivers later, DDS) or the
-        timeout passed.
+        timeout passed. A marker that announces a session waits for it within the same timeout,
+        also with no `expected` (the loop of a core in a process of its own).
         """
-        answered = self._answer()
         deadline = time.monotonic() + timeout_s
+        answered = self._answer(deadline)
         while answered < expected:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"{answered} of the simulator's {expected} markers came in {timeout_s} s")
             time.sleep(0.001)
-            answered += self._answer()
+            answered += self._answer(deadline)
         return answered
 
-    def _answer(self) -> int:
+    def _answer(self, deadline: float) -> int:
         answered = 0
         self._pending.extend(mark for mark in self._time.take() if mark.sender == "sim")
         while self._pending:
@@ -114,7 +117,7 @@ class CoreSide:
             clock.tick, clock.time = mark.stamp.tick, mark.stamp.time_s
             answered += 1
             if mark.phase == BETWEEN_TICKS:
-                self._between_ticks()
+                self._between_ticks(mark, deadline)
             elif mark.phase == INPUT_COMPLETE:
                 self.tick.commands(self.picture, self.model)
             elif mark.phase == FLIGHT_DONE:
@@ -128,15 +131,15 @@ class CoreSide:
         """The observation model's name the session announced."""
         return self.session.observation_model if self.session is not None else "IDEAL"
 
-    def _between_ticks(self) -> None:
+    def _between_ticks(self, mark: v1.TimeSync, deadline: float) -> None:
         """
-        A session announced since the last marker is opened and answered at CSP_START; otherwise
+        A session the marker announces is opened and answered at CSP_START; otherwise
         the core takes what was sent between ticks (a message it refuses raises after its answer,
         CoreEngine.take_between_ticks). Its marker goes either way.
         """
-        announced = [info for info in self._session.take() if not isinstance(info, Disposed)]
         core = self.core
         try:
+            announced = self._announced(mark, deadline)
             if announced:
                 self._open(announced[-1])
                 core.send_state(v1.CoreStatePoint.CSP_START)
@@ -146,6 +149,22 @@ class CoreSide:
             clock = core.clock
             self.tick.events.time_sync(clock.tick, clock.time, v1.TickPhase.PHASE_BETWEEN_TAKEN, "core",
                                        self.tick.bus.take_sent())
+
+    def _announced(self, mark: v1.TimeSync, deadline: float) -> list:
+        """
+        The sessions a marker announces (its count of the session, phase 0-6c5w), waiting for them
+        until the deadline: on DDS between two processes they may come after the marker. A marker that
+        announces none opens none, even one that came late after an earlier marker gave up on it.
+        """
+        announced = [info for info in self._session.take() if not isinstance(info, Disposed)]
+        if not any(entry.topic == topics.SESSION and entry.count for entry in mark.sent):
+            return []
+        while not announced:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("the session the simulator's marker announced did not come in time")
+            time.sleep(0.001)
+            announced = [info for info in self._session.take() if not isinstance(info, Disposed)]
+        return announced
 
     def _open(self, info: v1.SessionInfo) -> None:
         """The session's operations from its rebuilt plan, and the radar picture on the core's bus."""

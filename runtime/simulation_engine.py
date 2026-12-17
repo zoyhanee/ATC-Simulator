@@ -457,9 +457,10 @@ class SimulationEngine:
         rebuilt = session_plan(info)
         _check_rebuilt(plan, rebuilt, type(self.scenario).__name__)
         # the session on the bus (a reader takes it as the start of a session); a session that then
-        # fails to open is withdrawn again (close)
+        # fails to open is withdrawn again (close). The simulator's view counts it: the marker that closes
+        # it announces it (phase 0-6c5w), so that a core waits for it
         self._session_info = info
-        self.bus.publish(topics.SESSION, info)
+        self.sim_bus.publish(topics.SESSION, info)
         self._sim_sent_between()
         if self.core_side is None:
             self.core.open_session(rebuilt)

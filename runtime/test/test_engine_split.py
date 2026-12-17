@@ -276,7 +276,8 @@ def test_the_session_starts_with_round_trips_between_ticks() -> None:
     Phase 0-6c5p (user decision "틱 사이 왕복"): the simulator announces the session and closes
     it with PHASE_BETWEEN_TICKS, the core answers with CSP_START and PHASE_BETWEEN_TAKEN; the
     simulator places the sorties already in a MOA and the core answers that the same way. Each
-    marker counts what its side sent since its last one.
+    marker counts what its side sent since its last one, the first one also the session it
+    announces (phase 0-6c5w).
     """
 
     bus = _LoggedBus()
@@ -286,7 +287,7 @@ def test_the_session_starts_with_round_trips_between_ticks() -> None:
     assert placed > 0
     assert start == [
         "SESSION",
-        ("PHASE_BETWEEN_TICKS", "sim", 0, {}),
+        ("PHASE_BETWEEN_TICKS", "sim", 0, {topics.SESSION: 1}),
         "CSP_START",
         ("PHASE_BETWEEN_TAKEN", "core", 0, {topics.CORE_STATE: 1}),
         "COORDINATION",
@@ -602,6 +603,51 @@ def test_a_checkpoint_comparison_hands_the_simulator_the_cores_state_with_a_mark
     engine.close()
 
 
+def test_a_core_side_waits_for_the_session_its_marker_announces() -> None:
+    """
+    Phase 0-6c5w: the marker that closes a session counts it; a core side that has the marker before the
+    SessionInfo (DDS between two processes) waits for it, and one that never gets it stops, its marker sent;
+    a marker that announces none opens none.
+    """
+    from runtime.core_process import CoreProcess
+    from runtime.event_stream import EventStream
+    from scenario.session_rebuild import session_plan
+
+    announcing = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    info = announcing._session_info
+    announcing.close()
+    announced = [v1.TopicCount(topic=topics.SESSION, count=1)]
+    p = v1.TickPhase
+    for comes in (True, False):
+        bus = InProcessBus()
+        process = CoreProcess(bus, session_plan)
+        marks = bus.reader(topics.TIME)
+        if comes:
+            bus.publish(topics.SESSION, info)
+        session = process.side._session
+        take, looks = session.take, []
+
+        def late(take=take, looks=looks) -> list:
+            looks.append(1)
+            return take() if len(looks) > 2 else []     # it comes only at the third look
+
+        session.take = late
+        EventStream(bus).time_sync(0, 0.0, p.PHASE_BETWEEN_TICKS, "sim", announced)
+        if comes:
+            assert process.side.pump(expected=1) == 1
+            assert process.side.session == info and len(looks) == 3
+        else:
+            with pytest.raises(TimeoutError, match="session"):
+                process.side.pump(expected=1, timeout_s=0.05)
+            assert process.side.session is None
+            # a session that comes after is not opened by a marker that does not announce it
+            bus.publish(topics.SESSION, info)
+            EventStream(bus).time_sync(0, 0.0, p.PHASE_BETWEEN_TICKS, "sim", [])
+            assert process.side.pump(expected=1) == 1 and process.side.session is None
+        assert [(m.sender, m.phase) for m in marks.take()][-1] == ("core", p.PHASE_BETWEEN_TAKEN)
+        process.close()
+
+
 def test_a_core_process_opens_the_session_on_a_bus_of_its_own() -> None:
     """
     Phase 0-6c5u: a core built from a bus and the rebuild only (its own world and clock, no ground truth) opens
@@ -618,7 +664,8 @@ def test_a_core_process_opens_the_session_on_a_bus_of_its_own() -> None:
     process = CoreProcess(bus, session_plan)
     states, marks = bus.reader(topics.CORE_STATE), bus.reader(topics.TIME)
     bus.publish(topics.SESSION, info)
-    EventStream(bus).time_sync(0, 0.0, v1.TickPhase.PHASE_BETWEEN_TICKS, "sim", [])
+    EventStream(bus).time_sync(0, 0.0, v1.TickPhase.PHASE_BETWEEN_TICKS, "sim",
+                               [v1.TopicCount(topic=topics.SESSION, count=1)])      # it announces the session
     loops = iter(range(3))
     process.run(stop=lambda: next(loops, None) is None)
     assert process.side.session == info and process.world.operations.trainee_position == info.trainee_position
@@ -655,9 +702,9 @@ def test_each_tick_marker_counts_what_its_side_published() -> None:
         counted[sender].subtract(pending_before[sender])
     published = Counter({topic: n for topic, n in bus.published.items() if topic != topics.TIME})
     published.subtract(before)
-    # nothing published past the counts (keyed topics are not counted; a publish that raised is counted by
-    # the bus and not by the side, which this session does not do)
-    published = Counter({topic: n for topic, n in published.items() if topic not in topics.KEYED})
+    # nothing published past the counts (keyed topics are not counted but the announced ones, 0-6c5w; a publish
+    # that raised is counted by the bus and not by the side, which this session does not do)
+    published = Counter({topic: n for topic, n in published.items() if topic not in topics.KEYED - topics.ANNOUNCED})
     assert +published == +(counted["core"] + counted["sim"])
     assert {topics.CLEARANCE, topics.CORE_STATE, topics.EVENTS} <= set(+counted["core"])
     assert {topics.PLOTS, topics.SIM_EVENTS, topics.COMMAND_PROGRESS} <= set(+counted["sim"])

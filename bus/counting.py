@@ -13,9 +13,11 @@ clear ...) goes to the bus under it unchanged.
 
 Only topics without a key are counted: a keyed topic keeps the last
 sample per key, so a receiver could never get all of them
-(`topics.KEYED`, bus/lockstep.py preconditions). Disposes end keyed
-instances and are not counted either, nor are the markers themselves
-(atc_v1_time).
+(`topics.KEYED`, bus/lockstep.py preconditions). The exceptions are the
+announced keyed topics (`topics.ANNOUNCED`, the session, phase 0-6c5w):
+their count tells the receiver to wait for a new sample, not for that
+many. Disposes end keyed instances and are not counted either, nor are
+the markers themselves (atc_v1_time).
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from bus import topics, v1
 
 
 class CountingBus:
-    """A side's publishes on `bus`, counted per unkeyed topic until the side's next marker takes them."""
+    """A side's publishes on `bus`, counted per unkeyed or announced topic until the side's next marker takes them."""
 
     def __init__(self, bus) -> None:
         self.bus = bus
@@ -34,7 +36,7 @@ class CountingBus:
 
     def publish(self, topic: str, message) -> None:
         self.bus.publish(topic, message)
-        if topic != topics.TIME and topic not in topics.KEYED:
+        if topic != topics.TIME and (topic not in topics.KEYED or topic in topics.ANNOUNCED):
             self._sent[topic] += 1
 
     def pending(self) -> dict[str, int]:
