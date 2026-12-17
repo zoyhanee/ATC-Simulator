@@ -82,6 +82,8 @@ class TickPhase(idl.IdlEnum, typename="atc.v1.TickPhase", default="PHASE_INPUT_C
     PHASE_TICK_DONE = auto()
     PHASE_COMMANDS_DONE = auto()
     PHASE_FLIGHT_DONE = auto()
+    PHASE_BETWEEN_TICKS = auto()
+    PHASE_BETWEEN_TAKEN = auto()
 
 @dataclass
 @annotate.appendable

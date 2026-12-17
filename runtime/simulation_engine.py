@@ -69,7 +69,8 @@ class SimulationEngine:
     2. sim: scenario update (spawns)
     3. operations: the core starts its tick and takes the simulator's
        messages sent between ticks (answering with its state if they changed
-       it, 0-6c5d); the simulator's steps (sim.operations.SimulatedOperations:
+       it, 0-6c5d; none since every sender closes them with the round trip
+       between ticks, take_between_ticks, 0-6c5p); the simulator's steps (sim.operations.SimulatedOperations:
        simulated positions, traffic, encounters, live ADS-B), each sent with
        its step, reading its copy of the core's state (phase 0-6c3c2,
        sim.core_view.CoreState: the end of the last tick's, or the
@@ -106,6 +107,11 @@ class SimulationEngine:
        (phase 0-6c5f); TimeSync PHASE_TICK_DONE
        (+ optional recorder: each part from its side's). At a recorder
        checkpoint both relationship graphs are brought up to this tick here.
+
+    Between ticks (session start, the instructor's runway or wind, also
+    while paused): what the simulator sends goes with a round trip of its
+    own, TimeSync PHASE_BETWEEN_TICKS (simulator) and PHASE_BETWEEN_TAKEN
+    (core) (take_between_ticks, phase 0-6c5p).
     """
 
     # the simulated world (ground truth): the aircraft, their state, what only it shows
@@ -368,7 +374,10 @@ class SimulationEngine:
         """
         The core builds its operations in its own world (phase 0-6c5b) from the session the
         simulator announces (SessionInfo, phase 0-6c5o): it rebuilds the plan from the
-        session's settings, as a core in a process of its own does from the bus.
+        session's settings, as a core in a process of its own does from the bus. The
+        simulator announces the session first and closes it with PHASE_BETWEEN_TICKS; the
+        core answers with its state at CSP_START and PHASE_BETWEEN_TAKEN when it has opened
+        (the start's first round trip between ticks, phase 0-6c5p).
         """
         plan = getattr(self.scenario, "plan", None)
         if plan is not None and self.core_world is self.world:
@@ -384,8 +393,12 @@ class SimulationEngine:
         # (the core engine imports no scenario code: whoever runs the core rebuilds the plan)
         rebuilt = session_plan(info)
         _check_rebuilt(plan, rebuilt, type(self.scenario).__name__)
-        self.core.open_session(rebuilt)
+        # the session on the bus (a reader takes it as the start of a session); a session that then
+        # fails to open is withdrawn again (close)
         self._session_info = info
+        self.bus.publish(topics.SESSION, info)
+        self._sim_sent_between()
+        self.core.open_session(rebuilt)
 
     def _bind_simulator_operations(self) -> None:
         """
@@ -396,25 +409,41 @@ class SimulationEngine:
         operations = self.simulator.bind_operations()
         if operations is None:
             return
-        # the core's state as the session starts (phase 0-6c3c2)
+        # the core's state as the session starts (phase 0-6c3c2), its answer to the SessionInfo (0-6c5p)
         self.core.send_state(v1.CoreStatePoint.CSP_START)
+        self._core_took_between()
         self.simulator.take_core_state()
         operations.initialize(self.world)
         self.take_between_ticks()
 
     def take_between_ticks(self) -> None:
         """
-        The core takes what the simulator sent outside a tick's steps (session
-        start, the instructor's runway or wind, phase 0-6c3b2): in one process
-        right after it was sent, so it takes effect at once as before. The
-        exchange between ticks (phase 0-6c5d): the core answers with its
-        state only when it took something, and the simulator takes that copy.
+        The round trip between ticks (phase 0-6c5p, user decision "틱 사이 왕복"):
+        the core takes what the simulator sent outside a tick's steps (session
+        start, the instructor's runway or wind, also while paused; phase
+        0-6c3b2) right after it was sent, so it takes effect at once as
+        before. The simulator closes what it sent with PHASE_BETWEEN_TICKS;
+        the core answers with its state only when it took something (phase
+        0-6c5d) and with PHASE_BETWEEN_TAKEN, and the simulator takes that
+        copy before its next tick.
         """
 
+        self._sim_sent_between()
         try:
             self.core.take_between_ticks()
         finally:
+            self._core_took_between()
             self.simulator.take_core_state()
+
+    def _sim_sent_between(self) -> None:
+        """The simulator's marker after what it sent between ticks (0-6c5p), stamped with the last tick ended."""
+        self.events.time_sync(self.clock.tick, self.clock.time, v1.TickPhase.PHASE_BETWEEN_TICKS, "sim",
+                              self.sim_bus.take_sent())
+
+    def _core_took_between(self) -> None:
+        """The core's marker after its answer between ticks (0-6c5p): the simulator goes on once it has it."""
+        self.events.time_sync(self.clock.tick, self.clock.time, v1.TickPhase.PHASE_BETWEEN_TAKEN, "core",
+                              self.core_bus.take_sent())
 
     def _session_info_of(self, plan) -> v1.SessionInfo:
         """
@@ -451,14 +480,14 @@ class SimulationEngine:
 
     def _publish_session(self) -> None:
         """
-        The session on the bus: its SessionInfo (a reader takes it as the start of a session,
-        published again on reset), then the bases' runways and winds (0-4d) and the day plan.
+        What a console reads of the session after its SessionInfo (published as the core opens
+        the session, again on reset, phase 0-6c5p): the bases' runways and winds (0-4d) and the
+        day plan.
         """
 
         operations = self.operations
         if operations is None or self._session_info is None:
             return
-        self.bus.publish(topics.SESSION, self._session_info)
         # the bases' runways and winds (0-4d), right after the session: a console draws them before the first tick
         operations.flight_data.publish_aerodromes(self.core_bus)
         # the day plan (phase 0-4b3): the sorties not yet airborne have no strip; the simulator
@@ -544,8 +573,13 @@ class SimulationEngine:
             return
         now, tick = self.clock.time, self.clock.tick
         self.core.begin_operations(now, tick)
-        # what was sent between ticks and not taken yet; the core's state only if that changed it (0-6c5d)
-        self.take_between_ticks()
+        # what was sent between ticks and not taken yet; the core's state only if that changed it (0-6c5d).
+        # Every sender between ticks closes it with the round trip (take_between_ticks, 0-6c5p), so this
+        # takes nothing in a session: no markers of its own
+        try:
+            self.core.take_between_ticks()
+        finally:
+            self.simulator.take_core_state()
         self.simulator.run_operations(now, tick)
         self.core.run_operations()
 

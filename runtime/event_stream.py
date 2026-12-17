@@ -19,7 +19,10 @@ docs/architecture/21_phase0_engine_split.md).
   PHASE_COMMANDS_DONE (the core has sent its clearances and state after
   the commands), PHASE_FLIGHT_DONE (the simulator has sent its flight
   steps' messages; the two mid-tick markers since 0-6c5l) and
-  PHASE_TICK_DONE (the core has finished the tick). Each carries its
+  PHASE_TICK_DONE (the core has finished the tick); between ticks
+  PHASE_BETWEEN_TICKS (the simulator has sent what goes between ticks:
+  the session start, the instructor's input) and PHASE_BETWEEN_TAKEN (the
+  core has taken it and answered, phase 0-6c5p). Each carries its
   sender's messages per topic since that sender's last marker (the
   sides' bus.counting views, phase 0-6c5m). In one process the
   coordinator still calls both sides, so nobody waits for the counts.

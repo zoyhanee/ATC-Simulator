@@ -147,6 +147,9 @@ def samples() -> dict:
         "FlightEnded": FlightEnded(callsign="FALCON A", time_s=5400.0),
         "TimeSync": TimeSync(stamp=S, mode=ClockMode.CLOCK_LOCKSTEP, speed=1.0, phase=TickPhase.PHASE_FLIGHT_DONE,
                              sender="sim", sent=[TopicCount(topic="atc_v1_sim_events", count=3)]),
+        "TimeSync (between ticks)": TimeSync(stamp=S, mode=ClockMode.CLOCK_LOCKSTEP, speed=1.0,
+                                             phase=TickPhase.PHASE_BETWEEN_TAKEN, sender="core",
+                                             sent=[TopicCount(topic="atc_v1_core_state", count=1)]),
         "InstructorPicture": InstructorPicture(
             stamp=S, los=[TruthPair(first="FALCON A", second="KAL123")],
             routes=[TruthRoute(callsign="FALCON A", lat_deg=[37.1, 37.4], lon_deg=[128.2, 128.9], holding=True,

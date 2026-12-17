@@ -21,8 +21,9 @@ for each operations step at its place among its own steps, after the
 simulator ran them all (CoreEngine.run_operations, phase 0-6c5i), for
 the motion and separation steps after the simulator flew the tick
 (CoreEngine.take_flight, phase 0-6c5j), and for SS_BETWEEN_TICKS right after
-the simulator sent them (session start, the instructor) and again at the
-start of a tick's operations steps (CoreEngine.take_between_ticks: the
+the simulator sent them (session start, the instructor: the round trip
+between ticks, phase 0-6c5p) and again at the start of a tick's operations
+steps (CoreEngine.take_between_ticks: the
 core answers with its state only when it took something, phase 0-6c5d;
 `taken` counts the messages taken). A message without an order (not
 from the simulator) is taken first, at the next `take` of any step.

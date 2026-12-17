@@ -226,6 +226,105 @@ def test_the_pilot_flies_a_clearance_after_the_core_state_reaches_the_simulator(
     assert flown > 0
 
 
+class _LoggedBus(InProcessBus):
+    """An in-process bus that also logs what was published, in one order across topics."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.log: list = []
+
+    def publish(self, topic: str, message) -> None:
+        self.log.append((topic, message))
+        super().publish(topic, message)
+
+
+def _exchange(log: list) -> list:
+    """The session's and the hand-offs' messages of a log: SessionInfo, coordination, core state, markers."""
+    out = []
+    for topic, message in log:
+        if topic == topics.SESSION:
+            out.append("SESSION")
+        elif topic == topics.COORDINATION:
+            out.append("COORDINATION")
+        elif topic == topics.CORE_STATE:
+            out.append(message.point.name)
+        elif topic == topics.TIME:
+            out.append((message.phase.name, message.sender, message.stamp.tick,
+                        {entry.topic: entry.count for entry in message.sent}))
+    return [entry for i, entry in enumerate(out)
+            if entry != "COORDINATION" or i == 0 or out[i - 1] != "COORDINATION"]
+
+
+def test_the_session_starts_with_round_trips_between_ticks() -> None:
+    """
+    Phase 0-6c5p (user decision "틱 사이 왕복"): the simulator announces the session and closes
+    it with PHASE_BETWEEN_TICKS, the core answers with CSP_START and PHASE_BETWEEN_TAKEN; the
+    simulator places the sorties already in a MOA and the core answers that the same way. Each
+    marker counts what its side sent since its last one.
+    """
+
+    bus = _LoggedBus()
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
+    start = _exchange(bus.log)
+    placed = sum(1 for topic, _ in bus.log if topic == topics.COORDINATION)
+    assert placed > 0
+    assert start == [
+        "SESSION",
+        ("PHASE_BETWEEN_TICKS", "sim", 0, {}),
+        "CSP_START",
+        ("PHASE_BETWEEN_TAKEN", "core", 0, {topics.CORE_STATE: 1}),
+        "COORDINATION",
+        ("PHASE_BETWEEN_TICKS", "sim", 0, {topics.COORDINATION: placed}),
+        "CSP_OPERATIONS",
+        ("PHASE_BETWEEN_TAKEN", "core", 0, {topics.CORE_STATE: 1}),
+    ]
+
+    # a reset starts the session again the same way
+    bus.log.clear()
+    engine.reset()
+    assert _exchange(bus.log) == start
+
+
+def test_the_instructors_input_between_ticks_is_a_round_trip() -> None:
+    """
+    Phase 0-6c5p: the instructor's wind (also while paused) is closed by the simulator's
+    PHASE_BETWEEN_TICKS and answered by the core's state and PHASE_BETWEEN_TAKEN before the
+    next tick; a round trip that took nothing is answered by the marker alone.
+    """
+
+    bus = _LoggedBus()
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
+    for _ in range(3):
+        engine.tick()
+    bus.log.clear()
+    engine.take_between_ticks()
+    assert _exchange(bus.log) == [("PHASE_BETWEEN_TICKS", "sim", 3, {}), ("PHASE_BETWEEN_TAKEN", "core", 3, {})]
+
+    bus.log.clear()
+    runways = engine.operations.runways
+    base = next(b for b, state in runways.items() if state.active is not None)
+    engine.simulator.operations.instructor_wind(engine.world, base, 90.0, 15.0)
+    engine.take_between_ticks()
+    assert _exchange(bus.log) == [
+        "COORDINATION",
+        ("PHASE_BETWEEN_TICKS", "sim", 3, {topics.COORDINATION: 1}),
+        "CSP_OPERATIONS",
+        ("PHASE_BETWEEN_TAKEN", "core", 3, {topics.CORE_STATE: 1}),
+    ]
+    # the next tick has its four markers and nothing between
+    bus.log.clear()
+    engine.tick()
+    phases = [message.phase.name for topic, message in bus.log if topic == topics.TIME]
+    assert phases == ["PHASE_INPUT_COMPLETE", "PHASE_COMMANDS_DONE", "PHASE_FLIGHT_DONE", "PHASE_TICK_DONE"]
+
+
+def test_an_engine_without_a_session_sends_nothing_between_ticks() -> None:
+    """No flight plans (one process only): no SessionInfo, no round trip at the start."""
+    bus = _LoggedBus()
+    SimulationEngine(world=World(), bus=bus)
+    assert _exchange(bus.log) == []
+
+
 def test_events_and_tick_markers_on_the_bus() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])

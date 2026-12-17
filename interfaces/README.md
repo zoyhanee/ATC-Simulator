@@ -58,8 +58,14 @@
 
 ```text
 시뮬레이터                                     코어
+  ├─ (세션 시작) SessionInfo ───────────────────▶  세션 정보로 계획을 다시 만들어 연다
+  ├─ TimeSync(0, PHASE_BETWEEN_TICKS) ──────────▶
+  │◀──────────── CoreSnapshot (CSP_START) ───────┤
+  │◀──────────── TimeSync(0, PHASE_BETWEEN_TAKEN) ┤
   ├─ (틱 사이) 교관 입력·시작 배치 Coordination ▶
+  ├─ TimeSync(N-1, PHASE_BETWEEN_TICKS) ────────▶
   │◀──────────── CoreSnapshot (틱 사이, 받은 것이 있을 때만) ┤
+  │◀──────────── TimeSync(N-1, PHASE_BETWEEN_TAKEN) ┤
   ├─ PlotBatch / AdsbBatch / Coordination / Event(sim_events) (틱 N 운영 단계) ─▶
   ├─ TimeSync(N, PHASE_INPUT_COMPLETE) ─────────▶  틱 N 1단계 (입력·추적기·에이전트·명령)
   │                                              ├─ SystemTrackBatch, ControlResult ...
@@ -76,9 +82,11 @@
   ├─ 실제값 관계·점수 → 틱 N+1
 ```
 
-그림은 두 프로세스의 순서다. 지금 한 프로세스 엔진(`runtime/simulation_engine.py`)은 추적기와 에이전트 결정 뒤에 `PHASE_INPUT_COMPLETE`를, 시뮬레이터의 틱 끝(실제값 관계·점수) 뒤에 `PHASE_TICK_DONE`을 낸다. 그래서 시뮬레이터의 틱 끝에 보낸 메시지는 다음 틱의 `PHASE_INPUT_COMPLETE`가 센다.
+틱 사이에 시뮬레이터가 보낸 것(세션 시작, 교관의 활주로·바람; 정지 중에도)은 그때마다 왕복한다(0-6c5p, 사용자 결정 2026-12-17 "틱 사이 왕복"). 시뮬레이터는 `PHASE_BETWEEN_TAKEN`을 받은 뒤 다음 틱으로 가므로 교관 입력은 지금처럼 바로 반영된다. 두 표시의 stamp는 마지막으로 끝난 틱(세션 시작은 0)이다.
 
-DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 시간 표시가 그 앞에 보낸 다른 토픽 메시지보다 먼저 도착할 수 있다. 그래서 `TimeSync.sent`에 지난 표시 뒤에 보낸 메시지 수를 토픽별로 싣고, 받는 쪽은 표시를 받은 뒤 자기가 읽는 토픽마다 그 수만큼 받을 때까지 기다린다(0-6c3b1). 코어 → 시뮬레이터(`PHASE_TICK_DONE`과 그 틱의 출력)도 같다. 틱 중간의 두 표시(`PHASE_COMMANDS_DONE`, `PHASE_FLIGHT_DONE`, 0-6c5l; 사용자 결정 "왕복 두 번", "새 표시 단계 추가")도 같은 방식으로 수를 싣는다. 한 프로세스 엔진도 0-6c5m부터 네 표시 모두에 보낸 쪽의 수를 싣는다(쪽마다 `bus/counting.py`의 `CountingBus`로 세며, 아직 아무도 기다리지 않는다). `bus/lockstep.py`는 지금 `PHASE_INPUT_COMPLETE`·`PHASE_TICK_DONE`만 쓴다. 한 토픽의 앞쪽 `count`개가 그 틱의 메시지다(토픽마다 쪽당 writer 하나). 먼저 온 다음 틱의 메시지는 다음 표시까지 남는다. 셀 수 있는 것은 키 없는 토픽이다. 키 있는 상태 토픽(스트립·MOA 현황판·STCA ...)은 키마다 마지막 표본만 남으므로 세지 않고(`sent`에 없음) 상태로 읽는다.
+그림은 두 프로세스의 순서다. 지금 한 프로세스 엔진(`runtime/simulation_engine.py`)은 추적기와 에이전트 결정 뒤에 `PHASE_INPUT_COMPLETE`를, 시뮬레이터의 틱 끝(실제값 관계·점수) 뒤에 `PHASE_TICK_DONE`을 낸다. 그래서 시뮬레이터의 틱 끝에 보낸 메시지는 그 쪽의 다음 표시(보통 다음 틱의 `PHASE_INPUT_COMPLETE`, 그 사이에 틱 사이 왕복이 있으면 `PHASE_BETWEEN_TICKS`)가 센다.
+
+DDS는 같은 writer가 보낸 같은 토픽의 순서만 보장한다. 시간 표시가 그 앞에 보낸 다른 토픽 메시지보다 먼저 도착할 수 있다. 그래서 `TimeSync.sent`에 지난 표시 뒤에 보낸 메시지 수를 토픽별로 싣고, 받는 쪽은 표시를 받은 뒤 자기가 읽는 토픽마다 그 수만큼 받을 때까지 기다린다(0-6c3b1). 코어 → 시뮬레이터(`PHASE_TICK_DONE`과 그 틱의 출력)도 같다. 틱 중간의 두 표시(`PHASE_COMMANDS_DONE`, `PHASE_FLIGHT_DONE`, 0-6c5l; 사용자 결정 "왕복 두 번", "새 표시 단계 추가")도 같은 방식으로 수를 싣는다. 한 프로세스 엔진도 0-6c5m부터 네 표시 모두에(0-6c5p부터 틱 사이의 두 표시에도) 보낸 쪽의 수를 싣는다(쪽마다 `bus/counting.py`의 `CountingBus`로 세며, 아직 아무도 기다리지 않는다). `bus/lockstep.py`는 지금 `PHASE_INPUT_COMPLETE`·`PHASE_TICK_DONE`만 쓴다. 한 토픽의 앞쪽 `count`개가 그 틱의 메시지다(토픽마다 쪽당 writer 하나). 먼저 온 다음 틱의 메시지는 다음 표시까지 남는다. 셀 수 있는 것은 키 없는 토픽이다. 키 있는 상태 토픽(스트립·MOA 현황판·STCA ...)은 키마다 마지막 표본만 남으므로 세지 않고(`sent`에 없음) 상태로 읽는다.
 
 ### 구현 (0-2 조각 F1)
 

@@ -13,8 +13,11 @@ Lockstep time protocol between the simulator and the core
 
 The engine's tick has two round trips (user decision "왕복 두 번"): the
 markers PHASE_COMMANDS_DONE (core) and PHASE_FLIGHT_DONE (simulator)
-between them (phase 0-6c5l). The two sides here still exchange once per
-tick; the engine's sides use all four markers once they run apart.
+between them (phase 0-6c5l), and what the simulator sends between ticks
+(session start, the instructor's input) has a round trip of its own,
+PHASE_BETWEEN_TICKS and PHASE_BETWEEN_TAKEN (user decision "틱 사이 왕복",
+phase 0-6c5p). The two sides here still exchange once per tick; the
+engine's sides use all six markers once they run apart.
 
 DDS keeps one writer's samples of one topic in write order, but not the
 order across topics: a marker on the TIME topic can arrive before the
@@ -35,7 +38,8 @@ would hand a late reader the writer's history, uncounted). Keyed state
 topics (strips, MOA board, STCA ...) keep the last sample per key and
 cannot be counted: read them as state, not through the lockstep. A
 one-process engine on the same partition would mix its own markers in.
-The engine's mid-tick markers carry counts too (phase 0-6c5m): a
+The engine's mid-tick and between-tick markers carry counts too (phases
+0-6c5m, 0-6c5p): a
 receiver of them must take every marker of the other side in order,
 since _next drops markers of other phases and a skipped marker's count
 would be lost.

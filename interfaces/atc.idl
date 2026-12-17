@@ -68,10 +68,14 @@ module v1 {
   };
 
   enum ClockMode { CLOCK_LOCKSTEP, CLOCK_REALTIME, CLOCK_PAUSED };
-  // 틱 안의 표시 (0-6c5l: 틱 중간의 두 표시를 끝에 추가, 사용자 결정 2026-12-17 "새 표시 단계 추가").
+  // 틱 안과 틱 사이의 표시 (0-6c5l: 틱 중간의 두 표시를 끝에 추가, 사용자 결정 2026-12-17 "새 표시 단계 추가").
   // 한 틱에 왕복 두 번: INPUT_COMPLETE(시뮬레이터 → 코어) → COMMANDS_DONE(코어 → 시뮬레이터)
-  // → FLIGHT_DONE(시뮬레이터 → 코어) → TICK_DONE(코어 → 시뮬레이터)
-  enum TickPhase { PHASE_INPUT_COMPLETE, PHASE_TICK_DONE, PHASE_COMMANDS_DONE, PHASE_FLIGHT_DONE };
+  // → FLIGHT_DONE(시뮬레이터 → 코어) → TICK_DONE(코어 → 시뮬레이터).
+  // 틱 사이 왕복 (0-6c5p, 사용자 결정 2026-12-17 "틱 사이 왕복"): 시뮬레이터가 틱 밖에서 보낸 것(세션 시작,
+  // 교관의 활주로·바람; 정지 중에도) 뒤에 BETWEEN_TICKS, 코어가 그것을 받고 답(상태)을 보낸 뒤 BETWEEN_TAKEN.
+  // 시뮬레이터는 BETWEEN_TAKEN을 받은 뒤 다음 틱으로 간다. 두 표시의 stamp는 마지막으로 끝난 틱이다
+  enum TickPhase { PHASE_INPUT_COMPLETE, PHASE_TICK_DONE, PHASE_COMMANDS_DONE, PHASE_FLIGHT_DONE,
+                   PHASE_BETWEEN_TICKS, PHASE_BETWEEN_TAKEN };
 
   // 한 토픽에 보낸 메시지 수 (TimeSync.sent)
   @appendable struct TopicCount {
