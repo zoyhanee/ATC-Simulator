@@ -36,8 +36,9 @@ def imported(path: Path) -> set[str]:
 
 
 def test_each_side_imports_nothing_of_the_other() -> None:
-    core = imported(ROOT / "runtime" / "core_engine.py")
-    assert not {m for m in core if m.split(".")[0] in {"sim", "scenario", "physics", "navigation", "scoring"}}
+    for name in ("core_engine.py", "core_tick.py"):      # the core's engine and its half of a tick (0-6c5r)
+        core = imported(ROOT / "runtime" / name)
+        assert not {m for m in core if m.split(".")[0] in {"sim", "scenario", "physics", "navigation", "scoring"}}
     simulator = imported(ROOT / "sim" / "engine.py")
     assert not {m for m in simulator if m.split(".")[0] in {"commands", "core"} or m == "runtime.core_engine"}
 

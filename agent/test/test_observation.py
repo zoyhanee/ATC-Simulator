@@ -44,11 +44,17 @@ class _Shadowed(SimulationEngine):
     def setup_shadow(self, shadow: BusAgent) -> None:
         self.shadow = shadow
         self.ticks: list[tuple] = []
+        run_own = self.core_tick.run_controller
 
-    def _run_controller(self, truth):
+        def run_both(picture, model, truth):
+            return self._run_both(run_own, picture, model, truth)
+
+        self.core_tick.run_controller = run_both      # the core's agents run inside its tick (runtime.core_tick)
+
+    def _run_both(self, run_own, picture, model, truth):
         operations = self.operations
         operations.publish_flight_data(self.core_world)        # the strips and board as the agent sees them now
-        observation = super()._run_controller(truth)      # publishes the tick's system tracks
+        observation = run_own(picture, model, truth)      # publishes the tick's system tracks
         own_commands = list(self.core.command_queue._commands)
         own = [decision.to_data() for decision in self.controller_runner.decisions]
         self.shadow.step()

@@ -13,6 +13,7 @@ from controller.controller_runner import ControllerRunner
 from knowledge.aircraft_state import AircraftState
 from runtime.clock import SimulationClock
 from runtime.core_engine import CoreEngine
+from runtime.core_tick import CoreTick
 from runtime.event_stream import EventStream
 from runtime.observation import Observation
 from runtime.observation_model import PerfectObservationModel
@@ -66,7 +67,11 @@ class SimulationEngine:
     Tick order
     ----------
     The order is that of two processes (phase 0-6c5q): the simulator's
-    inputs, then the core's tick on them, two round trips a tick.
+    inputs, then the core's tick on them, two round trips a tick. The
+    core's steps 3 to 6 with its hand-off in 7 (CoreTick.commands), and
+    step 8 with its part of 9 (CoreTick.end) are the two halves of
+    runtime.core_tick.CoreTick (phase 0-6c5r), which a core in a process
+    of its own is to run on the simulator's markers.
 
     1. advance clock (dt = clock.delta_time seconds)
     2. sim: scenario update (spawns); its operations steps
@@ -165,16 +170,8 @@ class SimulationEngine:
     events: EventStream = field(init=False)
     day_plan: DayPlanPublisher = field(init=False)            # the session's day plan on the bus (0-4b3)
 
-    # observation of the last tick (human console / AI)
-    last_observation: Observation | None = field(
-        default=None,
-        init=False,
-    )
-
-    controller_runner: ControllerRunner | None = field(
-        default=None,
-        init=False,
-    )
+    # the core's half of each tick, with the agents inside the core and their observation (phase 0-6c5r)
+    core_tick: CoreTick = field(init=False)
 
     _session_info: Any = field(default=None, init=False, repr=False)   # withdrawn when the engine closes
 
@@ -213,11 +210,12 @@ class SimulationEngine:
                                truth=self.world)
         self.simulator = SimulatorEngine(self.world, self.scenario, self.sim_bus, clock=self.clock)
         self.events = EventStream(self.core_bus)        # the core's events and the tick markers
+        self.core_tick = CoreTick(self.core, self.core_bus, self.events)
         self.day_plan = DayPlanPublisher()
 
         try:
             self._initialize_scenario()
-            self._initialize_controller()
+            self.core_tick.set_controllers(self.controllers)
         except Exception:
             # a scenario that does not start: what it opened on a bus that outlives it is closed
             try:
@@ -241,8 +239,17 @@ class SimulationEngine:
 
     def set_controllers(self, controllers: list[BaseController]) -> None:
         self.controllers = list(controllers)
-        self.controller_runner = None
-        self._initialize_controller()
+        self.core_tick.set_controllers(self.controllers)
+
+    @property
+    def last_observation(self) -> Observation | None:
+        """The core's observation of the last tick (human console / AI)."""
+        return self.core_tick.last_observation
+
+    @property
+    def controller_runner(self) -> ControllerRunner | None:
+        """The runner of the agents inside the core (None: no agents)."""
+        return self.core_tick.controller_runner
 
     def submit_command(self, command: BaseCommand) -> None:
         """
@@ -275,43 +282,18 @@ class SimulationEngine:
         truth = self._simulator_inputs(tick, now)
         self.events.time_sync(tick, now, v1.TickPhase.PHASE_INPUT_COMPLETE, "sim", self.sim_bus.take_sent())
 
-        # the core's tick on those inputs: its operations steps, taking the simulator's messages at each
-        # step's place, authority and staffing, the console's control inputs, its picture and the agents
-        self._core_operations()
-        self.core.grant_scenario_authority(self.scenario)
-        self.core.update_staffing(self.controllers)
-        # the console's control inputs (decided on the last observation)
-        self.core.receive_inputs(getattr(self.last_observation, "observation_id", None))
-        observation = self._run_controller(truth)
-        if self.operations is not None:
-            self.operations.set_picture(observation)     # core air picture for validation
-        self.core.process_commands()
-        processed_events = self.core.process_events()
-
-        # lockstep hand-off (phase 0-6c2): the core's state after this tick's commands
-        self.core.send_state(v1.CoreStatePoint.CSP_COMMANDS)
-        self.events.time_sync(tick, now, v1.TickPhase.PHASE_COMMANDS_DONE, "core",     # mid-tick marker (0-6c5l)
-                              self.core_bus.take_sent())
-        # the simulator flies the tick (phase 0-6c5j: one call per side), then the core takes its messages
+        # the core's tick on those inputs up to its commands (phase 0-6c5r: the core's half, runtime.core_tick)
+        self.core_tick.commands(self.observation_picture, getattr(self.observation_model, "name", "IDEAL"),
+                                truth, self.scenario)
+        # the simulator flies the tick (phase 0-6c5j: one call per side), then the core ends it: it takes the
+        # simulator's messages, STCA (the simulated losses only for a core that reads the ground truth,
+        # bridge T16), its relationships at a recorded checkpoint of this tick (0-6c5e), its state for the
+        # simulator (phase 0-6c2) and flight data (0-6c5k), its events, and its part of the result (0-6c5f)
         conflicts = self.simulator.fly(dt, tick, now)
         self.events.time_sync(tick, now, v1.TickPhase.PHASE_FLIGHT_DONE, "sim", self.sim_bus.take_sent())
-        self.core.take_flight()
-        # STCA. Only a session without flight plans or a TRUTH comparison reads the ground
-        # truth's losses (bridge T16, one process only); the core of a session never gets them
-        self.core.predict_conflicts(self.last_observation, conflicts if self.core.reads_ground_truth else [])
-
-        # the end of the tick, one call per side (phase 0-6c5k): the core's relationships (each side's graph
-        # from its own engine, at a recorded checkpoint of this tick, 0-6c5e), its state for the simulator
-        # (lockstep hand-off, phase 0-6c2, with its STCA alerts) and flight data; then its events go out
         checkpoint = self._checkpoint_due()
-        self.core.end_tick(checkpoint)
-        domain_events = self.core_world.drain_events()
-        self.events.publish(domain_events)
-        # the core's part of the tick's result (phase 0-6c5f)
-        events = processed_events + domain_events
         record = self.recorder is not None
-        core_part = self.core.step_result(events, observation, record=record)
-        self.events.time_sync(tick, now, v1.TickPhase.PHASE_TICK_DONE, "core", self.core_bus.take_sent())
+        core_part, events = self.core_tick.end(conflicts, checkpoint, record)
 
         # the simulator's end once the core has ended the tick (phase 0-6c5q): its relationships on the
         # core's state, its score of the core's events read on the bus (0-6c5g)
@@ -561,15 +543,6 @@ class SimulationEngine:
 
         plotting.set_transponders(transponder, mode_s)
 
-    def _initialize_controller(self) -> None:
-        if not self.controllers:
-            return
-
-        self.controller_runner = ControllerRunner(
-            controllers=self.controllers,
-            command_queue=self.core.command_queue,
-        )
-
     def _simulator_inputs(self, tick: int, now: float) -> dict[UUID, AircraftState]:
         """
         The simulator's part of a tick before the core's (phase 0-6c5q, the order of two
@@ -585,41 +558,6 @@ class SimulationEngine:
         truth = self._create_aircraft_state_snapshot()
         self.simulator.publish_plots(self.observation_plotting, truth, now)
         return truth
-
-    def _core_operations(self) -> None:
-        """
-        The core's operations steps of a tick (operations.Operations), after the simulator's:
-        it starts its tick, takes what was sent between ticks and not taken yet, then runs its
-        steps, taking the simulator's messages of each step at that step's place (phase 0-6c5i).
-        Every sender between ticks closes what it sent with the round trip (take_between_ticks,
-        0-6c5p), so the take between ticks here finds nothing in a session and has no markers
-        of its own; if it did, the simulator's operations of this tick would have run without
-        the core's answer, which it takes with the state of the commands.
-        """
-
-        if self.operations is None:
-            return
-        self.core.begin_operations(self.clock.time, self.clock.tick)
-        self.core.take_between_ticks()
-        self.core.run_operations()
-
-    def _run_controller(self, aircraft_states: dict[UUID, AircraftState]) -> Observation:
-        observation = self._create_observation(
-            aircraft_states,
-        )
-
-        self.last_observation = observation
-
-        if self.controller_runner is not None:
-            self.controller_runner.run(
-                observation,
-            )
-
-        self.core.record_decisions(
-            self.controller_runner.decisions if self.controller_runner is not None else [],
-        )
-
-        return observation
 
     def result(self) -> SimulationResult:
         scenario_result = self.simulator.scenario_result()
@@ -696,7 +634,7 @@ class SimulationEngine:
         self.core.reset()
         self.simulator.reset()
         self._reset_observation()
-        self.last_observation = None
+        self.core_tick.reset()
 
         self._end_session()
         self.world.clear()
@@ -725,48 +663,3 @@ class SimulationEngine:
     ) -> dict[UUID, AircraftState]:
         # copies of the states owned by the WorldState
         return self.simulator.aircraft_states()
-
-    def _create_observation(
-        self,
-        aircraft_states: dict[UUID, AircraftState],
-    ) -> Observation:
-        """
-        Ground truth -> observation model -> what the agents perceive
-        (ontology 05). Tracks the model does not see are left out. The
-        simulator has sent the plots of the aircraft it flies, the core's
-        tracker takes them (phase 0-6c4b); the true states are read only
-        without flight plans (T1, one process only).
-        """
-
-        operations = self.operations
-        perceived, quality = self.observation_picture.track(aircraft_states, self.clock.time)
-        model = getattr(self.observation_model, "name", "IDEAL")
-
-        if operations is None:
-            return Observation(
-                tick=self.clock.tick,
-                aircraft_states=perceived,
-                time=self.clock.time,
-                quality=quality,
-                model=model,
-            )
-
-        # the core's data blocks of the flights it shows (phase 0-3e: not of the simulated aircraft)
-        tracks = {}
-        for flight_id in perceived:
-            info = operations.track_info(flight_id)
-            if info is not None:
-                tracks[flight_id] = info
-
-        return Observation(
-            tick=self.clock.tick,
-            aircraft_states=perceived,
-            time=self.clock.time,
-            position=operations.trainee_position,
-            tracks=tracks,
-            moa_status=operations.board.snapshot(),
-            alerts=list(self.last_predictions),
-            observer=operations.trainee_position,
-            quality=quality,
-            model=model,
-        )
