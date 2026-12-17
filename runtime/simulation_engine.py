@@ -37,6 +37,23 @@ def _delegate(side: str, name: str, writable: bool = False) -> property:
     return property(get, put if writable else None, doc=f"{side}.{name}")
 
 
+def _check_rebuilt(plan, rebuilt, scenario: str) -> None:
+    """
+    The core's plan rebuilt from SessionInfo is the simulator's (phase 0-6c5o): a scenario the
+    rebuild does not know (a subclass that plans otherwise) would give the core another session.
+    """
+
+    def defined(p):
+        return (p.trainee_position, p.seed, p.clock_offset_s,
+                sorted((s.callsign, float(s.takeoff_time), s.planned_moa) for s in p.sorties),
+                sorted((c.callsign, float(c.spawn_time)) for c in p.civil_flights),
+                sorted((base, w.direction_deg, w.speed_kt) for base, w in p.winds.items()))
+
+    if defined(plan) != defined(rebuilt):
+        raise ValueError(f"scenario {scenario}: the plan rebuilt from SessionInfo is not the simulator's "
+                         "(scenario.session_rebuild rebuilds only the setups it knows)")
+
+
 @dataclass(slots=True)
 class SimulationEngine:
     """
@@ -322,10 +339,10 @@ class SimulationEngine:
         self.scenario.initialize(
             self.world,
         )
-        self._open_core_session()
         model = getattr(self.scenario, "observation_model", None)
         if model is not None:
             self.observation_model = model
+        self._open_core_session()
         if self.operations is not None and not getattr(self.observation_model, "publishes_system_tracks", False):
             # phase 0-6b4b (T19): a session's picture is the core's tracker's, never the ground truth
             raise ValueError(f"scenario {type(self.scenario).__name__} gives no radar observation "
@@ -348,12 +365,27 @@ class SimulationEngine:
         self._publish_session()
 
     def _open_core_session(self) -> None:
-        """The core builds its operations from the scenario's plan in its own world (phase 0-6c5b)."""
+        """
+        The core builds its operations in its own world (phase 0-6c5b) from the session the
+        simulator announces (SessionInfo, phase 0-6c5o): it rebuilds the plan from the
+        session's settings, as a core in a process of its own does from the bus.
+        """
         plan = getattr(self.scenario, "plan", None)
         if plan is not None and self.core_world is self.world:
             raise ValueError(f"scenario {type(self.scenario).__name__} builds a session plan: "
                              "it declares builds_session_plan (the core needs a world of its own)")
-        self.core.open_session(plan)
+        from scenario.session_rebuild import session_plan
+
+        if plan is None:
+            self._session_info = None
+            self.core.open_session(None)
+            return
+        info = self._session_info_of(plan)
+        # (the core engine imports no scenario code: whoever runs the core rebuilds the plan)
+        rebuilt = session_plan(info)
+        _check_rebuilt(plan, rebuilt, type(self.scenario).__name__)
+        self.core.open_session(rebuilt)
+        self._session_info = info
 
     def _bind_simulator_operations(self) -> None:
         """
@@ -384,37 +416,48 @@ class SimulationEngine:
         finally:
             self.simulator.take_core_state()
 
-    def _publish_session(self) -> None:
+    def _session_info_of(self, plan) -> v1.SessionInfo:
         """
-        The session on the bus (SessionInfo, phase 0-4): trainee position,
-        clock at T+0, observation model, the session config and the
-        airspace's MOAs and test areas (0-4d), for a console that reads
-        only the bus and builds its static data from the same files. Published again on reset: a
-        reader takes it as the start of a session.
+        The session as the simulator announces it (SessionInfo, phase 0-4), from the plan it
+        built (phase 0-6c5o, the simulator owns the session): trainee position, clock at T+0,
+        observation model, the session's settings and the airspace's MOAs and test areas (0-4d,
+        for a console that reads only the bus and builds its static data from the same files),
+        and what the core rebuilds the plan from (the setup's scenario name, live civil traffic).
         """
 
         from recording.session_recorder import SCHEMA_VERSION
 
-        operations = self.operations
-        if operations is None or self.scenario is None:
-            return
-        seed = getattr(operations, "seed", None)
+        seed = plan.seed
+        if not (isinstance(seed, int) and 0 <= seed < 2**32):
+            # the core rebuilds the plan with SessionInfo.seed (uint32): another seed would give another plan
+            raise ValueError(f"session seed {seed!r} does not fit SessionInfo.seed (0 .. 2**32-1)")
         scenario = type(self.scenario).__name__[:32]
-        self._session_info = v1.SessionInfo(
+        return v1.SessionInfo(
             session_id=f"{scenario}/{seed}"[:40],
             mode=v1.SystemMode.MODE_TRAINING,
-            trainee_position=(operations.trainee_position or "")[:24],
+            trainee_position=(plan.trainee_position or "")[:24],
             scenario=scenario,
-            seed=seed if isinstance(seed, int) and 0 <= seed < 2**32 else 0,
-            start_clock_s=float(operations.clock_offset_s or 0.0),
+            seed=seed,
+            start_clock_s=float(plan.clock_offset_s or 0.0),
             observation_model=str(getattr(self.observation_model, "name", "IDEAL"))[:16],
             schema_version=SCHEMA_VERSION,
-            config_json=json.dumps(operations.session_config or {}, sort_keys=True, default=str),
-            # what a console needs to build the static airspace from the same data files (0-4d)
-            has_clock=operations.clock_offset_s is not None,
-            moas=[moa_id for moa_id, moa in operations.airspace.moas.items() if moa.kind != "TEST"],
-            test_areas=[moa_id for moa_id, moa in operations.airspace.moas.items() if moa.kind == "TEST"],
+            config_json=json.dumps(plan.session_config or {}, sort_keys=True, default=str),
+            has_clock=plan.clock_offset_s is not None,
+            moas=[moa_id for moa_id, moa in plan.airspace.moas.items() if moa.kind != "TEST"],
+            test_areas=[moa_id for moa_id, moa in plan.airspace.moas.items() if moa.kind == "TEST"],
+            setup=str(getattr(self.scenario, "setup", ""))[:24],
+            live_civil=bool(getattr(self.scenario, "civil_is_live", False)),
         )
+
+    def _publish_session(self) -> None:
+        """
+        The session on the bus: its SessionInfo (a reader takes it as the start of a session,
+        published again on reset), then the bases' runways and winds (0-4d) and the day plan.
+        """
+
+        operations = self.operations
+        if operations is None or self._session_info is None:
+            return
         self.bus.publish(topics.SESSION, self._session_info)
         # the bases' runways and winds (0-4d), right after the session: a console draws them before the first tick
         operations.flight_data.publish_aerodromes(self.core_bus)

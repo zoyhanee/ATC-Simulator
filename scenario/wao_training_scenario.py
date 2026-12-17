@@ -46,6 +46,9 @@ class WAOTrainingScenario(BaseScenario):
     config: WAOSessionConfig = field(default_factory=WAOSessionConfig)
     # sim.live_traffic.LiveTrafficManager (real civil traffic)
     live_traffic: object | None = None
+    # the civil traffic is live where this copy holds no feed: the core's copy of the
+    # scenario, rebuilt from SessionInfo (scenario.session_rebuild, phase 0-6c5o)
+    live_civil: bool = False
     grants_authority_on_spawn = False
     _world_time: float = field(default=0.0, init=False)
     # what the trainee / AI perceives (runtime.observation_model)
@@ -56,6 +59,16 @@ class WAOTrainingScenario(BaseScenario):
     plan: SessionPlan | None = field(default=None, init=False, repr=False, compare=False)
     builds_session_plan: ClassVar[bool] = True
     simulated: object | None = field(default=None, init=False, repr=False, compare=False)
+
+    @property
+    def civil_is_live(self) -> bool:
+        """Real civil traffic (ADS-B) replaces the generated civil flights."""
+        return self.live_traffic is not None or self.live_civil
+
+    @property
+    def setup(self) -> str:
+        """The session setup's name of the scenario (SessionInfo.setup, phase 0-6c5o)."""
+        return self.config.position
 
     @property
     def position(self) -> str:
@@ -77,7 +90,7 @@ class WAOTrainingScenario(BaseScenario):
         )
 
         civil = []
-        if self.live_traffic is None:
+        if not self.civil_is_live:
             lat, lon, _w, _h = wao_view(airspace, cfg.position)
             civil = generate_civil(
                 airspace.chart, Location(lat, lon),
@@ -128,9 +141,9 @@ class WAOTrainingScenario(BaseScenario):
         self.observation_model = make_observation_model(
             self.config.observation, seed=self.config.seed, radar_sites=self.config.radar_sites,
         )
-        # the session's plan: each side builds its operations from it, the core
-        # (runtime.core_engine.CoreEngine.open_session, phase 0-6c5b) and the simulator
-        # (sim.engine.SimulatorEngine.bind_operations, phase 0-6c4a)
+        # the session's plan: the simulator builds its operations from it
+        # (sim.engine.SimulatorEngine.bind_operations, phase 0-6c4a); the core from the same
+        # plan rebuilt from the SessionInfo it announces (scenario.session_rebuild, phase 0-6c5o)
         self.plan = self.build_plan()
 
     def update(self, world: World, simulation_time: float) -> None:

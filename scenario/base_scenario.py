@@ -13,7 +13,8 @@ class BaseScenario(ABC):
     """
 
     # A session's scenario builds a session plan (scenario.session_plan) in initialize(): the
-    # core then has a world of its own and builds its operations from the plan (phase 0-6c5b).
+    # core then has a world of its own and builds its operations from the plan (phase 0-6c5b),
+    # rebuilt from the session's SessionInfo by whoever runs the core (scenario.session_rebuild, 0-6c5o).
     # Without one the core shares the simulated world (one process only).
     builds_session_plan: ClassVar[bool] = False
 

@@ -48,6 +48,11 @@ class DrillScenario(WAOScenario):
 
         self.observation_model = make_observation_model(self.observation, seed=self.seed, radar_sites=self.radar_sites)
 
+    @property
+    def setup(self) -> str:
+        """The session setup's name of the scenario (SessionInfo.setup, phase 0-6c5o)."""
+        return f"DRILL-{self.drill}"
+
     def build_plan(self) -> SessionPlan:
         from sim.encounters import EncounterInjector
 

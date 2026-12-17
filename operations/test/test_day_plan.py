@@ -114,4 +114,7 @@ def test_training_session_uses_the_confirmed_plan() -> None:
     ops = engine.operations
     assert sorted(ops.sorties) == ["FALCON11", "TIGER11"]
     assert ops.session_config["day_plan"]["entries"][0]["callsign"] in {"FALCON11", "TIGER11"}
-    assert ops.day_plan is plan
+    # the simulator plans with this object; the core with its copy rebuilt from SessionInfo (phase 0-6c5o)
+    assert engine.scenario.plan.day_plan is plan and ops.day_plan is not plan
+    assert [e.callsign for e in ops.day_plan.entries] == [e.callsign for e in plan.entries]
+    assert ops.day_plan.confirmed and ops.day_plan.source == plan.source

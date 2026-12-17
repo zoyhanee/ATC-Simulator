@@ -68,6 +68,8 @@ class SessionInfo(idl.IdlStruct, typename="atc.v1.SessionInfo"):
     has_clock: bool
     moas: types.sequence['atc.v1.MoaId']
     test_areas: types.sequence['atc.v1.MoaId']
+    setup: types.bounded_str[24]
+    live_civil: bool
 
 @annotate.final
 class ClockMode(idl.IdlEnum, typename="atc.v1.ClockMode", default="CLOCK_LOCKSTEP"):

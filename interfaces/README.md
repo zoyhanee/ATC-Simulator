@@ -21,7 +21,7 @@
 
 | 토픽 | 타입 | 보내는 쪽 → 받는 쪽 | 신뢰성 | 내구성 | 이력 | 키 |
 |---|---|---|---|---|---|---|
-| `atc_v1_session` | SessionInfo | 시뮬레이터·코어 → 모두 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | session_id |
+| `atc_v1_session` | SessionInfo | 시뮬레이터 → 모두 (코어는 `setup`·`seed`·`trainee_position`·`config_json`·`live_civil`로 세션 계획을 다시 만든다, 0-6c5o; 시드는 uint32 안이어야 함) | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | session_id |
 | `atc_v1_time` | TimeSync | 시뮬레이터 ↔ 코어 | RELIABLE | VOLATILE | KEEP_ALL | — |
 | `atc_v1_heartbeat` | Heartbeat | 모든 프로세스 | BEST_EFFORT | VOLATILE | KEEP_LAST 1 | process |
 | `atc_v1_sensor_status` | SensorStatus | 시뮬레이터·게이트웨이 → 코어·화면 | RELIABLE | TRANSIENT_LOCAL | KEEP_LAST 1 | sac, sic |

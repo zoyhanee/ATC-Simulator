@@ -67,6 +67,9 @@ class WAOScenario(BaseScenario):
     # sim.live_traffic.LiveTrafficManager: real civil ADS-B
     # traffic replaces the scripted civil flights when given.
     live_traffic: object | None = None
+    # the civil traffic is live where this copy holds no feed: the core's copy of the
+    # scenario, rebuilt from SessionInfo (scenario.session_rebuild, phase 0-6c5o)
+    live_civil: bool = False
     # site records of a recorded session (None: the default list); the trainee sees the
     # radar network's picture (RADAR_NET, phase 0-6b4b: the IDEAL default is retired)
     radar_sites: list | None = None
@@ -79,6 +82,16 @@ class WAOScenario(BaseScenario):
     simulated: object | None = field(default=None, init=False, repr=False, compare=False)
     grants_authority_on_spawn = False
     _world_time: float = field(default=0.0, init=False)
+
+    @property
+    def civil_is_live(self) -> bool:
+        """Real civil traffic (ADS-B) replaces the scripted civil flights."""
+        return self.live_traffic is not None or self.live_civil
+
+    @property
+    def setup(self) -> str:
+        """The session setup's name of the scenario (SessionInfo.setup, phase 0-6c5o)."""
+        return "WAO1-SCRIPT"
 
     def build_plan(self) -> SessionPlan:
         rng = random.Random(self.seed)
@@ -166,7 +179,7 @@ class WAOScenario(BaseScenario):
             ),
         ]
 
-        if self.live_traffic is not None:
+        if self.civil_is_live:
             civil = []
 
         winds = {
@@ -202,9 +215,9 @@ class WAOScenario(BaseScenario):
             from runtime.observation_model import make_observation_model
 
             self.observation_model = make_observation_model("RADAR_NET", seed=self.seed, radar_sites=self.radar_sites)
-        # the session's plan: each side builds its operations from it, the core
-        # (runtime.core_engine.CoreEngine.open_session, phase 0-6c5b) and the simulator
-        # (sim.engine.SimulatorEngine.bind_operations, phase 0-6c4a)
+        # the session's plan: the simulator builds its operations from it
+        # (sim.engine.SimulatorEngine.bind_operations, phase 0-6c4a); the core from the same
+        # plan rebuilt from the SessionInfo it announces (scenario.session_rebuild, phase 0-6c5o)
         self.plan = self.build_plan()
 
     def update(self, world: World, simulation_time: float) -> None:

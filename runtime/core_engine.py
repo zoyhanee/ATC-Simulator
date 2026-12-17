@@ -662,7 +662,9 @@ class CoreEngine:
         """
         The core's operations built from the session's plan (scenario.session_plan,
         phase 0-6c5b: the core builds its own, the scenario only the plan), in the
-        core's world. No plan: a run without flight plans.
+        core's world. Whoever runs the core rebuilds the plan from the session's
+        SessionInfo (scenario.session_rebuild, phase 0-6c5o). No plan: a run without
+        flight plans.
         """
 
         if plan is None:

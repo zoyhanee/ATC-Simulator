@@ -49,6 +49,7 @@ from knowledge.location import Location
 from knowledge.waypoint import Waypoint
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
+from scenario.session_rebuild import scenario_for
 
 COMMANDS = {
     cls.__name__: cls
@@ -59,7 +60,6 @@ COMMANDS = {
     )
 }
 COMMAND_EVENTS = ("COMMAND_EXECUTED", "COMMAND_REJECTED")
-WAO_IDS = ("WAO1", "WAO2", "WAO3", "WAO5", "WAO6")
 
 
 @dataclass
@@ -228,47 +228,9 @@ class ReplaySession:
         return None
 
     def build_scenario(self):
-        name = self.scenario_name
-        seed = self.header.get("seed")
         session = (self.header.get("metadata") or {}).get("session") or {}
-        known = name in WAO_IDS or name in ("WAO1-SCRIPT", "WAO1", "DRILL-TRANSIT", "DRILL-CONFLICT")
-        observation = session.get("observation", "IDEAL")       # a log without it was observed as IDEAL
-        if known and observation != "RADAR_NET":
-            raise ValueError(f"a session observed as {observation} cannot be replayed "
-                             "(the IDEAL and single RADAR observations were retired, phase 0-6b4b)")
-        live = self._live_traffic()
-        if name in WAO_IDS and session.get("day_plan"):
-            from operations.day_plan import DayPlan
-            from scenario.sortie_plan import WAOSessionConfig
-            from scenario.wao_training_scenario import WAOTrainingScenario
-
-            plan = DayPlan.from_dict(session["day_plan"])
-            config = WAOSessionConfig(
-                position=session.get("position", name),
-                difficulty=session.get("difficulty", "NORMAL"),
-                start_clock_s=float(session.get("start_clock_s", _clock(session.get("start_clock", "09:00")))),
-                duration_s=float(session.get("duration_s", 3600.0)),
-                seed=int(session.get("seed", seed or 0)),
-                observation=observation,
-                day_plan=plan,
-                encounters=bool(session.get("encounters", False)),
-                encounter_params=session.get("encounter_params"),
-                radar_sites=session.get("radar_sites"),
-            )
-            return WAOTrainingScenario(config=config, live_traffic=live)
-        if name in ("WAO1-SCRIPT", "WAO1") or name in WAO_IDS:
-            from scenario.wao_scenario import WAOScenario
-
-            return WAOScenario(position=self.header.get("position") or "WAO1", seed=seed or 7, live_traffic=live,
-                               radar_sites=session.get("radar_sites"))
-        if name in ("DRILL-TRANSIT", "DRILL-CONFLICT"):
-            from scenario.drill_scenario import DrillScenario
-
-            return DrillScenario(drill=name.removeprefix("DRILL-"), position=self.header.get("position") or "WAO1",
-                                 seed=7 if seed is None else seed, live_traffic=live,
-                                 encounter_params=session.get("encounter_params") or {},
-                                 observation=observation, radar_sites=session.get("radar_sites"))
-        raise ValueError(f"scenario {name!r} cannot be replayed (the ARRIVAL / CONFLICT demos were retired, phase 0-3e)")
+        return scenario_for(self.scenario_name, seed=self.header.get("seed"), position=self.header.get("position"),
+                            session=session, live_traffic=self._live_traffic())
 
     def build_engine(self, bus=None) -> SimulationEngine:
         """A fresh engine for the log (on `bus`: a simulator host's bus that outlives it, 0-4d2)."""
@@ -381,7 +343,3 @@ class ReplaySession:
         report.events_replayed = replayed_events[0]
         return report
 
-
-def _clock(text: str) -> float:
-    hh, mm = (int(v) for v in text.split(":"))
-    return hh * 3600.0 + mm * 60.0

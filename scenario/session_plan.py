@@ -15,7 +15,9 @@ own; the core takes the ADS-B route database from it as well until phase 0-6c4
 moves that.
 
 The plan is not changed once built; the core takes copies of its sorties,
-civil flights, delays, settings and session config.
+civil flights, delays, settings and session config. The core's plan is its own
+build from the session's SessionInfo (scenario.session_rebuild, phase 0-6c5o),
+which sets the received day plan source before anything reads the plan.
 """
 
 from __future__ import annotations

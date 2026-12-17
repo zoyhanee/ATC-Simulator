@@ -408,7 +408,7 @@ def test_earlier_engine_attributes_reach_their_side() -> None:
 
 
 def test_both_sides_are_built_from_the_session_plan_and_the_result_reads_the_copy() -> None:
-    """Phase 0-6c4a: the core and the simulator each build their side from the scenario's plan, not from each other."""
+    """Phase 0-6c4a: each side builds from the session plan (the core from its rebuild, 0-6c5o), not from the other."""
     from operations.sortie import SortieStatus
 
     scenario = WAOScenario(seed=7)
