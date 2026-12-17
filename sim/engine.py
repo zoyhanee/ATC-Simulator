@@ -130,8 +130,12 @@ class SimulatorEngine:
         if self.bus is not None:
             self._core_events = self.bus.reader(topics.EVENTS)
             # a transient-local topic (DDS) hands a new reader the writer's history, an earlier session's events
-            # on a bus that outlives sessions; this session's core has published none yet (it does in its tick)
-            self._core_events.take()
+            # on a bus that outlives sessions; this session's core has published none yet (it does in its tick).
+            # A gated reader's take gives only what was admitted: its clear drops what came (runtime.sim_side)
+            drop = getattr(self._core_events, "clear", None)
+            if drop is None:
+                drop = self._core_events.take
+            drop()
             self.outbox.sent = {}
         self.operations = SimulatedOperations(
             plan,

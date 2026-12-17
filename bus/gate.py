@@ -15,10 +15,11 @@ messages more, then releases them. Messages that come early stay held
 for the next marker.
 
 Gated are the other side's counted topics that this side reads
-(`topics.FROM_SIMULATOR` for the core). Everything else (other topics'
-readers, publish, dispose, has_readers ...) goes to the shared bus
-unchanged. One writer per gated topic (bus/lockstep.py preconditions):
-a message of anyone else would be held as if it were the other side's.
+(`topics.FROM_SIMULATOR` for the core, `topics.FROM_CORE` for the
+simulator, phase 0-6c5v). Everything else (other topics' readers,
+publish, dispose, has_readers ...) goes to the shared bus unchanged.
+One writer per gated topic (bus/lockstep.py preconditions): a message
+of anyone else would be held as if it were the other side's.
 A gated reader must exist before the other side publishes what its next
 marker counts (create readers right after a marker), or that admit waits
 for messages the reader never gets.

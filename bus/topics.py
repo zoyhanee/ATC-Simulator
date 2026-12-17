@@ -109,3 +109,8 @@ RETAINED = frozenset({SYSTEM_TRACKS, FLIGHT_STRIPS, MOA_BOARD, EVENTS})
 # ADS-B, flight progress): a core that takes the simulator's markers reads them through a gate that
 # hands out only what the markers counted (bus.gate, phase 0-6c5s)
 FROM_SIMULATOR = frozenset({PLOTS, ADSB, COORDINATION, FLIGHT_PLAN_FILED, SIM_EVENTS, COMMAND_PROGRESS})
+
+# the counted topics the core sends the simulator (clearances, its state, its numbered events): a
+# simulator that takes the core's markers reads them through a gate the same way (runtime.sim_side,
+# phase 0-6c5v)
+FROM_CORE = frozenset({CLEARANCE, CORE_STATE, EVENTS})

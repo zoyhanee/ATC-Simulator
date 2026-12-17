@@ -21,6 +21,7 @@ from runtime.core_tick import CoreTick
 from runtime.event_stream import EventStream
 from runtime.observation import Observation
 from runtime.observation_model import PerfectObservationModel
+from runtime.sim_side import SimSide
 from runtime.simulation_result import SimulationResult
 from runtime.simulation_step_result import SimulationStepResult
 from runtime.world import World
@@ -80,7 +81,9 @@ class SimulationEngine:
     its own does, and opens the session on the marker after SessionInfo;
     the core is built by runtime.core_process.CoreProcess, with a clock
     of its own that takes each marker's tick and time (0-6c5u): step 1
-    advances the simulator's clock only.
+    advances the simulator's clock only. The simulator then reads the
+    core's clearances, state and events behind a gate of its own,
+    admitted on the core's markers (runtime.sim_side.SimSide, 0-6c5v).
 
     1. advance clock (dt = clock.delta_time seconds)
     2. sim: scenario update (spawns); its operations steps
@@ -178,7 +181,8 @@ class SimulationEngine:
     # with split_core)
     gate_core: bool = field(default_factory=lambda: os.environ.get("ATC_GATE_CORE") == "1")
     # the core answers the simulator's markers it reads on the bus (runtime.core_side, phase 0-6c5t), as a core in a
-    # process of its own does, behind the gate; for a session's scenario only; on for the engine with ATC_SPLIT_CORE=1
+    # process of its own does, behind the gate; for a session's scenario only; on for the engine with ATC_SPLIT_CORE=1.
+    # The simulator then reads the core's messages behind a gate of its own too (runtime.sim_side, phase 0-6c5v)
     split_core: bool = field(default_factory=lambda: os.environ.get("ATC_SPLIT_CORE") == "1")
 
     # the two sides of a tick
@@ -188,6 +192,7 @@ class SimulationEngine:
     core_bus: CountingBus = field(init=False)
     sim_bus: CountingBus = field(init=False)
     core_gate: GatedBus | None = field(default=None, init=False)     # gate_core / split_core: the readers' gate
+    sim_gate: GatedBus | None = field(default=None, init=False)      # split_core: the simulator's readers' gate
     # Event / TimeSync messages on the bus
     events: EventStream = field(init=False)
     day_plan: DayPlanPublisher = field(init=False)            # the session's day plan on the bus (0-4b3)
@@ -198,6 +203,7 @@ class SimulationEngine:
     # (it opens the session and holds its radar picture)
     core_process: CoreProcess | None = field(default=None, init=False)
     core_side: CoreSide | None = field(default=None, init=False)
+    sim_side: SimSide | None = field(default=None, init=False)       # the simulator's reading of the core's markers
 
     _session_info: Any = field(default=None, init=False, repr=False)   # withdrawn when the engine closes
 
@@ -231,8 +237,14 @@ class SimulationEngine:
             self.bus = default_bus()
         if self.core_world is None:
             self.core_world = World() if getattr(self.scenario, "builds_session_plan", False) else self.world
-        self.sim_bus = CountingBus(self.bus)
-        if self.split_core and getattr(self.scenario, "builds_session_plan", False):
+        split = self.split_core and getattr(self.scenario, "builds_session_plan", False)
+        if split:
+            # the simulator reads the core's messages through a gate of its own, admitted on the core's markers
+            # (phase 0-6c5v); its gated readers exist before the core publishes anything
+            self.sim_gate = GatedBus(self.bus, topics.FROM_CORE)
+            self.sim_side = SimSide(self.sim_gate, self.bus)
+        self.sim_bus = CountingBus(self.sim_gate or self.bus)
+        if split:
             from scenario.session_rebuild import session_plan
 
             # the core built as a process of its own would build it (phase 0-6c5u), with a clock of its own; the
@@ -375,13 +387,18 @@ class SimulationEngine:
         replay's checkpoint comparison): the core's, its state of the end
         of the tick to the simulator again (the truth graph names flights
         as the core's catalog does), then the simulated world's. A recorded
-        checkpoint does the same inside the tick (phase 0-6c5e).
+        checkpoint does the same inside the tick (phase 0-6c5e). With a
+        core side the simulator reads that state once a core marker counted
+        it (0-6c5v): it goes with a round trip between ticks.
         """
         if self.operations is None:
             return
         self.core_world.relationships.update(self.core)
         self.core.send_state(v1.CoreStatePoint.CSP_TICK_END)
-        self.simulator.take_core_state()
+        if self.sim_side is not None:
+            self.take_between_ticks()
+        else:
+            self.simulator.take_core_state()
         self.world.truth_relationships.update(self.simulator)
 
     def _initialize_scenario(self) -> None:
@@ -499,12 +516,21 @@ class SimulationEngine:
         """
         A marker of the simulator with its counts since its last one (0-6c5m); a gated core takes it
         and is handed the messages it counts (phase 0-6c5s), as a core in a process of its own. A core
-        side reads the marker on the bus, admits them itself and answers (phase 0-6c5t).
+        side reads the marker on the bus, admits them itself and answers (phase 0-6c5t); the simulator
+        then admits what the core's answer counts through its own gate (phase 0-6c5v).
         """
         sent = self.sim_bus.take_sent()
         self.events.time_sync(self.clock.tick, self.clock.time, phase, "sim", sent)
         if self.core_side is not None:
-            self.core_side.pump(expected=1)
+            try:
+                self.core_side.pump(expected=1)
+            except BaseException:
+                # the core's answer if it went before the step raised (a message between ticks the core
+                # refused), so that the simulator takes the state it counts
+                self.sim_side.admit_arrived()
+                raise
+            # the core's answer and what it counts for the simulator (phase 0-6c5v)
+            self.sim_side.wait(phase, self.clock.tick)
         elif self.core_gate is not None:
             self.core_gate.admit(sent)
 
@@ -678,6 +704,9 @@ class SimulationEngine:
         self.bus.clear()
         if self.core_gate is not None:
             self.core_gate.drop_held()      # and what the core's gate held of it
+        if self.sim_gate is not None:
+            self.sim_gate.drop_held()       # and the simulator's, with the core's markers it had not admitted
+            self.sim_side.drop()
         # and the old session's counts: the next session's first markers count its own messages (0-6c5m)
         self.core_bus.take_sent()
         self.sim_bus.take_sent()
@@ -714,6 +743,8 @@ class SimulationEngine:
                 operations.close_readers()
             self.core.close()
         self.simulator.close()
+        if self.sim_side is not None:
+            self.sim_side.close()
 
     def reset(self) -> None:
         """

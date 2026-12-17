@@ -35,13 +35,27 @@ def imported(path: Path) -> set[str]:
     return names
 
 
+def _record(obj, name: str, into: list) -> None:
+    """Keep what `obj.<name>()` returns in `into` as well."""
+    original = getattr(obj, name)
+
+    def call() -> list:
+        got = original()
+        into.extend(got)
+        return got
+
+    setattr(obj, name, call)
+
+
 def test_each_side_imports_nothing_of_the_other() -> None:
     # the core's engine, its half of a tick (0-6c5r), the core driven by the markers (0-6c5t) and its process (0-6c5u)
     for name in ("core_engine.py", "core_tick.py", "core_side.py", "core_process.py"):
         core = imported(ROOT / "runtime" / name)
         assert not {m for m in core if m.split(".")[0] in {"sim", "scenario", "physics", "navigation", "scoring"}}
-    simulator = imported(ROOT / "sim" / "engine.py")
-    assert not {m for m in simulator if m.split(".")[0] in {"commands", "core"} or m == "runtime.core_engine"}
+    # the simulator's engine and its reading of the core's markers (0-6c5v)
+    for path in (ROOT / "sim" / "engine.py", ROOT / "runtime" / "sim_side.py"):
+        simulator = imported(path)
+        assert not {m for m in simulator if m.split(".")[0] in {"commands", "core"} or m.startswith("runtime.core")}
 
 
 def test_the_simulator_reads_the_core_state_through_its_view() -> None:
@@ -434,6 +448,7 @@ def test_a_core_driven_by_the_markers_runs_the_same_session() -> None:
         engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), split_core=split, gate_core=split)
         engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
         assert (engine.core_side is not None) == split and (engine.core_gate is not None) == split
+        assert (engine.sim_side is not None) == split and (engine.sim_gate is not None) == split    # 0-6c5v
         logged = []
         for tick in range(600):
             if tick == 300:
@@ -505,6 +520,85 @@ def test_a_marker_the_core_side_does_not_get_stops_the_tick() -> None:
     engine.core_side.pump = lambda expected=0: pump(expected=expected + 1, timeout_s=0.05)
     with pytest.raises(TimeoutError):
         engine.tick()
+    engine.close()
+
+
+def test_the_simulator_reads_what_the_core_sends_once_the_cores_marker_counted_it() -> None:
+    """
+    Phase 0-6c5v: with a core side the simulator reads the core's clearances, state and events through a gate
+    of its own; a message of the core reaches it only with the core's next marker, which counts it.
+    """
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), split_core=True)
+    engine.tick()
+    assert set(engine.sim_gate._readers) == topics.FROM_CORE
+    engine.core.send_state(v1.CoreStatePoint.CSP_OPERATIONS)       # on the core's own (counting) bus
+    states = engine.simulator._core_state
+    assert states.take() == []
+    engine._sim_sent_between()      # the core's answer, PHASE_BETWEEN_TAKEN, counts it
+    assert engine.sim_side.last.phase == v1.TickPhase.PHASE_BETWEEN_TAKEN
+    assert [state.point for state in states.take()] == [v1.CoreStatePoint.CSP_OPERATIONS]
+    engine.close()
+
+
+def test_the_simulator_gets_the_cores_answer_also_to_a_message_it_refused() -> None:
+    """
+    Phase 0-6c5v: a core side that refuses a message between ticks sends its state and its marker, then raises;
+    the simulator still takes that state, and the markers of both sides stay paired for the next tick.
+    """
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), split_core=True)
+    engine.tick()
+    core = engine.core
+
+    def refuse() -> None:
+        core.send_state(v1.CoreStatePoint.CSP_OPERATIONS)
+        raise ValueError("refused")
+
+    core.take_between_ticks = refuse
+    taken: list = []
+    _record(engine.simulator._core_state, "take", taken)
+    with pytest.raises(ValueError, match="refused"):
+        engine.take_between_ticks()
+    assert [state.point for state in taken] == [v1.CoreStatePoint.CSP_OPERATIONS]
+    del core.take_between_ticks         # (the tick's start takes what came between ticks too)
+    engine.tick()
+    last = engine.sim_side.last
+    assert (last.phase, last.stamp.tick) == (v1.TickPhase.PHASE_TICK_DONE, engine.clock.tick)
+    assert engine.sim_side._pending == [] and engine.sim_side._time.take() == []
+    engine.close()
+
+
+def test_the_simulator_waits_for_the_cores_answer_to_its_last_marker() -> None:
+    """
+    Phase 0-6c5v: the simulator admits the core's markers in order up to the answer to its last marker; an
+    earlier answer that came late is admitted first and does not stand for it.
+    """
+    from bus.gate import GatedBus
+    from runtime.event_stream import EventStream
+    from runtime.sim_side import SimSide
+
+    bus = InProcessBus()
+    side = SimSide(GatedBus(bus, topics.FROM_CORE), bus)
+    marks = EventStream(bus)
+    p = v1.TickPhase
+    marks.time_sync(1, 1.0, p.PHASE_BETWEEN_TAKEN, "core", [])      # the answer to an earlier marker, late
+    with pytest.raises(TimeoutError):
+        side.wait(p.PHASE_INPUT_COMPLETE, 2, timeout_s=0.05)
+    assert side.last.phase == p.PHASE_BETWEEN_TAKEN
+    marks.time_sync(2, 2.0, p.PHASE_COMMANDS_DONE, "core", [])
+    side.wait(p.PHASE_INPUT_COMPLETE, 2)
+    assert (side.last.phase, side.last.stamp.tick) == (p.PHASE_COMMANDS_DONE, 2)
+    side.close()
+
+
+def test_a_checkpoint_comparison_hands_the_simulator_the_cores_state_with_a_marker() -> None:
+    """Phase 0-6c5v: out of the tick's order, the core's state of the end of the tick goes with a round trip."""
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), split_core=True)
+    engine.tick()
+    taken: list = []
+    _record(engine.simulator._core_state, "take", taken)
+    engine.refresh_relationships()
+    assert [state.point for state in taken] == [v1.CoreStatePoint.CSP_TICK_END]
+    assert engine.sim_side.last.phase == v1.TickPhase.PHASE_BETWEEN_TAKEN
     engine.close()
 
 
@@ -890,19 +984,29 @@ def test_the_simulator_scores_the_core_events_it_reads_on_the_bus() -> None:
     assert SimulationEngine(world=World()).simulator.take_core_events() == []      # no session: none read
 
 
-def test_a_new_session_scores_none_of_the_last_ones_events_on_dds() -> None:
-    """Phase 0-6c5g: EVENTS is transient-local on DDS; a session on a bus that outlives it reads none of its events."""
+@pytest.mark.parametrize("split", [False, True])
+def test_a_new_session_scores_none_of_the_last_ones_events_on_dds(split: bool) -> None:
+    """
+    Phase 0-6c5g: EVENTS is transient-local on DDS; a session on a bus that outlives it reads none of its events.
+    Behind the simulator's gate (0-6c5v) the history it dropped is not released with the core's next marker.
+    """
     pytest.importorskip("cyclonedds")
     from bus.dds import DdsBus
 
     bus = DdsBus()
-    first = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
-    for _ in range(60):
+    first = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus, split_core=split)
+    for _ in range(90):     # (events at other ticks than the next session's)
         first.tick()
     assert bus.published[topics.EVENTS] > 0
     first.close()
-    second = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
+    second = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus, split_core=split)
     assert second.simulator.take_core_events() == []
+    taken: list = []
+    _record(second.simulator, "take_core_events", taken)
+    for _ in range(60):
+        second.tick()
+        assert {event.tick for event in taken} <= {second.clock.tick}     # this tick's events only
+        taken.clear()
     second.close()
 
 
