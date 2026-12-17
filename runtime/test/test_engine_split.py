@@ -325,6 +325,39 @@ def test_an_engine_without_a_session_sends_nothing_between_ticks() -> None:
     assert _exchange(bus.log) == []
 
 
+def test_a_tick_runs_in_the_order_of_two_processes() -> None:
+    """
+    Phase 0-6c5q: the simulator's operations steps and radar plots go before its
+    PHASE_INPUT_COMPLETE and the core starts its tick only after it; the simulator ends
+    its tick only after the core's PHASE_TICK_DONE.
+    """
+
+    bus = _LoggedBus()
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus)
+    engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
+    order: list[str] = []
+
+    def spy(target, side: str, name: str) -> None:
+        method = getattr(target, name)
+        setattr(target, name, lambda *a, **k: (order.append(f"{side}.{name}"), method(*a, **k))[1])
+
+    spy(engine.simulator, "sim", "run_operations")
+    spy(engine.simulator, "sim", "publish_plots")
+    spy(engine.simulator, "sim", "end_tick")
+    spy(engine.core, "core", "begin_operations")
+    spy(engine.core, "core", "run_operations")
+    spy(engine.core, "core", "receive_inputs")
+    publish = bus.publish
+    bus.publish = lambda topic, message: (order.append(message.phase.name) if topic == topics.TIME else None,
+                                          publish(topic, message))[1]
+    for _ in range(3):
+        order.clear()
+        engine.tick()
+        assert order == ["sim.run_operations", "sim.publish_plots", "PHASE_INPUT_COMPLETE",
+                         "core.begin_operations", "core.run_operations", "core.receive_inputs",
+                         "PHASE_COMMANDS_DONE", "PHASE_FLIGHT_DONE", "PHASE_TICK_DONE", "sim.end_tick"]
+
+
 def test_events_and_tick_markers_on_the_bus() -> None:
     engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
     engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])

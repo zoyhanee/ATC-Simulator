@@ -45,10 +45,10 @@ class _Shadowed(SimulationEngine):
         self.shadow = shadow
         self.ticks: list[tuple] = []
 
-    def _run_controller(self):
+    def _run_controller(self, truth):
         operations = self.operations
         operations.publish_flight_data(self.core_world)        # the strips and board as the agent sees them now
-        observation = super()._run_controller()           # publishes the tick's system tracks
+        observation = super()._run_controller(truth)      # publishes the tick's system tracks
         own_commands = list(self.core.command_queue._commands)
         own = [decision.to_data() for decision in self.controller_runner.decisions]
         self.shadow.step()
