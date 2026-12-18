@@ -431,6 +431,54 @@ def test_the_core_builds_the_agent_the_session_announces(split: bool) -> None:
     plain.close()
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_the_core_takes_its_checkpoints_from_the_session_announcement(split: bool, tmp_path) -> None:
+    """
+    Phase 0-6c6b (user decision "세션 알림에 실음"): the session announcement says whether it is recorded and
+    its checkpoint interval; a core side records and takes its checkpoints on the same ticks as the recorder
+    from it alone. A recorder the announcement does not match is refused; a session not announced as recorded
+    takes the recorder's checkpoints from the coordinator (one process, a recorder attached later).
+    """
+
+    from recording.session_recorder import SessionRecorder
+
+    bus = _LoggedBus()
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus, split_core=split,
+                              gate_core=split, recorded=True, checkpoint_interval_s=60.0)
+    announced = [m for topic, m in bus.log if topic == topics.SESSION]
+    assert [(m.recorded, m.checkpoint_interval_s) for m in announced] == [(True, 60.0)]
+    engine.recorder = SessionRecorder(str(tmp_path / "s.jsonl"), scenario="WAO", seed=7, position="WAO1",
+                                      controller="HUMAN", checkpoint_interval_s=60.0)
+    taken, cores = [], []
+    for _ in range(200):
+        engine.tick()
+        if engine.recorder.core._next_checkpoint == pytest.approx(engine.time + 60.0):   # the recorder took one
+            taken.append(engine.time)
+        if split and engine.core_side.checkpoint:
+            cores.append(engine.time)
+            assert engine.core_side.record
+    assert len(taken) == 4 and taken[1] - taken[0] == pytest.approx(60.0)
+    assert cores == (taken if split else [])
+    engine.recorder.close(engine.result())
+    engine.close()
+
+    for recorded, attached in ((True, False), (True, True), (False, True)):
+        other = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), split_core=split, gate_core=split,
+                                 recorded=recorded, checkpoint_interval_s=300.0)
+        if attached:
+            other.recorder = SessionRecorder(str(tmp_path / "o.jsonl"), scenario="WAO", seed=7, position="WAO1",
+                                             controller="HUMAN", checkpoint_interval_s=60.0)
+        if split and recorded:      # no recorder, or not the announced interval
+            with pytest.raises(ValueError, match="announced"):
+                other.tick()
+        else:
+            other.tick()            # one process: the coordinator hands its core the recorder's checkpoints
+            assert not split or other.core_side.checkpoint == bool(attached)
+        if attached:
+            other.recorder.close(other.result())
+        other.close()
+
+
 def test_an_engine_without_a_session_sends_nothing_between_ticks() -> None:
     """No flight plans (one process only): no SessionInfo, no round trip at the start."""
     bus = _LoggedBus()

@@ -195,6 +195,12 @@ class SimulationEngine:
     # agents handed in (controllers, set_controllers). ai_resolve_conflicts False: an open-loop agent
     ai_wao: bool = False
     ai_resolve_conflicts: bool = True
+    # the session is recorded, with a checkpoint every checkpoint_interval_s (the recorder's): the announcement
+    # says so (SessionInfo.recorded, phase 0-6c6b, user decision "세션 알림에 실음") and a core side takes its
+    # checkpoint ticks and whether it records from it; the recorder attached later must match. Not announced: in
+    # one process the coordinator hands a core side the recorder's (a recorder attached to any engine, as before)
+    recorded: bool = False
+    checkpoint_interval_s: float = 300.0
 
     # the two sides of a tick
     simulator: SimulatorEngine = field(init=False)
@@ -383,6 +389,8 @@ class SimulationEngine:
         core's steps in the order of the class docstring.
         """
 
+        if self.core_side is not None and self.recorded:
+            self._check_recording()         # before anything of the tick (0-6c6b)
         self.clock.advance()
         dt = self.clock.delta_time
         self.world.state.tick = self.clock.tick
@@ -408,15 +416,21 @@ class SimulationEngine:
         record = self.recorder is not None
         side = self.core_side
         if side is not None:
-            # what the coordinator still hands a core side in one process (a TRUTH comparison's losses)
-            due = getattr(self.recorder, "checkpoint_due", None)
-            side.checkpoint_due, side.record, side.losses = (due if callable(due) else None), record, conflicts
-            side.last_end = None
+            # what the coordinator still hands a core side in one process (a TRUTH comparison's losses); a core
+            # side of a session announced as recorded takes whether it records and its checkpoints from the
+            # announcement (0-6c6b, checked at the start of the tick); otherwise they come from here
+            if not self.recorded:
+                due = getattr(self.recorder, "checkpoint_due", None)
+                side.checkpoint_due, side.record = (due if callable(due) else None), record
+            side.losses, side.last_end = conflicts, None
         self._sim_marker(v1.TickPhase.PHASE_FLIGHT_DONE)
         if side is None:
             core_part, events = self.core_tick.end(conflicts, checkpoint, record)
         else:
             core_part, events = side.last_end       # its end on the marker (the pump raised if it did not come)
+            if side.checkpoint != checkpoint:
+                raise ValueError(f"the core's checkpoint ({side.checkpoint}) is not the recorder's ({checkpoint}) at "
+                                 f"t={self.clock.time}: the announced recording does not match the recorder")
 
         # the simulator's end once the core has ended the tick (phase 0-6c5q): its relationships on the
         # core's state, its score of the core's events read on the bus (0-6c5g)
@@ -435,6 +449,17 @@ class SimulationEngine:
                 checkpoint(self)
 
         return result
+
+    def _check_recording(self) -> None:
+        """
+        A core side records as the session announced (0-6c6b): the recorder (with its checkpoints) must be the
+        one announced, attached before the first tick.
+        """
+        interval = getattr(self.recorder, "checkpoint_interval_s", None)
+        if not callable(getattr(self.recorder, "checkpoint_due", None)) or (
+                interval is not None and float(interval) != float(self.checkpoint_interval_s)):
+            raise ValueError("a core side records as the session announced: an engine announced as recorded needs "
+                             "its recorder, with the announced checkpoint_interval_s")
 
     def _checkpoint_due(self) -> bool:
         """Whether the recorder takes a checkpoint at the end of this tick (recording.parts.checkpoint_due)."""
@@ -635,6 +660,7 @@ class SimulationEngine:
             setup=str(getattr(self.scenario, "setup", ""))[:24],
             live_civil=bool(getattr(self.scenario, "civil_is_live", False)),
             ai_wao=bool(self.ai_wao), ai_resolve_conflicts=bool(self.ai_resolve_conflicts),
+            recorded=bool(self.recorded), checkpoint_interval_s=float(self.checkpoint_interval_s),
         )
 
     def _publish_session(self) -> None:

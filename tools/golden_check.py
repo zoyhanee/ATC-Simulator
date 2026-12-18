@@ -80,7 +80,7 @@ def _replay_case(log: str, out: str) -> dict:
     from replay.replay_session import ReplaySession
 
     session = ReplaySession(log)
-    engine = session.build_engine()
+    engine = session.build_engine(recorded=True)
     header = session.header
     engine.recorder = SessionRecorder(
         out, scenario=session.scenario_name, seed=header.get("seed"), position=header.get("position"),

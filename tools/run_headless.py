@@ -65,9 +65,9 @@ def run(args, seed: int, out: str | None, verbose: bool = True):
         if not hasattr(args, option):     # callers built before these options
             setattr(args, option, default)
     scenario, name = make_scenario(args, seed)
-    # the core builds the agent of the session it announces (phase 0-6c6a)
+    # the core builds the agent of the session it announces (phase 0-6c6a) and records as it says (0-6c6b)
     engine = SimulationEngine(world=World(), scenario=scenario, ai_wao=True,
-                              ai_resolve_conflicts=not args.no_separation)
+                              ai_resolve_conflicts=not args.no_separation, recorded=bool(out))
     engine.scoring_enabled = args.scoring
     operations = engine.operations
 

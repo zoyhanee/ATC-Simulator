@@ -185,13 +185,15 @@ class SimulatorHost:
 
     def _start_engine(self) -> None:
         if self.replay is not None:
-            self.engine = self.replay.build_engine(bus=self.bus)
+            self.engine = self.replay.build_engine(bus=self.bus, recorded=self.record)
         else:
             scenario = self._make_scenario()
-            # a session's core builds its AI WAO itself, as the session announcement says (0-6c6a)
+            # a session's core builds its AI WAO itself and records as the session announcement says (0-6c6a,
+            # 0-6c6b; the recorder is opened when the session starts)
             self.engine = SimulationEngine(world=World(), scenario=scenario, bus=self.bus,
                                            route_lookup=self.core_routes,
-                                           ai_wao=bool(getattr(scenario, "builds_session_plan", False)))
+                                           ai_wao=bool(getattr(scenario, "builds_session_plan", False)),
+                                           recorded=self.record)
             self.engine.scoring_enabled = self.scoring
 
     def _started(self, resume: bool | None) -> None:

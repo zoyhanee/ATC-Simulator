@@ -69,6 +69,10 @@ module v1 {
     // (사용자 결정 2026-12-18 "세션 알림에 실음"; 리플레이 세션에는 없다)
     boolean    ai_wao;
     boolean    ai_resolve_conflicts; // false: 분리 해결을 하지 않음 (열린 고리 실행, run_headless --no-separation)
+    // 0-6c6b: 이 세션을 녹화하는지와 검사점 주기(초, 기록기의 것). 코어는 시뮬레이터의 기록기와 같은
+    // 규칙(세션 첫 틱부터, 주기마다)으로 검사점 틱을 정한다 (사용자 결정 2026-12-18 "세션 알림에 실음")
+    boolean    recorded;
+    Seconds    checkpoint_interval_s;
   };
 
   enum ClockMode { CLOCK_LOCKSTEP, CLOCK_REALTIME, CLOCK_PAUSED };

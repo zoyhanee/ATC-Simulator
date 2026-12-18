@@ -72,6 +72,8 @@ class SessionInfo(idl.IdlStruct, typename="atc.v1.SessionInfo"):
     live_civil: bool
     ai_wao: bool
     ai_resolve_conflicts: bool
+    recorded: bool
+    checkpoint_interval_s: 'atc.v1.Seconds'
 
 @annotate.final
 class ClockMode(idl.IdlEnum, typename="atc.v1.ClockMode", default="CLOCK_LOCKSTEP"):

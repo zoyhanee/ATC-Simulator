@@ -32,7 +32,7 @@ def main() -> None:
               f"commands {report.commands_replayed}, events {report.events_replayed}/{report.events_recorded}")
         print("REPLAY OK" if report.ok else "REPLAY DIFFERS")
         return
-    engine = session.build_engine()
+    engine = session.build_engine(recorded=bool(args.out))
     if args.out:
         from recording.session_recorder import SessionRecorder
 

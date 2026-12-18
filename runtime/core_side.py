@@ -36,8 +36,9 @@ the coordinator pumps the core after each of the simulator's markers
 directly (runtime.core_process.CoreProcess builds the core; the console's
 commands, the replay's inputs, the agents other than a session's AI WAO,
 which the core builds from the SessionInfo (0-6c6a), the recorder's
-checkpoints, the simulated losses of separation of an STCA
-TRUTH comparison) comes on the bus in a process of its own, or stays in
+checkpoints of a session not announced as recorded (one announced as
+recorded the core takes from the SessionInfo, 0-6c6b), the simulated
+losses of separation of an STCA TRUTH comparison) comes on the bus in a process of its own, or stays in
 one process (the TRUTH comparison).
 """
 
@@ -85,10 +86,14 @@ class CoreSide:
         self._session = shared_bus.reader(topics.SESSION)
         self.session: v1.SessionInfo | None = None
         self.picture: RadarPicture | None = None
-        # the end of the tick: whether the recorder takes a checkpoint at a time, and records the tick;
-        # the core's part of the last tick's result and its events
-        self.checkpoint_due: Callable[[float], bool] | None = None
+        # the end of the tick: whether the session is recorded and the time of its next checkpoint, as the session
+        # announced (phase 0-6c6b; the recorder's rule: the session's first tick, then every interval); in one
+        # process a session not announced as recorded takes both from the coordinator (`checkpoint_due`, a
+        # recorder attached later); whether the last tick took one; the core's part of the last tick's result
         self.record = False
+        self.checkpoint_due: Callable[[float], bool] | None = None
+        self._next_checkpoint: float | None = None
+        self.checkpoint = False
         # one process only: the simulated losses of separation of the tick, read by a core that reads the
         # ground truth (an STCA TRUTH comparison, bridge T16)
         self.losses: list = []
@@ -125,9 +130,12 @@ class CoreSide:
             elif mark.phase == INPUT_COMPLETE:
                 self.tick.commands(self.picture, self.model)
             elif mark.phase == FLIGHT_DONE:
-                checkpoint = self.checkpoint_due is not None and bool(self.checkpoint_due(clock.time))
+                if self._next_checkpoint is not None:
+                    self.checkpoint = self._checkpoint_due(clock.time)
+                else:
+                    self.checkpoint = self.checkpoint_due is not None and bool(self.checkpoint_due(clock.time))
                 losses = self.losses if self.core.reads_ground_truth else []
-                self.last_end = self.tick.end(losses, checkpoint, self.record)
+                self.last_end = self.tick.end(losses, self.checkpoint, self.record)
         return answered
 
     @property
@@ -171,9 +179,22 @@ class CoreSide:
             announced = [info for info in self._session.take() if not isinstance(info, Disposed)]
         return announced
 
+    def _checkpoint_due(self, time: float) -> bool:
+        """Whether the tick ending at `time` takes a recorder checkpoint (recording.parts, the same rule)."""
+        if time + 1e-9 < self._next_checkpoint:
+            return False
+        self._next_checkpoint = time + self.session.checkpoint_interval_s
+        return True
+
     def _open(self, info: v1.SessionInfo) -> None:
-        """The session's operations from its rebuilt plan, and the radar picture on the core's bus."""
+        """
+        The session's operations from its rebuilt plan, its agents, the radar picture on the core's bus, and
+        whether it is recorded with its checkpoints (0-6c6b).
+        """
         self.session = info
+        self.record = bool(info.recorded)
+        self._next_checkpoint = 0.0 if info.recorded else None
+        self.checkpoint_due = None
         self.core.open_session(self.rebuild(info))
         self.tick.open_agents(info)         # its agents, as the session says (0-6c6a)
         if self.picture is not None:

@@ -232,14 +232,17 @@ class ReplaySession:
         return scenario_for(self.scenario_name, seed=self.header.get("seed"), position=self.header.get("position"),
                             session=session, live_traffic=self._live_traffic())
 
-    def build_engine(self, bus=None) -> SimulationEngine:
-        """A fresh engine for the log (on `bus`: a simulator host's bus that outlives it, 0-4d2)."""
+    def build_engine(self, bus=None, recorded: bool = False) -> SimulationEngine:
+        """
+        A fresh engine for the log (on `bus`: a simulator host's bus that outlives it, 0-4d2); `recorded`: a
+        recorder (with the default checkpoint interval) will record the replay (SimulationEngine.recorded, 0-6c6b).
+        """
         live = None
         scenario = self.build_scenario()
         live = getattr(scenario, "live_traffic", None)
         if live is not None:
             live.reset()
-        self.engine = SimulationEngine(world=World(), scenario=scenario, bus=bus)
+        self.engine = SimulationEngine(world=World(), scenario=scenario, bus=bus, recorded=recorded)
         self.engine.auto_staffing = False     # recorded CONTROLLER_STAFFED
         # sessions recorded before scoring could be switched off were scored
         self.engine.scoring_enabled = bool((self.header.get("metadata") or {}).get("scoring", True))
