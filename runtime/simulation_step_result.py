@@ -129,7 +129,10 @@ class SimulationStepResult:
     @classmethod
     def join(cls, core: CoreStepResult, truth: TruthStepResult,
              events: list[BaseEvent]) -> SimulationStepResult:
-        """Both sides' parts of a tick; `events` are both sides' events in the engine's order."""
+        """
+        Both sides' parts of a tick; `events` are both sides' events in the engine's order (with the core in a
+        process of its own, the simulator's only, as the core numbered them, 0-6c6e).
+        """
         return cls(
             tick=core.tick,
             events=events,

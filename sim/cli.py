@@ -83,6 +83,7 @@ def host_from_args(args, parser: argparse.ArgumentParser, bus, paused: bool = Fa
     return SimulatorHost(
         bus, setup, record=not args.no_record, scoring=args.scoring, replay_session=args.replay_session,
         replay_path=args.replay, live_interval_s=args.live_interval, live_url=args.live_url, paused=paused,
+        separate_core=getattr(args, "separate_core", False), core_wait_s=getattr(args, "core_wait", 120.0),
     )
 
 

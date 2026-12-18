@@ -23,8 +23,10 @@ interfaces/README.md ("토픽과 QoS"). The engine runs unchanged on either.
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections import Counter
+from collections.abc import Iterable
 
 from cyclonedds.core import InstanceState, Policy, Qos
 from cyclonedds.domain import DomainParticipant
@@ -123,6 +125,10 @@ class DdsReader:
                     if last is not None:
                         out.append(Disposed(last))
 
+    def matched_writers(self) -> int:
+        """The writers DDS matched with this reader (its own participant's included)."""
+        return self._reader.get_subscription_matched_status().current_count if self._reader is not None else 0
+
     def __len__(self) -> int:
         return len(self._reader.read(N=1024)) if self._reader is not None else 0
 
@@ -159,6 +165,35 @@ class DdsBus:
         if topic not in self._writers:
             self._writers[topic] = DataWriter(self._publisher, self._topic(topic), qos=_qos(topic, "writer"))
         return self._writers[topic]
+
+    def open_writers(self, names: Iterable[str]) -> None:
+        """
+        Make the writers of `names` now: a process that works with another (python -m corehost, 0-6c6e) does so
+        before its first publish, so that DDS discovery has found the other side's readers by then.
+        """
+        for topic in names:
+            self._writer(topic)
+
+    def remote_readers(self, topic: str) -> int:
+        """How many readers of other participants this bus's writer of `topic` has found (DDS discovery)."""
+        matched = self._writer(topic).get_publication_matched_status().current_count
+        return max(0, matched - len(self._readers.get(topic, ())))
+
+    def wait_for_readers(self, names: Iterable[str], timeout_s: float, poll_s: float = 0.02) -> None:
+        """
+        Wait until this bus's writer of each topic of `names` has found a reader of another participant (a
+        process that works with this one is up and reads them; a reliable volatile message written before
+        that is lost to it). TimeoutError names the topics still unread.
+        """
+        names = sorted(names)
+        end = time.monotonic() + timeout_s
+        while True:
+            unread = [topic for topic in names if self.remote_readers(topic) == 0]
+            if not unread:
+                return
+            if time.monotonic() > end:
+                raise TimeoutError(f"no reader of {unread} found after {timeout_s} s (partition {self.partition})")
+            time.sleep(poll_s)
 
     def reader(self, topic: str) -> DdsReader:
         readers = self._readers.setdefault(topic, [])

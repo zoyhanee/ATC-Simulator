@@ -107,3 +107,17 @@ def test_engine_runs_the_same_on_dds() -> None:
     assert {"DECISION_MADE", "COMMAND_EXECUTED", "HANDOFF_ACCEPTED"} <= {kind for _i, kind, _s in got}
     assert engine.bus.published[topics.COORDINATION] > 0            # simulated positions crossed DDS
     assert engine.bus.published[topics.CONTROL_INPUT] > 0           # commands too
+
+
+def test_a_writer_tells_when_another_participant_reads_it() -> None:
+    partition = f"t-{id(object())}"
+    one, other = DdsBus(partition), DdsBus(partition)
+    one.open_writers([topics.TIME])
+    one.reader(topics.TIME)                      # a reader of its own participant does not count
+    with pytest.raises(TimeoutError, match="atc_v1_time"):
+        one.wait_for_readers([topics.TIME], timeout_s=0.3)
+    other.reader(topics.TIME)
+    one.wait_for_readers([topics.TIME], timeout_s=10.0)
+    assert one.remote_readers(topics.TIME) == 1
+    one.close()
+    other.close()

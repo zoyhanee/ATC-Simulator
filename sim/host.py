@@ -73,8 +73,17 @@ class SimulatorHost:
         log_dir: str = "logs",
         host_id: str = "sim",
         paused: bool = False,
+        separate_core: bool = False,
+        core_wait_s: float = 120.0,
     ) -> None:
+        if separate_core and (record or replay_session):
+            # (phase 0-6c6e: where a separate core's part of the log goes is not decided yet)
+            raise ValueError("a simulator whose core runs in a process of its own neither records nor replays yet")
         self.bus = bus
+        # the core runs in a process of its own (python -m corehost, phase 0-6c6e): the engine waits for it on the bus
+        # (up to core_wait_s before each session), and the core looks the live flights' routes up itself
+        self.separate_core = separate_core
+        self.core_wait_s = core_wait_s
         self.setup = setup or SessionSetup()
         self.record = record
         self.scoring = scoring
@@ -193,7 +202,8 @@ class SimulatorHost:
             self.engine = SimulationEngine(world=World(), scenario=scenario, bus=self.bus,
                                            route_lookup=self.core_routes,
                                            ai_wao=bool(getattr(scenario, "builds_session_plan", False)),
-                                           recorded=self.record)
+                                           recorded=self.record, separate_core=self.separate_core,
+                                           core_wait_s=self.core_wait_s)
             self.engine.scoring_enabled = self.scoring
 
     def _started(self, resume: bool | None) -> None:
@@ -242,7 +252,8 @@ class SimulatorHost:
         self._stop_live()
         self.live_manager = self._make_live_manager()
         # the core looks the live flights' routes up itself (phase 0-6c4d, the user's choice)
-        self.core_routes = self._route_lookup() if self.setup.traffic == "LIVE" else None
+        live = self.setup.traffic == "LIVE" and not self.separate_core
+        self.core_routes = self._route_lookup() if live else None
         name = self.setup.scenario
         if name in WAO_IDS:
             self.setup.config.position = name

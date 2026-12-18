@@ -116,6 +116,13 @@ python -m sim --scenario WAO1           # AI 없이 시뮬레이터
 python -m agent                         # 세션의 훈련 자리를 맡는 AI WAO (다른 터미널)
 ```
 
+운영 코어도 따로 띄울 수 있다(0-6c6e). 시뮬레이터는 코어가 버스에 붙을 때까지 기다린다. 이렇게 띄운 세션은 아직 기록하지 않는다.
+
+```bash
+python -m corehost                              # 운영 코어 (Ctrl-C로 멈춤)
+python -m sim --separate-core --no-record       # 코어를 기다리는 시뮬레이터 (다른 터미널)
+```
+
 견습생은 **MCRC 무기배정장교(WAO)** 포지션을 맡는다.
 기지 출발관제(Departure)로부터 전투기 편조를 이양받아, 비행계획에 배정된 MOA 진입점까지 유도한 뒤
 해당 MOA의 항공통제사(Weapons Controller)에게 이양한다.

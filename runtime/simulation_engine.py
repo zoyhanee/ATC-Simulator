@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import time as wallclock
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import UUID
@@ -23,12 +24,16 @@ from runtime.observation import Observation
 from runtime.observation_model import PerfectObservationModel
 from runtime.sim_side import SimSide
 from runtime.simulation_result import SimulationResult
-from runtime.simulation_step_result import SimulationStepResult
+from runtime.simulation_step_result import CoreStepResult, SimulationStepResult
 from runtime.world import World
 from scenario.base_scenario import BaseScenario
 from sim.day_plan import DayPlanPublisher
 from sim.engine import SimulatorEngine
 from sim.live_traffic import LiveTrafficManager
+
+# with the core in a process of its own (0-6c6e): how long the simulator lets what DDS hands its readers as they
+# are found (a running core's events of an earlier session) come before it drops it and announces the session
+SETTLE_S = 0.2
 
 
 def _delegate(side: str, name: str, writable: bool = False) -> property:
@@ -86,7 +91,10 @@ class SimulationEngine:
     admitted on the core's markers (runtime.sim_side.SimSide, 0-6c5v).
     On DDS the core may join the bus as a participant of its own in the
     same partition (core_participant, 0-6c5x): what the two sides send
-    each other then crosses DDS, as between two processes.
+    each other then crosses DDS, as between two processes. With
+    separate_core (0-6c6e, user decision "따로 띄움") the core runs in a
+    process of its own (python -m corehost): the engine builds no core and
+    waits for the core's answer to each marker on the DDS bus.
 
     1. advance clock (dt = clock.delta_time seconds)
     2. sim: scenario update (spawns); its operations steps
@@ -191,6 +199,13 @@ class SimulationEngine:
     # with split_core on DDS: the core joins the bus as a participant of its own in the bus's partition (phase
     # 0-6c5x), as a core in a process of its own does; it reads and sends only there. On with ATC_CORE_PARTICIPANT=1
     core_participant: bool = field(default_factory=lambda: os.environ.get("ATC_CORE_PARTICIPANT") == "1")
+    # the core runs in a process of its own (python -m corehost, phase 0-6c6e, user decision "따로 띄움"): the
+    # engine builds none and only waits for its answers on the DDS bus, a session's scenario only. Before it announces a
+    # session it waits up to core_wait_s for the core to read it (DDS discovery); each answer up to core_timeout_s.
+    # No recording yet and none of the core's objects in this process (operations, observation picture, commands)
+    separate_core: bool = False
+    core_wait_s: float = 60.0
+    core_timeout_s: float = 120.0       # (longer than the core's own wait for the simulator as it opens a session)
     # a session's core runs an AI WAO (RuleBasedWAO) it builds itself on its own operations, as the session
     # announcement says (SessionInfo.ai_wao, phase 0-6c6a, user decision "세션 알림에 실음"); False: only the
     # agents handed in (controllers, set_controllers). ai_resolve_conflicts False: an open-loop agent
@@ -203,14 +218,15 @@ class SimulationEngine:
     recorded: bool = False
     checkpoint_interval_s: float = 300.0
 
-    # the two sides of a tick
+    # the two sides of a tick (with separate_core the core's objects here are None: core, core_bus, core_tick, events)
     simulator: SimulatorEngine = field(init=False)
     core: CoreEngine = field(init=False)
     # each side's view of `bus`, counting what the side publishes for its next tick marker (0-6c5m)
     core_bus: CountingBus = field(init=False)
     sim_bus: CountingBus = field(init=False)
     core_gate: GatedBus | None = field(default=None, init=False)     # gate_core / split_core: the readers' gate
-    sim_gate: GatedBus | None = field(default=None, init=False)      # split_core: the simulator's readers' gate
+    # split_core / separate_core: the simulator's readers' gate
+    sim_gate: GatedBus | None = field(default=None, init=False)
     # the bus the core reads and sends on: `bus`, or its participant of its own (core_participant, 0-6c5x)
     core_shared_bus: Any = field(default=None, init=False)
     # Event / TimeSync messages on the bus: the core's, and the simulator's tick markers on its own view (0-6c5x)
@@ -262,24 +278,37 @@ class SimulationEngine:
             self.bus = default_bus()
         if self.core_world is None:
             self.core_world = World() if getattr(self.scenario, "builds_session_plan", False) else self.world
-        split = self.split_core and getattr(self.scenario, "builds_session_plan", False)
+        if self.separate_core:
+            self._check_separate()      # (before any reader is made on a bus that outlives the engine)
+        split = self.split_core and getattr(self.scenario, "builds_session_plan", False) and not self.separate_core
         own_participant = split and self.core_participant
         if own_participant and getattr(self.bus, "partition", None) is None:
             # (before any reader is made on a bus that outlives the engine)
             raise ValueError("a core on a participant of its own needs the DDS bus (ATC_BUS=dds)")
-        if split:
+        if split or self.separate_core:
             # the simulator reads the core's messages through a gate of its own, admitted on the core's markers
-            # (phase 0-6c5v); its gated readers exist before the core publishes anything
-            self.sim_gate = GatedBus(self.bus, topics.FROM_CORE)
+            # (phase 0-6c5v); its gated readers exist before the core publishes anything. A core in another process
+            # must find them first: the gate reads each topic from its making (early, 0-6c6e), and the simulator's
+            # writers of what the core reads are made now
+            self.sim_gate = GatedBus(self.bus, topics.FROM_CORE, early=self.separate_core)
             self.sim_side = SimSide(self.sim_gate, self.bus)
+            if self.separate_core:
+                self.bus.open_writers(self._read_by_core)
         self.sim_bus = CountingBus(self.sim_gate or self.bus)
         self.sim_markers = EventStream(self.sim_bus)
-        self.core_shared_bus = self._core_participant() if own_participant else self.bus
+        if not self.separate_core:
+            self.core_shared_bus = self._core_participant() if own_participant else self.bus
         try:
-            self._build_core(split)
+            if self.separate_core:
+                self._no_core()
+            else:
+                self._build_core(split)
             self.simulator = SimulatorEngine(self.world, self.scenario, self.sim_bus, clock=self.clock)
         except BaseException:
             self._close_core_participant()      # (nothing else holds it yet)
+            if self.sim_side is not None:
+                self.sim_side.close()           # and the simulator's readers of the core (on a bus that outlives it)
+                self.sim_gate.close_sources()
             raise
         self.day_plan = DayPlanPublisher()
 
@@ -294,6 +323,32 @@ class SimulationEngine:
             except Exception:  # noqa: BLE001, S110 - the scenario's own error is the one to raise
                 pass
             raise
+
+    # what a core in a process of its own reads of the simulator's (its markers and the counted topics; the session
+    # and the other keyed topics are transient-local and reach a reader found later)
+    _read_by_core = topics.FROM_SIMULATOR | {topics.TIME, topics.SESSION}
+
+    def _check_separate(self) -> None:
+        """What a core in a process of its own needs (0-6c6e)."""
+        if not getattr(self.scenario, "builds_session_plan", False):
+            raise ValueError("a core in a process of its own runs a session's scenario only (builds_session_plan)")
+        if getattr(self.bus, "partition", None) is None:
+            raise ValueError("a core in a process of its own needs the DDS bus (ATC_BUS=dds)")
+        if self.recorded or self.recorder is not None:
+            raise ValueError("a session with a core in a process of its own is not recorded yet (phase 0-6c6e)")
+        if self.controllers:
+            raise ValueError("a core in a process of its own builds its agents itself: no controllers handed in")
+
+    def _no_core(self) -> None:
+        """No core in this process (separate_core): none of its objects; its world stays empty."""
+        self.core_shared_bus = None
+        self.core_gate = self.core_bus = self.core = None
+        self.events = self.core_tick = None
+
+    @property
+    def _core_local(self) -> bool:
+        """The coordinator runs the core's steps itself (no core side in this process, no core in another)."""
+        return self.core_side is None and not self.separate_core
 
     def _build_core(self, split: bool) -> None:
         """The core on `core_shared_bus`: built as a process of its own would (split_core), or by the engine."""
@@ -348,18 +403,25 @@ class SimulationEngine:
         """Hand the core its agents (one process). Refused when the core builds the session's AI WAO (ai_wao)."""
         if self.ai_wao:
             raise ValueError("an engine whose core builds the AI WAO (ai_wao) takes no handed-in controllers")
+        self._core_here("hand the core its agents")
         self.controllers = list(controllers)
         self.core_tick.set_controllers(self.controllers)
 
+    def _core_here(self, what: str) -> None:
+        """Refuse what needs the core's objects when the core runs in a process of its own (0-6c6e)."""
+        if self.separate_core:
+            raise RuntimeError(f"cannot {what}: the core runs in a process of its own (python -m corehost); "
+                               "a console reaches it on the bus")
+
     @property
     def last_observation(self) -> Observation | None:
-        """The core's observation of the last tick (human console / AI)."""
-        return self.core_tick.last_observation
+        """The core's observation of the last tick (human console / AI); None with the core in another process."""
+        return self.core_tick.last_observation if self.core_tick is not None else None
 
     @property
     def controller_runner(self) -> ControllerRunner | None:
-        """The runner of the agents inside the core (None: no agents)."""
-        return self.core_tick.controller_runner
+        """The runner of the agents inside the core (None: no agents, or the core in another process)."""
+        return self.core_tick.controller_runner if self.core_tick is not None else None
 
     def submit_command(self, command: BaseCommand) -> None:
         """
@@ -367,6 +429,7 @@ class SimulationEngine:
         It is processed during the next tick.
         """
 
+        self._core_here("submit a command")
         self.core.submit_command(command)
 
     def set_ai(self, enabled: bool) -> None:
@@ -379,9 +442,11 @@ class SimulationEngine:
         self.take_between_ticks()
 
     def submit_decision(self, decision) -> None:
+        self._core_here("submit a decision")
         self.core.submit_decision(decision)
 
     def staff(self, position: str, agent: str) -> None:
+        self._core_here("staff a position")
         self.core.staff(position, agent)
 
     def tick(self) -> SimulationStepResult:
@@ -392,6 +457,8 @@ class SimulationEngine:
 
         if self.core_side is not None and self.recorded:
             self._check_recording()         # before anything of the tick (0-6c6b)
+        if self.separate_core and self.recorder is not None:
+            raise ValueError("a session with a core in a process of its own is not recorded yet (phase 0-6c6e)")
         self.clock.advance()
         dt = self.clock.delta_time
         self.world.state.tick = self.clock.tick
@@ -404,8 +471,8 @@ class SimulationEngine:
         self._sim_marker(v1.TickPhase.PHASE_INPUT_COMPLETE)
 
         # the core's tick on those inputs up to its commands (phase 0-6c5r: the core's half, runtime.core_tick);
-        # a core side has run it on the marker (phase 0-6c5t)
-        if self.core_side is None:
+        # a core side has run it on the marker (phase 0-6c5t), a core in another process on its own (0-6c6e)
+        if self._core_local:
             self.core_tick.commands(self.observation_picture, getattr(self.observation_model, "name", "IDEAL"),
                                     truth, self.scenario)
         # the simulator flies the tick (phase 0-6c5j: one call per side), then the core ends it: it takes the
@@ -425,7 +492,11 @@ class SimulationEngine:
                 side.checkpoint_due, side.record = (due if callable(due) else None), record
             side.losses, side.last_end = conflicts, None
         self._sim_marker(v1.TickPhase.PHASE_FLIGHT_DONE)
-        if side is None:
+        if self.separate_core:
+            # the core's part stays in its process: the result carries the simulator's (its events as the core
+            # numbered them, phase 0-6c5h)
+            core_part, events = CoreStepResult(tick=tick, time=now), None
+        elif side is None:
             core_part, events = self.core_tick.end(conflicts, checkpoint, record)
         else:
             core_part, events = side.last_end       # its end on the marker (the pump raised if it did not come)
@@ -437,11 +508,8 @@ class SimulationEngine:
         # core's state, its score of the core's events read on the bus (0-6c5g)
         score_result, scenario_result = self.simulator.end_tick(conflicts, dt, checkpoint)
         # and its part, joined with the core's
-        result = SimulationStepResult.join(
-            core_part,
-            self.simulator.step_result(events, conflicts, score_result, scenario_result, record=record),
-            events,
-        )
+        truth_part = self.simulator.step_result(events or [], conflicts, score_result, scenario_result, record=record)
+        result = SimulationStepResult.join(core_part, truth_part, truth_part.events if events is None else events)
 
         if self.recorder is not None:
             self.recorder(result)
@@ -477,6 +545,7 @@ class SimulationEngine:
         core side the simulator reads that state once a core marker counted
         it (0-6c5v): it goes with a round trip between ticks.
         """
+        self._core_here("refresh the core's relationships")
         if self.operations is None:
             return
         self.core_world.relationships.update(self.core)
@@ -498,7 +567,8 @@ class SimulationEngine:
         if model is not None:
             self.observation_model = model
         self._open_core_session()
-        if self.operations is not None and not getattr(self.observation_model, "publishes_system_tracks", False):
+        if self._session_operations is not None and not getattr(self.observation_model, "publishes_system_tracks",
+                                                                 False):
             # phase 0-6b4b (T19): a session's picture is the core's tracker's, never the ground truth
             raise ValueError(f"scenario {type(self.scenario).__name__} gives no radar observation "
                              "(IDEAL / single RADAR were retired, phase 0-6b4b)")
@@ -509,7 +579,7 @@ class SimulationEngine:
             attach = getattr(half, "attach_bus", None)
             if callable(attach):
                 attach(self.sim_bus if half is self.observation_plotting else self.core_bus)
-        operations = self.operations
+        operations = self._session_operations
         self.world.state.metadata.update({
             "scenario": type(self.scenario).__name__,
             "position": getattr(operations, "trainee_position", None),
@@ -536,7 +606,7 @@ class SimulationEngine:
 
         if plan is None:
             self._session_info = None
-            self.core.open_session(None)
+            self.core.open_session(None)        # (a core in another process has a plan: _check_separate)
             return
         info = self._session_info_of(plan)
         # (the core engine imports no scenario code: whoever runs the core rebuilds the plan)
@@ -545,13 +615,44 @@ class SimulationEngine:
         # the session on the bus (a reader takes it as the start of a session); a session that then
         # fails to open is withdrawn again (close). The simulator's view counts it: the marker that closes
         # it announces it (phase 0-6c5w), so that a core waits for it
+        if self.separate_core:
+            self._wait_for_core()
         self._session_info = info
         self.sim_bus.publish(topics.SESSION, info)
         self._sim_sent_between()
-        if self.core_side is None:
+        if self._core_local:
             self.core.open_session(rebuilt)
             self.core_tick.open_agents(info)
-        # (a core side has opened it on the marker, with its own rebuild, and answered: phase 0-6c5t)
+        # (a core side has opened it on the marker, with its own rebuild, and answered: phase 0-6c5t; a core in
+        # another process the same, 0-6c6e)
+
+    def _wait_for_core(self) -> None:
+        """
+        A core in a process of its own reads what the simulator sends from the session's first marker (0-6c6e):
+        wait until DDS found its readers of each topic the simulator writes for it and the simulator's gate found its
+        writers, then drop what came of the core meanwhile (a core that ran an earlier session hands its events'
+        history to a reader it finds, uncounted). A reader or writer of another participant is taken for the core's:
+        a second simulator or core on the partition is not told apart.
+        """
+        try:
+            self.bus.wait_for_readers(self._read_by_core, self.core_wait_s)
+            # and its writers of what the simulator reads (whose history, if any, then comes before the settle)
+            self.sim_gate.wait_for_writers(self.core_wait_s)
+        except TimeoutError as error:
+            raise TimeoutError(f"no core read the session in {self.core_wait_s} s: start it with python -m corehost on "
+                               f"the same partition ({error})") from None
+        wallclock.sleep(SETTLE_S)
+        self.sim_gate.drop_held()
+        self.sim_side.drop()
+
+    @property
+    def _session_operations(self) -> Any | None:
+        """
+        What the engine reads of the session's operations (its trainee position and seed; None: no session): the
+        core's, or with the core in another process the scenario's plan, which says the same and is there before the
+        simulator binds its own operations (0-6c6e).
+        """
+        return getattr(self.scenario, "plan", None) if self.separate_core else self.operations
 
     def _bind_simulator_operations(self) -> None:
         """
@@ -564,7 +665,7 @@ class SimulationEngine:
             return
         # the core's state as the session starts (phase 0-6c3c2), its answer to the SessionInfo (0-6c5p;
         # a core side answered on the marker, phase 0-6c5t)
-        if self.core_side is None:
+        if self._core_local:
             self.core.send_state(v1.CoreStatePoint.CSP_START)
             self._core_took_between()
         self.simulator.take_core_state()
@@ -584,7 +685,7 @@ class SimulationEngine:
         copy before its next tick. A core side answers on the marker (phase 0-6c5t).
         """
 
-        if self.core_side is not None:
+        if not self._core_local:
             try:
                 self._sim_sent_between()
             finally:
@@ -621,6 +722,8 @@ class SimulationEngine:
                 raise
             # the core's answer and what it counts for the simulator (phase 0-6c5v)
             self.sim_side.wait(phase, self.clock.tick)
+        elif self.separate_core:
+            self.sim_side.wait(phase, self.clock.tick, self.core_timeout_s)     # a core in another process (0-6c6e)
         elif self.core_gate is not None:
             self.core_gate.admit(sent)
 
@@ -676,12 +779,12 @@ class SimulationEngine:
         core the coordinator runs, a core side sends its own, 0-6c6d) and the day plan.
         """
 
-        operations = self.operations
+        operations = self._session_operations
         if operations is None or self._session_info is None:
             return
         # the bases' runways and winds (0-4d), right after the session: a console draws them before the first tick
         # (a core side sent them as it opened the session, 0-6c6d)
-        if self.core_side is None:
+        if self._core_local:
             operations.flight_data.publish_aerodromes(self.core_bus)
         # the day plan (phase 0-4b3): the sorties not yet airborne have no strip; the simulator
         # files it from its own copy of the plan (phase 0-6b4a, not the core's sortie objects)
@@ -701,8 +804,11 @@ class SimulationEngine:
     def observation_picture(self):
         """
         The core's half of the observation model (phase 0-6c5c: RadarPicture, the tracker's picture);
-        a core side's own (phase 0-6c5t: it builds it from the session's site records).
+        a core side's own (phase 0-6c5t: it builds it from the session's site records); None with the core in
+        another process (0-6c6e).
         """
+        if self.separate_core:
+            return None
         if self.core_side is not None:
             return self.core_side.picture
         return getattr(self.observation_model, "picture", self.observation_model)
@@ -712,7 +818,7 @@ class SimulationEngine:
         The two halves the engine binds, each once (a model without halves is both); only the
         simulator's with a core side, which binds its own picture (the model's stays unused).
         """
-        if self.core_side is not None:
+        if not self._core_local:
             return [self.observation_plotting]
         halves = [self.observation_plotting, self.observation_picture]
         if core_first:
@@ -732,7 +838,7 @@ class SimulationEngine:
 
         picture, plotting = self.observation_picture, self.observation_plotting
         operations = self.operations
-        if self.core_side is not None:
+        if not self._core_local:
             pass        # a core side gave its picture the flight data as it opened the session (phase 0-6c5t)
         elif not callable(getattr(picture, "set_flight_data", None)):
             return
@@ -798,7 +904,7 @@ class SimulationEngine:
         simulated = self.simulator.operations
         # a core side withdraws its own session's flight data (0-6c6d: on the next session's marker, or as it
         # closes); the coordinator only for a core it runs itself
-        flight_data = None if self.core_side is not None else getattr(self.operations, "flight_data", None)
+        flight_data = getattr(self.operations, "flight_data", None) if self._core_local else None
         core_bus = self.core_shared_bus
         if flight_data is not None:
             # the session's strips and MOA states end with it (phase 0-4), sent by the core where it sends them
@@ -806,7 +912,7 @@ class SimulationEngine:
         # undelivered messages of the old session go; the new session's readers start empty (the core's on its
         # participant too, 0-6c5x)
         self.bus.clear()
-        if core_bus is not self.bus:
+        if core_bus is not None and core_bus is not self.bus:
             core_bus.clear()
         if self.core_gate is not None:
             self.core_gate.drop_held()      # and what the core's gate held of it
@@ -815,7 +921,7 @@ class SimulationEngine:
             self.sim_side.drop()
         # and the old session's counts: the next session's first markers count its own messages (0-6c5m; a core
         # side drops its own as its session ends, 0-6c6d)
-        if self.core_side is None:
+        if self._core_local:
             self.core_bus.take_sent()
         self.sim_bus.take_sent()
         # its day plan too (phase 0-4b3), after the clear: a console keeps the plan across a
@@ -853,14 +959,17 @@ class SimulationEngine:
         operations = self.operations
         if self.core_process is not None:
             self.core_process.close()       # its session's flight data withdrawn (0-6c6d), then the same readers
-        else:
+        elif self._core_local:
             if operations is not None:
                 operations.close_readers()
             self.core_tick.close()
             self.core.close()
         self.simulator.close()
         if self.sim_side is not None:
-            self.sim_side.close()
+            try:
+                self.sim_side.close()
+            finally:
+                self.sim_gate.close_sources()
 
     def reset(self) -> None:
         """
@@ -868,9 +977,10 @@ class SimulationEngine:
         """
 
         self.clock.reset()
-        split = self.core_side is not None
+        split = not self._core_local
         if not split:
-            # (a core side lets go of its session itself, on the marker that announces the next one, 0-6c6d)
+            # (a core side, or a core in another process, lets go of its session itself, on the marker that announces
+            # the next one, 0-6c6d)
             self.core.reset()
             self.core_tick.reset()
         self.simulator.reset()

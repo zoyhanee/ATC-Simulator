@@ -4,6 +4,13 @@ The simulator as a process of its own (phase 0-4d3, docs/architecture/21_phase0_
     python -m sim --scenario WAO1                  # the simulator and the core, on DDS
     python -m ui.app --remote                      # a console that joins it (another terminal)
 
+With --separate-core the core runs in a process of its own (phase 0-6c6e), started first or later:
+
+    python -m corehost                             # the operational core
+    python -m sim --separate-core --no-record      # the simulator, which waits for the core
+
+Such a session is not recorded yet (where the core's part of the log goes is still to be decided).
+
 Both use ATC_BUS=dds and the partition ATC_BUS_PARTITION (atc-local when unset). The simulator
 runs the session in real time at its speed; a console steers it only with SimControl, and may
 come, go and come again (what it needs is kept for it on the bus). The simulator runs until it
@@ -30,6 +37,10 @@ def main(argv=None) -> int:
     parser.add_argument("--paused", action="store_true", help="start paused (a console resumes or steps it)")
     parser.add_argument("--exit-when-complete", action="store_true", help="stop once the session is complete")
     parser.add_argument("--max-seconds", type=float, default=None, help="stop after this many wall seconds")
+    parser.add_argument("--separate-core", action="store_true",
+                        help="the core runs in a process of its own (python -m corehost); needs --no-record")
+    parser.add_argument("--core-wait", type=float, default=120.0,
+                        help="with --separate-core: seconds to wait for the core before a session starts")
     # the console's own options when it starts the simulator for itself (python -m ui.app --spawn-sim)
     parser.add_argument("--from-console", action="store_true", help=argparse.SUPPRESS)
     argv = sys.argv[1:] if argv is None else list(argv)
@@ -37,7 +48,11 @@ def main(argv=None) -> int:
         args, _console_only = parser.parse_known_args(argv)
     else:
         args = parser.parse_args(argv)
+    if args.separate_core and (args.replay_session or not args.no_record):
+        parser.error("--separate-core neither records nor replays yet: add --no-record, without --replay-session")
     partition = use_dds(parser, "python -m sim")
+    if args.separate_core:
+        print(f"simulator: waiting for the core (python -m corehost) on DDS partition {partition}", flush=True)
     bus = default_bus()
     bus.retain = topics.RETAINED         # a console that joins later gets the picture, also while paused
     host = host_from_args(args, parser, bus, paused=args.paused)

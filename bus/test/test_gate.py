@@ -126,3 +126,27 @@ def test_drop_held_and_close() -> None:
     sim.publish(topics.COORDINATION, coordination(2.0))
     core.admit(sim.take_sent(), timeout_s=0.5)
     assert [m.value for m in kept.take()] == [2.0]
+
+
+def test_an_early_gate_reads_each_gated_topic_from_its_making() -> None:
+    shared = InProcessBus()
+    sim, core = CountingBus(shared), GatedBus(shared, topics.FROM_SIMULATOR, early=True)
+    sim.publish(topics.COORDINATION, coordination(1.0))        # before any gated reader: the gate's own reader has it
+    sim.take_sent()
+    first = core.reader(topics.COORDINATION)                    # a reader gets what comes from its making on
+    sim.publish(topics.COORDINATION, coordination(2.0))
+    core.admit(sim.take_sent())
+    second = core.reader(topics.COORDINATION)                   # made right after a marker
+    sim.publish(topics.COORDINATION, coordination(3.0))
+    core.admit(sim.take_sent())
+    assert [m.value for m in first.take()] == [2.0, 3.0]
+    assert [m.value for m in second.take()] == [3.0]
+    assert core.reader(topics.EVENTS).take() == []              # other topics go to the shared bus
+    first.close()
+    sim.publish(topics.COORDINATION, coordination(4.0))
+    core.admit(sim.take_sent(), timeout_s=0.5)
+    assert [m.value for m in second.take()] == [4.0]
+    core.wait_for_writers(timeout_s=0.1)                        # (an in-process bus has nothing to find)
+    core.close_sources()                                        # the side ends: nothing more comes
+    sim.publish(topics.COORDINATION, coordination(5.0))
+    assert second.take() == [] and shared.has_readers(topics.COORDINATION) is False

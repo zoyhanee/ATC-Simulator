@@ -91,7 +91,10 @@ class SimSide:
         return admitted
 
     def drop(self) -> None:
-        """Drop the markers taken and not admitted (a session's end, with the gate's drop_held)."""
+        """
+        Drop the markers taken and not admitted (a session's end, with the gate's drop_held; also before the
+        session's start with a core in another process, 0-6c6e).
+        """
         self._time.take()
         self._pending.clear()
 

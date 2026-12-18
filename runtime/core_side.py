@@ -87,11 +87,14 @@ class CoreSide:
     """The core of a session, answering the simulator's markers it finds on the bus."""
 
     def __init__(self, core_tick: CoreTick, gate: GatedBus, rebuild: Callable[[v1.SessionInfo], Any],
-                 shared_bus: Any) -> None:
+                 shared_bus: Any, before_open: Callable[[], None] | None = None) -> None:
         self.tick = core_tick
         self.core = core_tick.core
         self.gate = gate
         self.rebuild = rebuild
+        # called before a session opens (a core in a process of its own waits there until DDS found the simulator's
+        # readers of what it sends, 0-6c6e)
+        self.before_open = before_open
         # the simulator's markers and its session, read on the bus (the core's participant of its own on DDS,
         # 0-6c5x; neither is gated; the marker that closes a session counts it, phase 0-6c5w)
         self.shared_bus = shared_bus
@@ -245,6 +248,8 @@ class CoreSide:
         """
         if info.tick_rate_hz <= 0:
             raise ValueError(f"session {info.session_id} announces no tick rate ({info.tick_rate_hz} Hz)")
+        if self.before_open is not None:
+            self.before_open()
         self.session = info
         self._withdrawn = False
         self.core.clock.tick_rate = info.tick_rate_hz     # the markers carry no tick length (0-6c6c)

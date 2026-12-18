@@ -16,6 +16,14 @@ SessionInfo when it opens the session (phase 0-6c6c). Like the core engine,
 this module imports nothing of the simulator, the scenarios, physics,
 navigation or scoring: whoever starts the core passes the rebuild in
 (scenario.session_rebuild.session_plan).
+
+A core in a process of its own (python -m corehost, phase 0-6c6e, `separate`) is
+found by its simulator over DDS: its gate reads the simulator's topics from
+its making (bus.gate, early), its writers of what the simulator reads are
+made at once, and it opens each session only once DDS found the simulator's
+readers of them (a message written before is lost to them; a reader of any
+other participant counts, a second simulator on the partition is not told
+apart).
 """
 
 from __future__ import annotations
@@ -38,23 +46,33 @@ from runtime.world import World
 class CoreProcess:
     """The core of the sessions the simulator announces on `bus`."""
 
+    # what the core writes for its simulator (its markers and the counted topics it sends)
+    WRITES = topics.FROM_CORE | {topics.TIME}
+
     def __init__(self, bus: Any, rebuild: Callable[[v1.SessionInfo], Any], *, world: World | None = None,
-                 clock: SimulationClock | None = None, route_lookup: Any = None, truth: World | None = None) -> None:
+                 clock: SimulationClock | None = None, route_lookup: Any = None, truth: World | None = None,
+                 separate: bool = False, wait_s: float = 60.0) -> None:
         self.world = world if world is not None else World()
         self.clock = clock if clock is not None else SimulationClock()
         # the simulator's messages only as its markers count them (phase 0-6c5s), what the core sends counted
         # for its own markers (0-6c5m)
-        self.gate = GatedBus(bus, topics.FROM_SIMULATOR)
+        self.gate = GatedBus(bus, topics.FROM_SIMULATOR, early=separate)
         self.bus = CountingBus(self.gate)
+        before_open = None
+        if separate:
+            bus.open_writers(self.WRITES)
+
+            def before_open() -> None:
+                bus.wait_for_readers(self.WRITES, wait_s)
         self.core = CoreEngine(self.world, self.clock, self.bus, route_lookup=route_lookup, truth=truth)
         self.events = EventStream(self.bus)
         self.core_tick = CoreTick(self.core, self.bus, self.events)
-        self.side = CoreSide(self.core_tick, self.gate, rebuild, bus)
+        self.side = CoreSide(self.core_tick, self.gate, rebuild, bus, before_open=before_open)
 
     def run(self, stop: Callable[[], bool], idle_s: float = 0.001) -> None:
         """
-        Answer the simulator's markers until `stop()` (the loop of a core in a process of its own). A step
-        that raises ends the loop with its error; the caller closes the core.
+        Answer the simulator's markers until `stop()`. A step that raises ends the loop with its error; the caller
+        closes the core. (python -m corehost has a loop of its own that reports the error and goes on.)
         """
         while not stop():
             if not self.side.pump():
@@ -69,3 +87,4 @@ class CoreProcess:
         self.side.close()
         self.core_tick.close()
         self.core.close()
+        self.gate.close_sources()
