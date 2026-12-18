@@ -144,7 +144,8 @@ class SimulationEngine:
     world: World
     scenario: BaseScenario | None = None
     # the session clock the coordinator advances; with split_core the simulator's only (the core keeps its own,
-    # set from the simulator's markers, phase 0-6c5u)
+    # set from the simulator's markers, phase 0-6c5u, its tick rate from the SessionInfo, 0-6c6c); its tick rate a
+    # whole number of Hz (SessionInfo.tick_rate_hz)
     clock: SimulationClock = field(
         default_factory=SimulationClock,
     )
@@ -299,12 +300,12 @@ class SimulationEngine:
         if split:
             from scenario.session_rebuild import session_plan
 
-            # the core built as a process of its own would build it (phase 0-6c5u), with a clock of its own; the
-            # simulated world only for an STCA TRUTH comparison (one process). (The core's modules import no
-            # scenario code: whoever runs the core passes the rebuild in.)
+            # the core built as a process of its own would build it (phase 0-6c5u), with a clock of its own (its
+            # tick rate from the session's announcement, 0-6c6c); the simulated world only for an STCA TRUTH
+            # comparison (one process). (The core's modules import no scenario code: whoever runs the core passes
+            # the rebuild in.)
             process = CoreProcess(self.core_shared_bus, session_plan, world=self.core_world,
-                                  route_lookup=self.route_lookup,
-                                  clock=SimulationClock(tick_rate=self.clock.tick_rate), truth=self.world)
+                                  route_lookup=self.route_lookup, clock=SimulationClock(), truth=self.world)
             self.core_process = process
             self.core_gate, self.core_bus, self.core = process.gate, process.bus, process.core
             self.events, self.core_tick, self.core_side = process.events, process.core_tick, process.side
@@ -643,6 +644,10 @@ class SimulationEngine:
         if not (isinstance(seed, int) and 0 <= seed < 2**32):
             # the core rebuilds the plan with SessionInfo.seed (uint32): another seed would give another plan
             raise ValueError(f"session seed {seed!r} does not fit SessionInfo.seed (0 .. 2**32-1)")
+        rate = self.clock.tick_rate
+        if not (isinstance(rate, int) and 1 <= rate < 2**16):
+            # a core in a process of its own takes its tick length from SessionInfo.tick_rate_hz (uint16, 0-6c6c)
+            raise ValueError(f"tick rate {rate!r} does not fit SessionInfo.tick_rate_hz (1 .. 2**16-1 Hz)")
         scenario = type(self.scenario).__name__[:32]
         return v1.SessionInfo(
             session_id=f"{scenario}/{seed}"[:40],
@@ -661,6 +666,7 @@ class SimulationEngine:
             live_civil=bool(getattr(self.scenario, "civil_is_live", False)),
             ai_wao=bool(self.ai_wao), ai_resolve_conflicts=bool(self.ai_resolve_conflicts),
             recorded=bool(self.recorded), checkpoint_interval_s=float(self.checkpoint_interval_s),
+            tick_rate_hz=rate,
         )
 
     def _publish_session(self) -> None:

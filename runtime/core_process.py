@@ -7,11 +7,12 @@ half of a tick (runtime.core_tick) and the side that answers the
 simulator's markers (runtime.core_side).
 
 The one-process engine with split_core builds its core here too, with a
-clock of its own (set from the simulator's markers), the world it keeps
+clock of its own (set from the simulator's markers and the session), the world it keeps
 for the core and its route lookup; besides those only what stays in one
 process is passed in (the simulated world for an STCA TRUTH comparison,
 bridge T16). The markers carry a tick and a time, not the tick's length:
-the clock's tick_rate must be the simulator's (1 Hz unless passed). Like the core engine,
+the clock's tick_rate is the session's, which the core side sets from the
+SessionInfo when it opens the session (phase 0-6c6c). Like the core engine,
 this module imports nothing of the simulator, the scenarios, physics,
 navigation or scoring: whoever starts the core passes the rebuild in
 (scenario.session_rebuild.session_plan).

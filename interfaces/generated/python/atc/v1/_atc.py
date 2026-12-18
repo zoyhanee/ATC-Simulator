@@ -74,6 +74,7 @@ class SessionInfo(idl.IdlStruct, typename="atc.v1.SessionInfo"):
     ai_resolve_conflicts: bool
     recorded: bool
     checkpoint_interval_s: 'atc.v1.Seconds'
+    tick_rate_hz: types.uint16
 
 @annotate.final
 class ClockMode(idl.IdlEnum, typename="atc.v1.ClockMode", default="CLOCK_LOCKSTEP"):

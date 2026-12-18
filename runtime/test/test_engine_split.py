@@ -15,6 +15,7 @@ import pytest
 from bus import topics, v1
 from bus.inproc import Disposed, InProcessBus
 from controller.rule_based_wao import RuleBasedWAO
+from runtime.clock import SimulationClock
 from runtime.sim_event import SimEvent
 from runtime.simulation_engine import SimulationEngine
 from runtime.simulator_link import SimulatorLink
@@ -691,6 +692,41 @@ def test_a_core_driven_by_the_markers_runs_the_same_session() -> None:
 
     split = run(True)
     assert split == run(False) and len(split) > 600
+
+
+def test_a_core_driven_by_the_markers_takes_the_tick_rate_from_the_session() -> None:
+    """
+    Phase 0-6c6c (user decision "세션 알림에 실음"): the markers carry a tick and a time, not the tick's length;
+    the session announcement carries the tick rate and the core side sets its own clock from it, so a 2 Hz
+    session runs as the core the coordinator calls runs it. A session that announces no tick rate is refused.
+    """
+
+    def run(split: bool) -> list:
+        engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), clock=SimulationClock(tick_rate=2),
+                                  split_core=split, gate_core=split, ai_wao=True)
+        assert engine._session_info.tick_rate_hz == 2
+        logged = []
+        for _ in range(400):
+            step = engine.tick()
+            logged.extend((e.id, e.kind, json.dumps(e.data, default=str, sort_keys=True)) for e in step.events)
+            seen = step.observation.aircraft_states
+            logged.append(sorted((str(k), s.location.latitude, s.location.longitude) for k, s in seen.items()))
+        if split:
+            assert engine.core.clock is not engine.clock and engine.core.clock.tick_rate == 2
+            assert engine.core.clock.time == engine.clock.time == 200.0
+        engine.close()
+        return logged
+
+    split = run(True)
+    assert split == run(False) and len(split) > 400
+
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), split_core=True, gate_core=True)
+    silent = v1.SessionInfo(**{**vars(engine._session_info), "tick_rate_hz": 0})
+    with pytest.raises(ValueError, match="no tick rate"):
+        engine.core_side._open(silent)
+    engine.close()
+    with pytest.raises(ValueError, match="tick_rate_hz"):      # not a whole number of Hz
+        SimulationEngine(world=World(), scenario=WAOScenario(seed=7), clock=SimulationClock(tick_rate=0.5))
 
 
 def test_a_core_side_answers_each_marker_once() -> None:

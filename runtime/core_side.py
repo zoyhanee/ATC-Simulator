@@ -188,10 +188,13 @@ class CoreSide:
 
     def _open(self, info: v1.SessionInfo) -> None:
         """
-        The session's operations from its rebuilt plan, its agents, the radar picture on the core's bus, and
-        whether it is recorded with its checkpoints (0-6c6b).
+        The session's operations from its rebuilt plan, its agents, the radar picture on the core's bus,
+        whether it is recorded with its checkpoints (0-6c6b), and the clock's tick rate (0-6c6c).
         """
+        if info.tick_rate_hz <= 0:
+            raise ValueError(f"session {info.session_id} announces no tick rate ({info.tick_rate_hz} Hz)")
         self.session = info
+        self.core.clock.tick_rate = info.tick_rate_hz     # the markers carry no tick length (0-6c6c)
         self.record = bool(info.recorded)
         self._next_checkpoint = 0.0 if info.recorded else None
         self.checkpoint_due = None
