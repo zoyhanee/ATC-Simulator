@@ -22,6 +22,13 @@ from sim.host import SimulatorHost
 S = v1.SimRunState
 
 
+def core_agent(host: SimulatorHost) -> RuleBasedWAO:
+    """The AI WAO the session's core built itself (phase 0-6c6a): the host holds none."""
+    agents = host.engine.core_tick.controllers
+    assert len(agents) == 1 and isinstance(agents[0], RuleBasedWAO)
+    return agents[0]
+
+
 def drill_host(ai=True, **kwargs) -> SimulatorHost:
     setup = SessionSetup(scenario="DRILL-CONFLICT", ai=ai)
     return SimulatorHost(default_bus(), setup, record=kwargs.pop("record", False), **kwargs)
@@ -151,7 +158,7 @@ def test_ai_traffic_and_notes(tmp_path) -> None:
         link.note("SCORE", "{}")                   # not a note a console may write
         link.set_traffic("REPLAY")                 # a recording is not chosen this way
         settle(host, link)
-        assert not link.status.ai_enabled and not host.agent.enabled
+        assert not link.status.ai_enabled and not core_agent(host).enabled
         assert link.take_refusals() == ["note SCORE", "traffic REPLAY"]
         host.close()
         records = [json.loads(line) for path in tmp_path.iterdir() for line in path.read_text().splitlines()]
@@ -278,7 +285,7 @@ def test_a_late_console_sees_only_the_running_session() -> None:
 
 def test_the_instructor_picture_comes_again_while_paused(drill) -> None:
     host, link, _picture = drill
-    while not host.agent.rationale and host.step():
+    while not core_agent(host).rationale and host.step():
         pass
     link.pause()
     link.want_instructor(True)

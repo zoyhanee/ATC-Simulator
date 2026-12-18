@@ -30,6 +30,7 @@ from typing import Any
 
 from bus import topics, v1
 from controller.controller_runner import ControllerRunner
+from controller.rule_based_wao import RuleBasedWAO
 from runtime.core_engine import CoreEngine
 from runtime.event_stream import EventStream
 from runtime.observation import Observation
@@ -69,6 +70,18 @@ class CoreTick:
         self._apply_ai_setting()             # agents set after the instructor's setting follow it too
         self.controller_runner = (ControllerRunner(controllers=self.controllers, command_queue=self.core.command_queue)
                                   if self.controllers else None)
+
+    def open_agents(self, info: v1.SessionInfo) -> None:
+        """
+        The agents inside the core of the session the simulator announced (phase 0-6c6a, user decision
+        "세션 알림에 실음"): a RuleBasedWAO on the core's own operations when the session has one, with the
+        session's settings. A session without one keeps the agents the coordinator handed in (one process).
+        """
+        operations = self.operations
+        if not info.ai_wao or operations is None:
+            return
+        self.set_controllers([RuleBasedWAO(operations.airspace, operations.trainee_position or None,
+                                           resolve_conflicts=info.ai_resolve_conflicts)])
 
     def take_ai_setting(self) -> None:
         """

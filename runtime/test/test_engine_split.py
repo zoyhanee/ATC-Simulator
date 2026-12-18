@@ -395,6 +395,42 @@ def test_the_core_sends_its_agents_notes_when_they_change(split: bool) -> None:
     engine.close()
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_the_core_builds_the_agent_the_session_announces(split: bool) -> None:
+    """
+    Phase 0-6c6a (user decision "세션 알림에 실음"): the session announcement says whether its core runs an AI
+    WAO and how; the core builds it on its own operations when it opens the session, a new one on each start,
+    and such an engine takes no handed-in agents. A session without one has no agent.
+    """
+
+    bus = _LoggedBus()
+    engine = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), bus=bus, split_core=split,
+                              gate_core=split, ai_wao=True, ai_resolve_conflicts=False)
+    announced = [m for topic, m in bus.log if topic == topics.SESSION]
+    assert [(m.ai_wao, m.ai_resolve_conflicts) for m in announced] == [(True, False)]
+    agents = engine.core_tick.controllers
+    assert len(agents) == 1 and isinstance(agents[0], RuleBasedWAO)
+    first = agents[0]
+    assert not first.resolve_conflicts and first.position == engine.operations.trainee_position
+    assert first.airspace is engine.operations.airspace
+    assert engine.controller_runner is not None
+    engine.set_ai(False)
+    engine.reset()
+    again = engine.core_tick.controllers
+    assert len(again) == 1 and again[0] is not first and not again[0].enabled     # the setting stays
+    with pytest.raises(ValueError, match="ai_wao"):
+        engine.set_controllers([RuleBasedWAO(engine.operations.airspace, "WAO1")])
+    assert engine.core_tick.controllers == again
+    engine.close()
+    with pytest.raises(ValueError, match="ai_wao"):
+        SimulationEngine(world=World(), scenario=WAOScenario(seed=7), ai_wao=True,
+                         controllers=[RuleBasedWAO(engine.operations.airspace, "WAO1")])
+
+    plain = SimulationEngine(world=World(), scenario=WAOScenario(seed=7), split_core=split, gate_core=split)
+    assert plain._session_info.ai_wao is False and plain.core_tick.controllers == []
+    plain.close()
+
+
 def test_an_engine_without_a_session_sends_nothing_between_ticks() -> None:
     """No flight plans (one process only): no SessionInfo, no round trip at the start."""
     bus = _LoggedBus()

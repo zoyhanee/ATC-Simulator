@@ -190,6 +190,11 @@ class SimulationEngine:
     # with split_core on DDS: the core joins the bus as a participant of its own in the bus's partition (phase
     # 0-6c5x), as a core in a process of its own does; it reads and sends only there. On with ATC_CORE_PARTICIPANT=1
     core_participant: bool = field(default_factory=lambda: os.environ.get("ATC_CORE_PARTICIPANT") == "1")
+    # a session's core runs an AI WAO (RuleBasedWAO) it builds itself on its own operations, as the session
+    # announcement says (SessionInfo.ai_wao, phase 0-6c6a, user decision "세션 알림에 실음"); False: only the
+    # agents handed in (controllers, set_controllers). ai_resolve_conflicts False: an open-loop agent
+    ai_wao: bool = False
+    ai_resolve_conflicts: bool = True
 
     # the two sides of a tick
     simulator: SimulatorEngine = field(init=False)
@@ -242,6 +247,10 @@ class SimulationEngine:
     last_conflicts = _delegate("simulator", "last_conflicts", writable=True)
 
     def __post_init__(self) -> None:
+        if self.ai_wao and self.controllers:
+            # the core builds the session's agent anew at each session start (0-6c6a): handed-in agents would run
+            # only until the first reset
+            raise ValueError("an engine whose core builds the AI WAO (ai_wao) takes no handed-in controllers")
         if self.bus is None:
             self.bus = default_bus()
         if self.core_world is None:
@@ -269,7 +278,8 @@ class SimulationEngine:
 
         try:
             self._initialize_scenario()
-            self.core_tick.set_controllers(self.controllers)
+            if self.controllers:            # (none with ai_wao: the core built its agent itself, 0-6c6a)
+                self.core_tick.set_controllers(self.controllers)
         except Exception:
             # a scenario that does not start: what it opened on a bus that outlives it is closed
             try:
@@ -328,6 +338,9 @@ class SimulationEngine:
         return self.core_world.operations
 
     def set_controllers(self, controllers: list[BaseController]) -> None:
+        """Hand the core its agents (one process). Refused when the core builds the session's AI WAO (ai_wao)."""
+        if self.ai_wao:
+            raise ValueError("an engine whose core builds the AI WAO (ai_wao) takes no handed-in controllers")
         self.controllers = list(controllers)
         self.core_tick.set_controllers(self.controllers)
 
@@ -511,6 +524,7 @@ class SimulationEngine:
         self._sim_sent_between()
         if self.core_side is None:
             self.core.open_session(rebuilt)
+            self.core_tick.open_agents(info)
         # (a core side has opened it on the marker, with its own rebuild, and answered: phase 0-6c5t)
 
     def _bind_simulator_operations(self) -> None:
@@ -620,6 +634,7 @@ class SimulationEngine:
             test_areas=[moa_id for moa_id, moa in plan.airspace.moas.items() if moa.kind == "TEST"],
             setup=str(getattr(self.scenario, "setup", ""))[:24],
             live_civil=bool(getattr(self.scenario, "civil_is_live", False)),
+            ai_wao=bool(self.ai_wao), ai_resolve_conflicts=bool(self.ai_resolve_conflicts),
         )
 
     def _publish_session(self) -> None:

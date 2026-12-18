@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import os
 
-from controller.rule_based_wao import RuleBasedWAO
 from recording.session_recorder import SessionRecorder
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
@@ -66,11 +65,11 @@ def run(args, seed: int, out: str | None, verbose: bool = True):
         if not hasattr(args, option):     # callers built before these options
             setattr(args, option, default)
     scenario, name = make_scenario(args, seed)
-    engine = SimulationEngine(world=World(), scenario=scenario)
+    # the core builds the agent of the session it announces (phase 0-6c6a)
+    engine = SimulationEngine(world=World(), scenario=scenario, ai_wao=True,
+                              ai_resolve_conflicts=not args.no_separation)
     engine.scoring_enabled = args.scoring
     operations = engine.operations
-    agent = RuleBasedWAO(operations.airspace, operations.trainee_position, resolve_conflicts=not args.no_separation)
-    engine.set_controllers([agent])
 
     recorder = None
     if out:

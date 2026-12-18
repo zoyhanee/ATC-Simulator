@@ -65,6 +65,10 @@ module v1 {
     // (사용자 결정 2026-12-17 "코어가 설정으로 다시 만듦")
     string<24> setup;                // 세션 설정의 시나리오 이름: WAO1·2·3·5·6, WAO1-SCRIPT, DRILL-TRANSIT ...
     boolean    live_civil;           // 민항 교통이 실측(ADS-B): 계획에 모의 민항 비행이 없다
+    // 0-6c6a: 코어 안 AI WAO(RuleBasedWAO)를 이 세션에 둘지와 그 설정. 코어가 다시 만든 계획으로 만든다
+    // (사용자 결정 2026-12-18 "세션 알림에 실음"; 리플레이 세션에는 없다)
+    boolean    ai_wao;
+    boolean    ai_resolve_conflicts; // false: 분리 해결을 하지 않음 (열린 고리 실행, run_headless --no-separation)
   };
 
   enum ClockMode { CLOCK_LOCKSTEP, CLOCK_REALTIME, CLOCK_PAUSED };

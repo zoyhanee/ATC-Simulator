@@ -10,7 +10,8 @@ phase 0-6c5s), sets its clock to the marker's tick and time and answers:
 * PHASE_BETWEEN_TICKS: a session announced since the last marker
   (SessionInfo) is opened - the plan rebuilt from the session's settings
   (user decision "코어가 설정으로 다시 만듦"), the radar picture built from
-  the session's site records - and the core answers with its state at
+  the session's site records, its AI WAO built if the session has one
+  (0-6c6a) - and the core answers with its state at
   CSP_START; otherwise it takes what was sent between ticks and answers
   with its state if it took something (the instructor's AI on/off turns
   its agents on or off with no state answer, 0-6c5y). Then PHASE_BETWEEN_TAKEN (user
@@ -32,8 +33,10 @@ whoever runs the core passes it in, so this module imports nothing of the
 simulator, the scenarios, physics, navigation or scoring. In one process
 the coordinator pumps the core after each of the simulator's markers
 (SimulationEngine with split_core); what it still hands the core
-directly (runtime.core_process.CoreProcess builds the core; the console's commands, the replay's inputs, the agents, the
-recorder's checkpoints, the simulated losses of separation of an STCA
+directly (runtime.core_process.CoreProcess builds the core; the console's
+commands, the replay's inputs, the agents other than a session's AI WAO,
+which the core builds from the SessionInfo (0-6c6a), the recorder's
+checkpoints, the simulated losses of separation of an STCA
 TRUTH comparison) comes on the bus in a process of its own, or stays in
 one process (the TRUTH comparison).
 """
@@ -172,6 +175,7 @@ class CoreSide:
         """The session's operations from its rebuilt plan, and the radar picture on the core's bus."""
         self.session = info
         self.core.open_session(self.rebuild(info))
+        self.tick.open_agents(info)         # its agents, as the session says (0-6c6a)
         if self.picture is not None:
             self.picture.detach_bus()
         self.picture = session_picture(info)

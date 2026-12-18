@@ -3,8 +3,9 @@ The simulator side of a training session (phase 0-4d2/0-4d3,
 docs/architecture/21_phase0_engine_split.md §14.7, §14.8).
 
 SimulatorHost owns what a console must not touch: the engine (the simulator's and the core's
-halves of a tick), the scenario with its live or recorded civil traffic, the AI WAO, the
-session recorder, the replay of a session log and the pacing (pause, speed). A console steers
+halves of a tick), the scenario with its live or recorded civil traffic, whether the session's
+core runs an AI WAO (the core builds it itself, phase 0-6c6a) and its on/off, the session
+recorder, the replay of a session log and the pacing (pause, speed). A console steers
 it only with SimControl messages and reads SimStatus and, for the instructor, the
 InstructorPicture, all on one bus that outlives the scenarios the host loads (each load ends
 the old engine on it). The session's setup goes on SimSetup, apart from the status.
@@ -25,7 +26,6 @@ from dataclasses import replace
 from uuid import UUID
 
 from bus import topics, v1
-from controller.rule_based_wao import RuleBasedWAO
 from knowledge.nav_mode import NavMode
 from knowledge.route_navigation import RouteNavigation
 from operations.data.korea_mcrc import WAO_POSITIONS
@@ -84,7 +84,8 @@ class SimulatorHost:
         self.log_dir = log_dir
         self.host_id = host_id
         self.engine: SimulationEngine | None = None
-        self.agent: RuleBasedWAO | None = None
+        # the session's core runs an AI WAO (the engine's ai_wao: it builds it itself, phase 0-6c6a)
+        self.ai_available = False
         self.recorder: SessionRecorder | None = None
         self.live_manager: LiveTrafficManager | None = None
         # the core's own route lookup for the live ADS-B flights (phase 0-6c4d); the live feed has its own
@@ -177,7 +178,7 @@ class SimulatorHost:
     def _halt(self) -> None:
         """No session runs (its engine is closed): nothing ticks until a load succeeds."""
         self.halted = True
-        self.agent = None
+        self.ai_available = False
         self._stop_live()
         if self.engine is not None:
             self.publish_status(force=True)
@@ -187,17 +188,16 @@ class SimulatorHost:
             self.engine = self.replay.build_engine(bus=self.bus)
         else:
             scenario = self._make_scenario()
+            # a session's core builds its AI WAO itself, as the session announcement says (0-6c6a)
             self.engine = SimulationEngine(world=World(), scenario=scenario, bus=self.bus,
-                                           route_lookup=self.core_routes)
+                                           route_lookup=self.core_routes,
+                                           ai_wao=bool(getattr(scenario, "builds_session_plan", False)))
             self.engine.scoring_enabled = self.scoring
 
     def _started(self, resume: bool | None) -> None:
         self.halted = False
-        self.agent = None
-        plan = self.plan
-        if plan is not None and self.replay is None:
-            self.agent = RuleBasedWAO(plan.airspace, plan.trainee_position or None)
-            self.engine.set_controllers([self.agent])
+        self.ai_available = bool(getattr(self.engine, "ai_wao", False)) and self.replay is None
+        if self.ai_available:
             self.engine.set_ai(self.setup.ai)       # the agent runs inside the core: its setting goes there (0-6c5y)
         self._accumulator = 0.0
         if self.speed_locked:
@@ -401,7 +401,7 @@ class SimulatorHost:
                 raise Rejected(f"traffic {message.traffic}")
             self.load(replace(self.setup, traffic=message.traffic))
         elif kind == K.SC_SET_AI:
-            if self.agent is None:
+            if not self.ai_available:
                 raise Rejected("no AI WAO in this session")
             # to the agent inside the core, between ticks (0-6c5y); the setup says so once the core took it
             self.engine.set_ai(bool(message.enabled))
@@ -454,7 +454,7 @@ class SimulatorHost:
             "host": self.host_id[:24], "state": state, "speed": self.speed, "speed_locked": self.speed_locked,
             "scenario": self.scenario_name[:32], "replay": self.replay is not None,
             "traffic": ("REPLAY" if self.replay is not None else self.setup.traffic)[:8],
-            "ai_available": self.agent is not None, "ai_enabled": self.agent is not None and self.setup.ai,
+            "ai_available": self.ai_available, "ai_enabled": self.ai_available and self.setup.ai,
             "recording": self.recorder is not None, "scoring": bool(self.engine.scoring_enabled),
             "live_level": level, "live_status": text[:48],
             "last_request_id": request_id[:32], "last_request_ok": ok, "last_request_note": note[:64],
@@ -522,7 +522,7 @@ class SimulatorHost:
                 if route is not None:
                     routes.append(route)
         notes = []
-        if self.agent is not None and self.setup.ai:     # the setting it sent the core (0-6c5y)
+        if self.ai_available and self.setup.ai:     # the setting it sent the core (0-6c5y)
             notes = list(engine.simulator.ai_notes)     # what the core sent of its agents (0-6c5z)
         return v1.InstructorPicture(
             stamp=v1.Stamp(engine.clock.tick, engine.time), los=pairs, routes=routes,
