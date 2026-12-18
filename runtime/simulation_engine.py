@@ -672,15 +672,17 @@ class SimulationEngine:
     def _publish_session(self) -> None:
         """
         What a console reads of the session after its SessionInfo (published as the core opens
-        the session, again on reset, phase 0-6c5p): the bases' runways and winds (0-4d) and the
-        day plan.
+        the session, again on reset, phase 0-6c5p): the bases' runways and winds (0-4d; only for a
+        core the coordinator runs, a core side sends its own, 0-6c6d) and the day plan.
         """
 
         operations = self.operations
         if operations is None or self._session_info is None:
             return
         # the bases' runways and winds (0-4d), right after the session: a console draws them before the first tick
-        operations.flight_data.publish_aerodromes(self.core_bus)
+        # (a core side sent them as it opened the session, 0-6c6d)
+        if self.core_side is None:
+            operations.flight_data.publish_aerodromes(self.core_bus)
         # the day plan (phase 0-4b3): the sorties not yet airborne have no strip; the simulator
         # files it from its own copy of the plan (phase 0-6b4a, not the core's sortie objects)
         self.day_plan.publish(self.sim_bus, self.simulator.operations.script.sorties.values())
@@ -789,12 +791,14 @@ class SimulationEngine:
         Withdraw the session's messages from the bus: its strips, MOA states, day plan and runways
         (a console keeps the plan and the runways across a SessionInfo), and drop what was not
         delivered yet (a console must not apply it after the next session's SessionInfo). The core's
-        flight data goes from the core's participant, whose readers drop theirs too (0-6c5x).
+        flight data goes from the core's participant, whose readers drop theirs too (0-6c5x); a core side
+        withdraws its own (0-6c6d: CoreSide.end_session on the next session's marker, CoreProcess.close).
         """
 
-        operations = self.operations
         simulated = self.simulator.operations
-        flight_data = getattr(operations, "flight_data", None)
+        # a core side withdraws its own session's flight data (0-6c6d: on the next session's marker, or as it
+        # closes); the coordinator only for a core it runs itself
+        flight_data = None if self.core_side is not None else getattr(self.operations, "flight_data", None)
         core_bus = self.core_shared_bus
         if flight_data is not None:
             # the session's strips and MOA states end with it (phase 0-4), sent by the core where it sends them
@@ -809,8 +813,10 @@ class SimulationEngine:
         if self.sim_gate is not None:
             self.sim_gate.drop_held()       # and the simulator's, with the core's markers it had not admitted
             self.sim_side.drop()
-        # and the old session's counts: the next session's first markers count its own messages (0-6c5m)
-        self.core_bus.take_sent()
+        # and the old session's counts: the next session's first markers count its own messages (0-6c5m; a core
+        # side drops its own as its session ends, 0-6c6d)
+        if self.core_side is None:
+            self.core_bus.take_sent()
         self.sim_bus.take_sent()
         # its day plan too (phase 0-4b3), after the clear: a console keeps the plan across a
         # SessionInfo (it may come first on DDS), so the disposes must reach it
@@ -846,7 +852,7 @@ class SimulationEngine:
                 detach()
         operations = self.operations
         if self.core_process is not None:
-            self.core_process.close()       # the same: its operations' readers, its side's, the core's
+            self.core_process.close()       # its session's flight data withdrawn (0-6c6d), then the same readers
         else:
             if operations is not None:
                 operations.close_readers()
@@ -862,17 +868,21 @@ class SimulationEngine:
         """
 
         self.clock.reset()
-        self.core.reset()
+        split = self.core_side is not None
+        if not split:
+            # (a core side lets go of its session itself, on the marker that announces the next one, 0-6c6d)
+            self.core.reset()
+            self.core_tick.reset()
         self.simulator.reset()
         self._reset_observation()
-        self.core_tick.reset()
 
         self._end_session()
         self.world.clear()
-        self.core_world.clear()
-        if self.operations is not None:
-            self.operations.close_readers()     # the old session's core stops reading (and its gated readers go)
-        self.core_world.operations = None
+        if not split:
+            self.core_world.clear()
+            if self.operations is not None:
+                self.operations.close_readers()     # the old session's core stops reading (and its gated readers go)
+            self.core_world.operations = None
 
         if self.scenario is not None:
             self.scenario.reset(

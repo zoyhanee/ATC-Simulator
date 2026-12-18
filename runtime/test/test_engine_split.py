@@ -893,7 +893,8 @@ def test_a_core_side_waits_for_the_session_its_marker_announces() -> None:
         EventStream(bus).time_sync(0, 0.0, p.PHASE_BETWEEN_TICKS, "sim", announced)
         if comes:
             assert process.side.pump(expected=1) == 1
-            assert process.side.session == info and len(looks) == 3
+            # (the pump looks once more after its markers, for a withdrawn session, 0-6c6d)
+            assert process.side.session == info and len(looks) == 4
         else:
             with pytest.raises(TimeoutError, match="session"):
                 process.side.pump(expected=1, timeout_s=0.05)
@@ -932,6 +933,77 @@ def test_a_core_process_opens_the_session_on_a_bus_of_its_own() -> None:
                                                            ("core", v1.TickPhase.PHASE_BETWEEN_TAKEN)]
     assert [state.point for state in states.take()] == [v1.CoreStatePoint.CSP_START]
     process.close()
+    assert not bus.has_readers(topics.SESSION) and not bus.has_readers(topics.PLOTS)
+
+
+def test_a_core_process_ends_its_own_session() -> None:
+    """
+    Phase 0-6c6d: a core process sends its session's runways as it opens it, and ends the session itself: when
+    the simulator withdraws the announcement it withdraws what it sent and lets go of the session, and a marker
+    that announces another session ends the old one before it opens the new one.
+    """
+    from bus.inproc import Disposed
+    from runtime.core_process import CoreProcess
+    from runtime.event_stream import EventStream
+    from scenario.session_rebuild import session_plan
+
+    announcing = SimulationEngine(world=World(), scenario=WAOScenario(seed=7))
+    info = announcing._session_info
+    announcing.close()
+    bus = InProcessBus()
+    process = CoreProcess(bus, session_plan)
+    side, runways = process.side, bus.reader(topics.AERODROMES)
+    announced = [v1.TopicCount(topic=topics.SESSION, count=1)]
+
+    def announce() -> None:
+        bus.publish(topics.SESSION, info)
+        EventStream(bus).time_sync(0, 0.0, v1.TickPhase.PHASE_BETWEEN_TICKS, "sim", announced)
+        assert side.pump(expected=1) == 1
+
+    announce()
+    first = process.world.operations
+    sent = runways.take()
+    assert sent and not any(isinstance(message, Disposed) for message in sent)
+    bases = {message.base_id for message in sent}
+    # the simulator announces the session again (a reset): the old one ends before the new one opens
+    announce()
+    again = runways.take()
+    assert process.world.operations is not first and side.session == info
+    assert {m.message.base_id for m in again if isinstance(m, Disposed)} == bases
+    assert {m.base_id for m in again if not isinstance(m, Disposed)} == bases and isinstance(again[0], Disposed)
+    assert not first.flight_data._last
+    # the simulator withdraws the session and announces no other: the core ends it on its next pump
+    second = process.world.operations
+    bus.dispose(topics.SESSION, info)
+    assert side.pump() == 0
+    assert side.session is None and side.picture is None and process.world.operations is None
+    assert {m.message.base_id for m in runways.take() if isinstance(m, Disposed)} == bases
+    assert not second.flight_data._last
+    # withdrawn and announced again before the core looks (an engine closed and another started on the bus): the
+    # marker ends the old session, which stays open until then
+    announce()
+    runways.take()
+    third = process.world.operations
+    bus.dispose(topics.SESSION, info)
+    bus.publish(topics.SESSION, info)
+    assert side.pump() == 0 and process.world.operations is third
+    EventStream(bus).time_sync(0, 0.0, v1.TickPhase.PHASE_BETWEEN_TICKS, "sim", announced)
+    assert side.pump(expected=1) == 1 and process.world.operations not in (third, None) and side.session == info
+    runways.take()
+    # a step that ends the session and raises still answers the marker that announced the next one
+    marks = bus.reader(topics.TIME)
+    def failing() -> None:
+        raise RuntimeError("withdraw")
+
+    side.end_session, ended = failing, side.end_session
+    EventStream(bus).time_sync(0, 0.0, v1.TickPhase.PHASE_BETWEEN_TICKS, "sim", announced)
+    with pytest.raises(RuntimeError, match="withdraw"):
+        side.pump(expected=1)
+    assert [(m.sender, m.phase) for m in marks.take()][-1] == ("core", v1.TickPhase.PHASE_BETWEEN_TAKEN)
+    side.end_session = ended
+    # closed with a session open: the core withdraws what it sent
+    process.close()
+    assert {m.message.base_id for m in runways.take() if isinstance(m, Disposed)} == bases
     assert not bus.has_readers(topics.SESSION) and not bus.has_readers(topics.PLOTS)
 
 

@@ -21,6 +21,13 @@ phase 0-6c5s), sets its clock to the marker's tick and time and answers:
 * PHASE_FLIGHT_DONE: the end of its tick (CoreTick.end, which ends with
   PHASE_TICK_DONE).
 
+A session ends in the core too (phase 0-6c6d): a marker that announces
+another session ends the open one before it admits the new one's
+messages, and a withdrawn announcement (the SessionInfo disposed, no
+other announced) ends it once no marker is waiting; the core withdraws
+the flight data it sent and lets go of the session (CoreSide.end_session),
+as the one-process coordinator's reset did for it before.
+
 The markers after one whose step raised are answered first the next
 time (the one that raised is not answered again). The SessionInfo is
 keyed, so on DDS between two processes it may come after the
@@ -71,6 +78,11 @@ def session_picture(info: v1.SessionInfo) -> RadarPicture:
     return RadarPicture(sites=sites_from_records(records) if records else load_radar_sites())
 
 
+def announces_session(mark: v1.TimeSync) -> bool:
+    """Whether a marker closes a session's announcement (its count of the session, phase 0-6c5w)."""
+    return any(entry.topic == topics.SESSION and entry.count for entry in mark.sent)
+
+
 class CoreSide:
     """The core of a session, answering the simulator's markers it finds on the bus."""
 
@@ -82,9 +94,12 @@ class CoreSide:
         self.rebuild = rebuild
         # the simulator's markers and its session, read on the bus (the core's participant of its own on DDS,
         # 0-6c5x; neither is gated; the marker that closes a session counts it, phase 0-6c5w)
+        self.shared_bus = shared_bus
         self._time = shared_bus.reader(topics.TIME)
         self._session = shared_bus.reader(topics.SESSION)
         self.session: v1.SessionInfo | None = None
+        self._arrived: list = []      # sessions taken from the bus and not opened yet
+        self._withdrawn = False       # the open session's announcement was withdrawn (its simulator ended it)
         self.picture: RadarPicture | None = None
         # the end of the tick: whether the session is recorded and the time of its next checkpoint, as the session
         # announced (phase 0-6c6b; the recorder's rule: the session's first tick, then every interval); in one
@@ -114,6 +129,9 @@ class CoreSide:
                 raise TimeoutError(f"{answered} of the simulator's {expected} markers came in {timeout_s} s")
             time.sleep(0.001)
             answered += self._answer(deadline)
+        self._take_sessions()
+        if self._withdrawn and not self._pending:
+            self.end_session()      # its simulator withdrew the session and announced no other (0-6c6d)
         return answered
 
     def _answer(self, deadline: float) -> int:
@@ -121,9 +139,20 @@ class CoreSide:
         self._pending.extend(mark for mark in self._time.take() if mark.sender == "sim")
         while self._pending:
             mark = self._pending.pop(0)
+            if mark.phase == BETWEEN_TICKS and announces_session(mark):
+                # the old session ends before the new one's messages are admitted (0-6c6d): its parts let go of
+                # only what they were handed of it, as the coordinator's reset did
+                try:
+                    self.end_session()
+                except BaseException:
+                    # the marker is still admitted and answered, so the two sides' markers stay paired
+                    self.gate.admit(mark.sent)
+                    self._set_clock(mark)
+                    self._took_between()
+                    raise
             self.gate.admit(mark.sent)
+            self._set_clock(mark)
             clock = self.core.clock
-            clock.tick, clock.time = mark.stamp.tick, mark.stamp.time_s
             answered += 1
             if mark.phase == BETWEEN_TICKS:
                 self._between_ticks(mark, deadline)
@@ -159,9 +188,17 @@ class CoreSide:
                 core.take_between_ticks()
         finally:
             self.tick.take_ai_setting()     # the instructor's AI on/off, whatever else came (0-6c5y)
-            clock = core.clock
-            self.tick.events.time_sync(clock.tick, clock.time, v1.TickPhase.PHASE_BETWEEN_TAKEN, "core",
-                                       self.tick.bus.take_sent())
+            self._took_between()
+
+    def _set_clock(self, mark: v1.TimeSync) -> None:
+        clock = self.core.clock
+        clock.tick, clock.time = mark.stamp.tick, mark.stamp.time_s
+
+    def _took_between(self) -> None:
+        """The core's answer to a marker between ticks (PHASE_BETWEEN_TAKEN), with what it counted since."""
+        clock = self.core.clock
+        self.tick.events.time_sync(clock.tick, clock.time, v1.TickPhase.PHASE_BETWEEN_TAKEN, "core",
+                                   self.tick.bus.take_sent())
 
     def _announced(self, mark: v1.TimeSync, deadline: float) -> list:
         """
@@ -169,15 +206,30 @@ class CoreSide:
         until the deadline: on DDS between two processes they may come after the marker. A marker that
         announces none opens none, even one that came late after an earlier marker gave up on it.
         """
-        announced = [info for info in self._session.take() if not isinstance(info, Disposed)]
-        if not any(entry.topic == topics.SESSION and entry.count for entry in mark.sent):
+        self._take_sessions()
+        if not announces_session(mark):
+            self._arrived = []
             return []
-        while not announced:
+        while not self._arrived:
             if time.monotonic() >= deadline:
                 raise TimeoutError("the session the simulator's marker announced did not come in time")
             time.sleep(0.001)
-            announced = [info for info in self._session.take() if not isinstance(info, Disposed)]
+            self._take_sessions()
+        announced, self._arrived = self._arrived, []
         return announced
+
+    def _take_sessions(self) -> None:
+        """
+        The sessions that came, kept for the marker that announces them; a withdrawal of the open session
+        (its simulator ended it, a Disposed SessionInfo) ends it once no marker is waiting, unless another
+        session came after it (a reset, which the marker announcing it ends).
+        """
+        for info in self._session.take():
+            if not isinstance(info, Disposed):
+                self._arrived.append(info)
+                self._withdrawn = False
+            elif self.session is not None and info.message.session_id == self.session.session_id:
+                self._withdrawn = True
 
     def _checkpoint_due(self, time: float) -> bool:
         """Whether the tick ending at `time` takes a recorder checkpoint (recording.parts, the same rule)."""
@@ -194,6 +246,7 @@ class CoreSide:
         if info.tick_rate_hz <= 0:
             raise ValueError(f"session {info.session_id} announces no tick rate ({info.tick_rate_hz} Hz)")
         self.session = info
+        self._withdrawn = False
         self.core.clock.tick_rate = info.tick_rate_hz     # the markers carry no tick length (0-6c6c)
         self.record = bool(info.recorded)
         self._next_checkpoint = 0.0 if info.recorded else None
@@ -207,6 +260,43 @@ class CoreSide:
         operations = self.core.world.operations
         self.picture.set_flight_data(operations.ssr.by_code, operations.aircraft_id_for, operations.flight_store.get,
                                      operations.flight_ended, operations.adsb.flight_of, operations.callsign_for)
+        # the bases' runways and winds for a console, before the session's first tick (0-4d; sent by the core
+        # itself, 0-6c6d)
+        operations.flight_data.publish_aerodromes(self.tick.bus)
+
+    def withdraw(self) -> None:
+        """
+        The session's messages the core sent go from the bus (its strips, MOA states, runways and ended
+        flights) and its operations stop reading (0-6c6d: the core's own end of a session, which the coordinator
+        did before). What it holds stays, to be read after the end; `end_session` lets go of it too.
+        """
+        operations = self.core.world.operations
+        if operations is None:
+            return
+        operations.flight_data.withdraw(self.shared_bus)
+        operations.close_readers()
+
+    def end_session(self) -> None:
+        """
+        The open session ends (0-6c6d): its messages withdrawn, and the core lets go of it (its engine, its
+        tick, its world and radar picture), as the one-process coordinator reset it before. Before a new
+        session's messages are admitted, or once its simulator withdrew its announcement.
+        """
+        self._withdrawn = False
+        if self.session is None:
+            return
+        self.withdraw()
+        self.core.reset()
+        self.tick.reset()
+        world = self.core.world
+        world.clear()
+        world.operations = None
+        if self.picture is not None:
+            self.picture.detach_bus()
+            self.picture = None
+        self.session = None
+        self._next_checkpoint = None
+        self.tick.bus.take_sent()       # (nothing counted is left of it: its last marker took its count)
 
     def close(self) -> None:
         if self.picture is not None:

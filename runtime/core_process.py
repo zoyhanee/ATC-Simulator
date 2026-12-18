@@ -62,12 +62,10 @@ class CoreProcess:
 
     def close(self) -> None:
         """
-        The core stops reading: its session's readers, its radar picture, its own. (What it published of
-        the session stays on the bus: the one-process engine withdraws it, _end_session.)
+        The core withdraws what it published of its session (its strips, MOA states, runways and ended
+        flights, 0-6c6d) and stops reading: its session's readers, its radar picture, its own.
         """
-        operations = self.world.operations
-        if operations is not None:
-            operations.close_readers()
+        self.side.withdraw()
         self.side.close()
         self.core_tick.close()
         self.core.close()
