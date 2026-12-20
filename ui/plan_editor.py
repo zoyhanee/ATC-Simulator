@@ -43,12 +43,12 @@ from operations.day_plan import (
     FIGHTER_TYPES,
     FLYING_DAY_END_S,
     FLYING_DAY_START_S,
-    PLAN_DIR,
     WAO_OF_BASE,
     DayPlan,
     PlannedSortie,
     fmt_hhmm,
     list_plan_files,
+    plan_dir,
     flight_s,
     pool_of,
     transit_s,
@@ -63,6 +63,16 @@ ROW_H = 20
 def fmt_hms(clock_s: float) -> str:
     clock_s = int(round(clock_s)) % 86400
     return f"{clock_s // 3600:02d}:{clock_s % 3600 // 60:02d}:{clock_s % 60:02d}"
+
+
+
+def shown_path(path: str) -> str:
+    """A path as the editor shows it: from the working folder (the app's data folder in the desktop app)."""
+    try:
+        relative = os.path.relpath(path)
+    except ValueError:              # another drive (Windows)
+        return path
+    return path if relative.startswith("..") else relative
 
 
 class PlanEditor:
@@ -146,9 +156,9 @@ class PlanEditor:
 
     def save(self) -> None:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        path = os.path.join(PLAN_DIR, f"plan_{self.plan.date}_{self.plan.difficulty}_{stamp}.json")
+        path = os.path.join(plan_dir(), f"plan_{self.plan.date}_{self.plan.difficulty}_{stamp}.json")
         self.plan.save(path)
-        self.flash(f"저장: {path}")
+        self.flash(f"저장: {shown_path(path)}")
 
     def load(self, path: str) -> None:
         try:
@@ -676,7 +686,7 @@ class PlanEditor:
         panel = pygame.Rect(box.centerx - 300, box.y + 90, 600, 60 + 30 * max(1, len(files)))
         pygame.draw.rect(app.screen, theme.PANEL_BG, panel, border_radius=6)
         pygame.draw.rect(app.screen, theme.ALERT, panel, 1, border_radius=6)
-        app._text(f"비행계획 불러오기 ({PLAN_DIR}/)", (panel.x + 14, panel.y + 10), theme.TEXT_BRIGHT, app.font_ko)
+        app._text(f"비행계획 불러오기 ({shown_path(plan_dir())}/)", (panel.x + 14, panel.y + 10), theme.TEXT_BRIGHT, app.font_ko)
         app._button((panel.right - 74, panel.y + 8, 60, 22), "CLOSE", lambda: setattr(self, "show_load", False))
         y = panel.y + 40
         if not files:

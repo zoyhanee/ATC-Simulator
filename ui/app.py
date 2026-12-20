@@ -27,9 +27,10 @@ F                      centre the scope on the selected track
 Clearance (selected own aircraft): HDG / ALT / SPD fields in the panel,
                          -/+ buttons or mouse wheel, PICK = click a point on
                          the scope for a heading, Enter = SEND, Esc = clear
-Selected aircraft (own): H heading  A altitude(FL)  S speed (M85 / 450)  D direct MOA
+Selected aircraft (own): H (or C) heading  A altitude(FL)  S speed (M85 / 450)  D direct MOA
                          L hold     O hand-off to weapons control
-                         C accept hand-off   M reassign menu   R resume nav
+                         K accept hand-off   M reassign menu   R resume nav
+F1                     help (controls, data sources); the desktop app shows it at its first start
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ from runtime.sim_event import EventKind
 from scenario.sortie_plan import DIFFICULTIES, WAOSessionConfig, fmt_clock
 from operations.adiz import adiz_name_at
 from operations.data.korea_mcrc import wao_view
+from ui.help_screen import HelpScreen
 from ui.setup_screen import SetupScreen
 from ui.plan_editor import PlanEditor
 from operations.day_plan import DayPlan
@@ -149,6 +151,7 @@ class ConsoleApp:
         host: SimulatorHost | None = None,
         remote: bool = False,
         bus=None,
+        first_run_help: bool = False,
     ) -> None:
         pygame.init()
         pygame.display.set_caption("MCRC WAO Training Console")
@@ -260,6 +263,10 @@ class ConsoleApp:
         self._sync()
         self.setup = SetupScreen(self)
         self.plan_editor = PlanEditor(self)
+        # the help screen (F1); the desktop app shows it at its first start, over the setup screen
+        self.help = HelpScreen(self)
+        if first_run_help:
+            self.help.open_first_time()
         self._open_setup_when_ready()
 
     # ------------------------------------------------------------------
@@ -763,8 +770,15 @@ class ConsoleApp:
             elif event.type == pygame.VIDEORESIZE:
                 self.screen = pygame.display.set_mode((event.w, event.h), pygame.RESIZABLE)
                 self.view.rect = self._radar_rect()
+            elif self.help.visible and event.type == pygame.KEYDOWN:
+                self.help.key(event)
+            elif self.help.visible and event.type in (pygame.MOUSEWHEEL, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
+                continue
             elif self.plan_editor.visible and event.type == pygame.KEYDOWN:
-                self.plan_editor.key(event)
+                if event.key == pygame.K_F1:
+                    self.help.open()
+                else:
+                    self.plan_editor.key(event)
             elif self.plan_editor.visible and event.type == pygame.MOUSEWHEEL:
                 self.plan_editor.wheel(event.y)
             elif self.plan_editor.visible and event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
@@ -772,6 +786,8 @@ class ConsoleApp:
             elif self.setup.visible and event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_F2:
                     self.setup.close()
+                elif event.key == pygame.K_F1:
+                    self.help.open()
                 else:
                     self.setup.key(event)
             elif self.setup.visible and event.type in (pygame.MOUSEWHEEL, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
@@ -802,6 +818,8 @@ class ConsoleApp:
                     if button.enabled:
                         button.action()
                     return
+        if self.help.visible:
+            return
         if self.plan_editor.visible:
             if event.button == 1:
                 self.plan_editor.click(event.pos)
@@ -986,6 +1004,8 @@ class ConsoleApp:
             self.fit_sector_view()
         elif key == pygame.K_b:
             self.bay.toggle()
+        elif key == pygame.K_F1:
+            self.help.open()
         elif key == pygame.K_F2:
             self.setup.open()
         elif key == pygame.K_F3:
@@ -1286,6 +1306,9 @@ class ConsoleApp:
         self.buttons = []
         if self.plan_editor.visible:
             self.plan_editor.draw()
+            if self.help.visible:
+                self.buttons = []
+                self.help.draw()
             return
         self.screen.fill(theme.BACKGROUND)
         self.screen.fill(theme.RADAR_BG, self.view.rect)
@@ -1340,6 +1363,9 @@ class ConsoleApp:
         if self.setup.visible:
             self.buttons = []
             self.setup.draw()
+        if self.help.visible:
+            self.buttons = []
+            self.help.draw()
 
     def _draw_grid(self) -> None:
         r = self.view.range_nm
@@ -1601,6 +1627,7 @@ class ConsoleApp:
             self._text("waiting for the simulator", (x, 11), theme.ALERT, self.font)
         if self.message and wallclock.time() < self.message_until:
             self._text(self.message, (width - PANEL_W - 10, 9), theme.ALERT, self.font, "topright")
+        self._button((width - 76, 6, 68, 22), "F1 HELP", self.help.open, active=self.help.visible)
 
     def _draw_panel(self) -> None:
         width, height = self.screen.get_size()
@@ -2156,7 +2183,8 @@ def _moa_order(moas, moa_id: str) -> tuple:
     return (order.index(moa_id) if moa_id in order else len(order), moa_id)
 
 
-def main(argv=None) -> None:
+def main(argv=None, first_run_help: bool = False) -> None:
+    """The console. `first_run_help`: show the help screen if it was never seen (the desktop app, atcsimulator)."""
     parser = argparse.ArgumentParser(description="MCRC WAO training console")
     # the session's options are the simulator's (sim.cli): with --remote the simulator has its own
     add_session_arguments(parser)
@@ -2168,7 +2196,9 @@ def main(argv=None) -> None:
     parser.add_argument("--no-setup", action="store_true", help="skip the setup screen at start-up")
     parser.add_argument("--plan-editor", action="store_true", help="show the flight-plan editor (also in --screenshot)")
     parser.add_argument("--setup", action="store_true", help="show the setup screen (also in --screenshot)")
+    parser.add_argument("--help-screen", action="store_true", help="show the help screen (also in --screenshot)")
     parser.add_argument("--screenshot", default=None, help="headless: save a PNG and exit")
+    parser.add_argument("--size", default=None, help="window size WxH (default 1600x900)")
     parser.add_argument("--sim-seconds", type=int, default=0)
     parser.add_argument("--range", type=float, default=None, help="initial range NM (10-1500)")
     parser.add_argument("--center", default=None, help="initial centre lat,lon")
@@ -2182,6 +2212,14 @@ def main(argv=None) -> None:
     parser.add_argument("--layers", default=None, help="comma separated layers to enable (others off)")
     argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(argv)
+    size = DEFAULT_SIZE
+    if args.size:
+        try:
+            size = tuple(int(v) for v in args.size.lower().split("x"))
+        except ValueError:
+            size = ()
+        if len(size) != 2 or size[0] < PANEL_W + 400 or size[1] < 500:
+            parser.error(f"--size {args.size}: WxH, at least {PANEL_W + 400}x500 (the side panel is {PANEL_W} px)")
 
     show_setup = (not args.replay_session) and (args.setup or (not args.no_setup and not args.screenshot))
     child = None
@@ -2199,10 +2237,11 @@ def main(argv=None) -> None:
         use_dds(parser, "--remote")
     try:
         if child is not None or args.remote:
-            app = ConsoleApp(remote=True, show_setup=show_setup)
+            app = ConsoleApp(size=size, remote=True, show_setup=show_setup, first_run_help=first_run_help)
             app.child = child
         else:
-            app = ConsoleApp(host=host_from_args(args, parser, default_bus()), show_setup=show_setup)
+            app = ConsoleApp(size=size, host=host_from_args(args, parser, default_bus()), show_setup=show_setup,
+                             first_run_help=first_run_help)
         _run_console(app, args)
     finally:
         if child is not None:
@@ -2224,6 +2263,8 @@ def _run_console(app: ConsoleApp, args) -> None:
     if args.plan_editor and scenario in WAO_IDS:
         app.setup.visible = False
         app.plan_editor.open(scenario, app.session, app.traffic_mode, app.ai_enabled)
+    if args.help_screen:
+        app.help.open()
     if args.range:
         app.view.set_range(args.range)
     if args.center:

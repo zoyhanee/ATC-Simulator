@@ -145,6 +145,17 @@ python -m recording.merge logs/NAME.core.ndjson logs/NAME.truth.ndjson -o logs/N
 
 ![WAO6 HARD](docs/screenshots/console_wao6_hard.png)
 
+### 데스크톱 앱 (Mac App Store 훈련판)
+
+같은 콘솔을 Mac 앱으로 묶는다 (Briefcase, `pyproject.toml`). 앱은 시뮬레이터를 한 프로세스 안에서 돌리고, 세션 기록·비행계획·설정을 앱 데이터 폴더(`~/Library/Application Support/ATC Simulator`, 샌드박스에선 컨테이너 안)에 쓴다. 처음 켜면 도움말(F1)을 보여 준다.
+
+```bash
+python -m atcsimulator                              # 앱이 실행하는 것 (소스 트리에서도 됨)
+python -m tools.macos.appstore check-sandbox        # Mac: 샌드박스 앱으로 묶어 한 번 띄워 봄 (계정 불필요)
+```
+
+빌드·서명·제출 절차와 남은 일은 [Mac App Store 배포](docs/distribution/macos_app_store.md), 등록 문구는 [App Store 등록 자료](docs/distribution/app_store_listing.md).
+
 ### 세션 설정 (WAO 선택 · 난이도 · 시간당 쏘티)
 
 시작 시 또는 상단 `SETUP` 버튼(`F2`)으로 설정 화면이 열린다(열려 있는 동안 시뮬레이션 정지, `Enter` 다음, `Esc` 닫기). WAO 세션은 `NEXT: FLIGHT PLAN`으로 **비행계획 편성 화면**에 넘어가 계획을 확정한 뒤 시작한다.

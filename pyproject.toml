@@ -1,0 +1,81 @@
+# The desktop app's build settings (Briefcase), for the Mac App Store first:
+# docs/distribution/macos_app_store.md. The source tree's own settings stay in pytest.ini and
+# requirements*.txt; nothing here changes how `python -m ui.app` or the tests run.
+
+[project]
+name = "atc-simulator"
+version = "1.0.0"
+description = "MCRC WAO training simulator"
+requires-python = ">=3.12"
+license = "LicenseRef-Proprietary"
+authors = [{name = "ATC Simulator"}]
+
+[tool.briefcase]
+project_name = "atc-simulator"
+bundle = "io.github.zoyhanee"
+url = "https://github.com/zoyhanee/atc-simulator"
+
+[tool.briefcase.app.atcsimulator]
+formal_name = "ATC Simulator"
+description = "MCRC WAO training simulator"
+long_description = """MCRC weapons assignment officer (WAO) training: send fighter sorties to their MOAs, keep them
+separated from civil traffic and hand them off to weapons control, with a rule-based AI WAO to
+compare with."""
+icon = "atcsimulator/resources/atcsimulator"
+# what the app runs (python -m atcsimulator) and what it imports; the generated message types
+# go in as the top-level package `atc` (bus._contract finds it on the path)
+sources = [
+    "atcsimulator",
+    "userdata",
+    "ui",
+    "console",
+    "sim",
+    "runtime",
+    "core",
+    "bus",
+    "interfaces/generated/python/atc",
+    "knowledge",
+    "physics",
+    "navigation",
+    "commands",
+    "controller",
+    "conflict",
+    "scoring",
+    "operations",
+    "scenario",
+    "traffic",
+    "recording",
+    "replay",
+]
+requires = [
+    "pygame==2.6.1",
+    "cyclonedds==11.1.0",
+    "certifi",
+]
+# not shipped: the source tree's tests, and data kept out of the public sources (git-ignored, but
+# present in a developer's own tree): the real radar sites (operations/radar_sites.py) and the raw
+# eAIP bundle. tools/macos/appstore.py verify refuses a bundle that still holds any of them.
+cleanup_paths = [
+    "{app.formal_name}.app/Contents/Resources/app/*/test",
+    "{app.formal_name}.app/Contents/Resources/app/*/*/test",
+    "{app.formal_name}.app/Contents/Resources/app/**/*.local.json",
+    "{app.formal_name}.app/Contents/Resources/app/operations/data/source",
+]
+
+[tool.briefcase.app.atcsimulator.macOS]
+min_os_version = "11.0"
+universal_build = true
+
+[tool.briefcase.app.atcsimulator.macOS.info]
+LSApplicationCategoryType = "public.app-category.simulation-games"
+CFBundleDevelopmentRegion = "ko"
+NSHumanReadableCopyright = "ATC Simulator"
+# HTTPS (live ADS-B) is the only encryption it uses: exempt (no export compliance documents)
+ITSAppUsesNonExemptEncryption = false
+
+[tool.briefcase.app.atcsimulator.macOS.entitlement]
+# the App Store requires the App Sandbox; the only door it opens is outgoing connections (live
+# ADS-B from adsb.lol, off unless the user picks LIVE ADS-B). The App Store signing adds the
+# application and team identifiers (tools/macos/appstore.py build).
+"com.apple.security.app-sandbox" = true
+"com.apple.security.network.client" = true

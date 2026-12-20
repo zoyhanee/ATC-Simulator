@@ -45,6 +45,7 @@ from functools import lru_cache
 from knowledge.geodesy import distance_nm
 import re
 
+import userdata
 from operations.data.korea_mcrc import (
     KT1_DEPLOY_BASES,
     SACHEON,
@@ -412,7 +413,13 @@ class DayPlan:
 PLAN_DIR = "plans"
 
 
-def list_plan_files(directory: str = PLAN_DIR, limit: int = 12) -> list[str]:
+def plan_dir() -> str:
+    """Where day plans are saved and listed: plans/ in the source tree, the app's own folder in the desktop app."""
+    return userdata.location("plans", PLAN_DIR)
+
+
+def list_plan_files(directory: str | None = None, limit: int = 12) -> list[str]:
+    directory = plan_dir() if directory is None else directory
     if not os.path.isdir(directory):
         return []
     files = [os.path.join(directory, f) for f in os.listdir(directory) if f.endswith(".json")]

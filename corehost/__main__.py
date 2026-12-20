@@ -28,6 +28,7 @@ import sys
 import time
 import traceback
 
+import userdata
 from bus import default_bus, topics, use_dds
 from recording.parts import core_part_recorder
 from runtime.core_process import CoreProcess
@@ -45,7 +46,8 @@ def main(argv=None) -> int:
     parser.add_argument("--wait", type=float, default=60.0,
                         help="seconds to wait, as a session opens, for the simulator to read what the core sends")
     parser.add_argument("--max-seconds", type=float, default=None, help="stop after this many wall seconds")
-    parser.add_argument("--log-dir", default="logs", help="where the core writes its part of a recorded session")
+    parser.add_argument("--log-dir", default=userdata.location("sessions", "logs"),
+                        help="where the core writes its part of a recorded session (logs/, or ATC_SIM_DATA_DIR/sessions)")
     parser.add_argument("--no-record", action="store_true", help="write no part of a recorded session")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     partition = use_dds(parser, "python -m corehost")

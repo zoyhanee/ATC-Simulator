@@ -3,8 +3,9 @@ Scope display settings: speed vector length, track history (radar
 plots of the last N seconds) and track symbol size.
 
 Changed in the DISPLAY panel (F3; V cycles the vector length) and kept
-per user in ~/.atc_simulator/display.json (path: ATC_SIM_DISPLAY), so
-the next session opens the way the controller left it.
+per user in ~/.atc_simulator/display.json (path: ATC_SIM_DISPLAY; the
+desktop app keeps it in its data folder, userdata), so the next session
+opens the way the controller left it.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import asdict, dataclass
+
+import userdata
 
 VECTOR_SECONDS = (0, 15, 30, 60, 120, 240)       # 0 = no vector
 HISTORY_SECONDS = (0, 12, 24, 40, 60, 90, 120)   # plots this recent are shown (0 = none)
@@ -27,7 +30,9 @@ OPTIONS = {
 
 
 def default_path() -> str:
-    return os.environ.get("ATC_SIM_DISPLAY") or os.path.join(os.path.expanduser("~"), ".atc_simulator", "display.json")
+    """ATC_SIM_DISPLAY, else the desktop app's data folder (userdata), else ~/.atc_simulator."""
+    return os.environ.get("ATC_SIM_DISPLAY") or userdata.location(
+        "display.json", os.path.join(os.path.expanduser("~"), ".atc_simulator", "display.json"))
 
 
 @dataclass

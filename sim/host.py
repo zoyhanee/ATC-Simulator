@@ -25,6 +25,7 @@ from collections import OrderedDict
 from dataclasses import replace
 from uuid import UUID
 
+import userdata
 from bus import topics, v1
 from knowledge.nav_mode import NavMode
 from knowledge.route_navigation import RouteNavigation
@@ -74,7 +75,7 @@ class SimulatorHost:
         replay_path: str | None = None,
         live_interval_s: float = 10.0,
         live_url: str | None = None,
-        log_dir: str = "logs",
+        log_dir: str | None = None,
         host_id: str = "sim",
         paused: bool = False,
         separate_core: bool = False,
@@ -95,7 +96,8 @@ class SimulatorHost:
         self.replay_path = replay_path           # civil traffic recorded in a session log (traffic REPLAY)
         self.live_interval_s = live_interval_s
         self.live_url = live_url
-        self.log_dir = log_dir
+        # session logs: logs/ in the source tree, the app's own folder in the desktop app (userdata)
+        self.log_dir = log_dir if log_dir is not None else userdata.location("sessions", "logs")
         self.host_id = host_id
         self.engine: SimulationEngine | None = None
         # the session's core runs an AI WAO (the engine's ai_wao: it builds it itself, phase 0-6c6a)
