@@ -9,6 +9,7 @@ batches, serialises and deserialises it, and compares. Also times a
 500-plot PlotBatch (the per-tick volume of the spike).
 """
 
+import json
 import sys
 import time
 
@@ -102,7 +103,8 @@ def samples() -> dict:
                                    start_clock_s=32400.0, observation_model="RADAR_NET", schema_version="1",
                                    config_json="{}", has_clock=True, moas=["MOA 10", "MOA 14"], test_areas=["R-26H"],
                                    setup="WAO6", live_civil=True, ai_wao=True, ai_resolve_conflicts=False,
-                                   recorded=True, checkpoint_interval_s=300.0, tick_rate_hz=1),
+                                   recorded=True, checkpoint_interval_s=300.0, tick_rate_hz=1,
+                                   record_json=json.dumps({"name": "session_x", "header": {"seed": 1}})),
         "AerodromeState": AerodromeState(base_id="GANGNEUNG", icao="RKNN", active_runway="", manual=False,
                                          wind_direction_deg=320.0, wind_speed_kt=10.0),
         "MoaState": MoaState(moa_id="MOA 10", active=True, occupant="FALCON A", expected_release_s=None,

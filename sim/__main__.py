@@ -7,9 +7,13 @@ The simulator as a process of its own (phase 0-4d3, docs/architecture/21_phase0_
 With --separate-core the core runs in a process of its own (phase 0-6c6e), started first or later:
 
     python -m corehost                             # the operational core
-    python -m sim --separate-core --no-record      # the simulator, which waits for the core
+    python -m sim --separate-core                  # the simulator, which waits for the core
 
-Such a session is not recorded yet (where the core's part of the log goes is still to be decided).
+A recorded session is then written in two parts in logs/ (phase 0-6c6f, user decision "코어가 자기 부분을 씀"):
+the simulator's truth part (session_<scenario>_<time>.truth.ndjson) and, under the same name, the core's part
+(.core.ndjson, in the core's --log-dir). recording.merge joins them into the session log:
+
+    python -m recording.merge logs/NAME.core.ndjson logs/NAME.truth.ndjson -o logs/NAME.jsonl
 
 Both use ATC_BUS=dds and the partition ATC_BUS_PARTITION (atc-local when unset). The simulator
 runs the session in real time at its speed; a console steers it only with SimControl, and may
@@ -38,7 +42,7 @@ def main(argv=None) -> int:
     parser.add_argument("--exit-when-complete", action="store_true", help="stop once the session is complete")
     parser.add_argument("--max-seconds", type=float, default=None, help="stop after this many wall seconds")
     parser.add_argument("--separate-core", action="store_true",
-                        help="the core runs in a process of its own (python -m corehost); needs --no-record")
+                        help="the core runs in a process of its own (python -m corehost)")
     parser.add_argument("--core-wait", type=float, default=120.0,
                         help="with --separate-core: seconds to wait for the core before a session starts")
     # the console's own options when it starts the simulator for itself (python -m ui.app --spawn-sim)
@@ -48,8 +52,8 @@ def main(argv=None) -> int:
         args, _console_only = parser.parse_known_args(argv)
     else:
         args = parser.parse_args(argv)
-    if args.separate_core and (args.replay_session or not args.no_record):
-        parser.error("--separate-core neither records nor replays yet: add --no-record, without --replay-session")
+    if args.separate_core and args.replay_session:
+        parser.error("--separate-core does not replay a session yet (--replay-session)")
     partition = use_dds(parser, "python -m sim")
     if args.separate_core:
         print(f"simulator: waiting for the core (python -m corehost) on DDS partition {partition}", flush=True)

@@ -94,7 +94,10 @@ class SimulationEngine:
     each other then crosses DDS, as between two processes. With
     separate_core (0-6c6e, user decision "따로 띄움") the core runs in a
     process of its own (python -m corehost): the engine builds no core and
-    waits for the core's answer to each marker on the DDS bus.
+    waits for the core's answer to each marker on the DDS bus. A recorded
+    session's core writes the core part of its log itself and the
+    simulator's recorder the truth part (0-6c6f, user decision "코어가
+    자기 부분을 씀"; recording.merge joins them).
 
     1. advance clock (dt = clock.delta_time seconds)
     2. sim: scenario update (spawns); its operations steps
@@ -202,7 +205,8 @@ class SimulationEngine:
     # the core runs in a process of its own (python -m corehost, phase 0-6c6e, user decision "따로 띄움"): the
     # engine builds none and only waits for its answers on the DDS bus, a session's scenario only. Before it announces a
     # session it waits up to core_wait_s for the core to read it (DDS discovery); each answer up to core_timeout_s.
-    # No recording yet and none of the core's objects in this process (operations, observation picture, commands)
+    # None of the core's objects in this process (operations, observation picture, commands). A recorded session's
+    # core writes its own part (0-6c6f, below), the simulator's recorder only the truth part
     separate_core: bool = False
     core_wait_s: float = 60.0
     core_timeout_s: float = 120.0       # (longer than the core's own wait for the simulator as it opens a session)
@@ -217,6 +221,15 @@ class SimulationEngine:
     # one process the coordinator hands a core side the recorder's (a recorder attached to any engine, as before)
     recorded: bool = False
     checkpoint_interval_s: float = 300.0
+    # a recorded session's log: its name (a file name without extension) and header (recording.session_recorder.
+    # session_header), announced with the session (SessionInfo.record_json, phase 0-6c6f, user decision "코어가 자기
+    # 부분을 씀") so that a core in a process of its own writes its part under that name with that header; the
+    # recorder attached later writes the same header. Needed with separate_core; optional otherwise.
+    # make_record_header(plan) makes the header from the session's plan once the scenario built it, before the
+    # session is announced (it is then record_header)
+    record_name: str | None = None
+    record_header: dict[str, Any] | None = None
+    make_record_header: Callable[[Any], dict[str, Any]] | None = None
 
     # the two sides of a tick (with separate_core the core's objects here are None: core, core_bus, core_tick, events)
     simulator: SimulatorEngine = field(init=False)
@@ -334,8 +347,10 @@ class SimulationEngine:
             raise ValueError("a core in a process of its own runs a session's scenario only (builds_session_plan)")
         if getattr(self.bus, "partition", None) is None:
             raise ValueError("a core in a process of its own needs the DDS bus (ATC_BUS=dds)")
-        if self.recorded or self.recorder is not None:
-            raise ValueError("a session with a core in a process of its own is not recorded yet (phase 0-6c6e)")
+        if self.recorded and (self.record_name is None
+                              or (self.record_header is None and self.make_record_header is None)):
+            raise ValueError("a recorded session with a core in a process of its own announces its log's name and "
+                             "header (record_name, record_header): the core writes its part with them")
         if self.controllers:
             raise ValueError("a core in a process of its own builds its agents itself: no controllers handed in")
 
@@ -455,10 +470,11 @@ class SimulationEngine:
         core's steps in the order of the class docstring.
         """
 
-        if self.core_side is not None and self.recorded:
+        if (self.core_side is not None or self.separate_core) and self.recorded:
             self._check_recording()         # before anything of the tick (0-6c6b)
-        if self.separate_core and self.recorder is not None:
-            raise ValueError("a session with a core in a process of its own is not recorded yet (phase 0-6c6e)")
+        if self.separate_core and self.recorder is not None and not self.recorded:
+            # (the core records only a session announced as recorded: its part would be missing)
+            raise ValueError("a session with a core in a process of its own is recorded only as announced (recorded)")
         self.clock.advance()
         dt = self.clock.delta_time
         self.world.state.tick = self.clock.tick
@@ -522,13 +538,19 @@ class SimulationEngine:
     def _check_recording(self) -> None:
         """
         A core side records as the session announced (0-6c6b): the recorder (with its checkpoints) must be the
-        one announced, attached before the first tick.
+        one announced, attached before the first tick; with the core in a process of its own, a recorder of the truth
+        part with the announced header (0-6c6f).
         """
         interval = getattr(self.recorder, "checkpoint_interval_s", None)
         if not callable(getattr(self.recorder, "checkpoint_due", None)) or (
                 interval is not None and float(interval) != float(self.checkpoint_interval_s)):
             raise ValueError("a core side records as the session announced: an engine announced as recorded needs "
                              "its recorder, with the announced checkpoint_interval_s")
+        if self.separate_core and (hasattr(self.recorder, "core")
+                                   or getattr(self.recorder, "header", None) != self.record_header):
+            # its core writes the core part with the announced header (0-6c6f): this one the truth part, the same header
+            raise ValueError("with the core in a process of its own the recorder writes the truth part only "
+                             "(recording.session_recorder.TruthPartRecorder), with the announced header")
 
     def _checkpoint_due(self) -> bool:
         """Whether the recorder takes a checkpoint at the end of this tick (recording.parts.checkpoint_due)."""
@@ -608,6 +630,8 @@ class SimulationEngine:
             self._session_info = None
             self.core.open_session(None)        # (a core in another process has a plan: _check_separate)
             return
+        if self.record_header is None and self.make_record_header is not None:
+            self.record_header = self.make_record_header(plan)     # (the plan's trainee position and settings)
         info = self._session_info_of(plan)
         # (the core engine imports no scenario code: whoever runs the core rebuilds the plan)
         rebuilt = session_plan(info)
@@ -769,8 +793,16 @@ class SimulationEngine:
             live_civil=bool(getattr(self.scenario, "civil_is_live", False)),
             ai_wao=bool(self.ai_wao), ai_resolve_conflicts=bool(self.ai_resolve_conflicts),
             recorded=bool(self.recorded), checkpoint_interval_s=float(self.checkpoint_interval_s),
-            tick_rate_hz=rate,
+            tick_rate_hz=rate, record_json=self._record_json(),
         )
+
+    def _record_json(self) -> str:
+        """The recorded session's log name and header (SessionInfo.record_json, 0-6c6f); empty when none is given."""
+        if not self.recorded or self.record_name is None or self.record_header is None:
+            return ""
+        from recording.parts import record_json
+
+        return record_json(self.record_name, self.record_header)
 
     def _publish_session(self) -> None:
         """

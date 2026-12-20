@@ -14,6 +14,12 @@ The session record in two parts (phase 0-6a; docs/architecture/20
   checkpoint (runtime.relationships.TruthRelationships) and the final
   result.
 
+A core in a process of its own (python -m corehost, phase 0-6c6f, user
+decision "코어가 자기 부분을 씀") writes the core part itself, under the
+name and with the header the session announced (SessionInfo.record_json);
+the simulator writes the truth part (recording.session_recorder.
+TruthPartRecorder), the console's notes in it.
+
 recording.merge joins the two parts tick by tick into the session log
 (schema 1.5) that SessionRecorder writes; SessionRecorder itself is the
 two recorders joined live, so the merged parts and the log are the
@@ -48,6 +54,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from collections.abc import Callable
 from typing import Any, TextIO
 
 from runtime.simulation_step_result import SIMULATOR_ORIGIN, is_simulator_event
@@ -65,6 +73,59 @@ def part_paths(path: str) -> tuple[str, str]:
     """The core and truth part files beside the session log `path`."""
     stem = path.removesuffix(".jsonl")
     return f"{stem}.core.ndjson", f"{stem}.truth.ndjson"
+
+
+# the name a session's log goes by (a file name without its extension, as the simulator makes it: no directory, no
+# "..", no name that Windows keeps for a device)
+RECORD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
+_DEVICE = re.compile(r"(CON|PRN|AUX|NUL|COM\d|LPT\d)(\..*)?", re.IGNORECASE)
+
+
+def _plain_name(name: Any) -> bool:
+    return isinstance(name, str) and bool(RECORD_NAME.fullmatch(name)) and ".." not in name \
+        and not _DEVICE.fullmatch(name)
+
+
+def record_json(name: str, header: dict[str, Any]) -> str:
+    """What a session announces of its log (SessionInfo.record_json, phase 0-6c6f): its name and header."""
+    if not _plain_name(name):
+        raise ValueError(f"session log name {name!r} is not a plain file name")
+    return json.dumps({"name": name, "header": header}, ensure_ascii=False, default=str)
+
+
+def announced_record(text: str) -> tuple[str, dict[str, Any]]:
+    """
+    The log name and header a session announced (SessionInfo.record_json). The name comes from the bus: only a
+    plain file name is taken (no directory, nothing that starts with a dot), so a part goes nowhere but where its
+    writer keeps its logs.
+    """
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"the session's record_json is not JSON: {error}") from None
+    name = value.get("name") if isinstance(value, dict) else None
+    header = value.get("header") if isinstance(value, dict) else None
+    if not _plain_name(name):
+        raise ValueError(f"the session's log name {name!r} is not a plain file name")
+    if not isinstance(header, dict):
+        raise ValueError("the session's record_json has no header")  # noqa: TRY004 - a bad message, as above
+    return name, header
+
+
+def core_part_recorder(directory: str) -> Callable[[Any], CoreRecorder]:
+    """
+    The core part's recorder of each recorded session a core in a process of its own opens (phase 0-6c6f):
+    `<directory>/<name>.core.ndjson`, with the header and cadence the session announced
+    (runtime.core_side.CoreSide's recorder_for).
+    """
+
+    def recorder_for(info) -> CoreRecorder:
+        name, header = announced_record(info.record_json)
+        path = part_paths(os.path.join(directory, f"{name}.jsonl"))[0]
+        return CoreRecorder(path, header=header, radar_interval_s=float(header.get("radar_interval_s", 4.0)),
+                            checkpoint_interval_s=float(info.checkpoint_interval_s))
+
+    return recorder_for
 
 
 def step_time(step) -> float:
@@ -374,6 +435,14 @@ class _PartRecorder:
         self._next_checkpoint = engine.time + self.checkpoint_interval_s
         return True
 
+    def note(self, kind: str, time: float, **data: Any) -> list[dict[str, Any]]:
+        """
+        A console / session annotation (e.g. AI toggled), after the last recorded tick: in the core part, or in the
+        truth part when the core runs in a process of its own (phase 0-6c6f; recording.merge takes a tick's notes
+        from both parts).
+        """
+        return self._batch("note", [{"type": "note", "time": round(time, 3), "kind": kind, "data": data}])
+
     def _close(self) -> None:
         if self._file is not None:
             self._file.close()
@@ -409,10 +478,6 @@ class CoreRecorder(_PartRecorder):
             records.append(catalog_record(core))
         records.append(core_checkpoint(core))
         return self._batch("checkpoint", records)
-
-    def note(self, kind: str, time: float, **data: Any) -> list[dict[str, Any]]:
-        """A console / session annotation (e.g. AI toggled), after the last recorded tick."""
-        return self._batch("note", [{"type": "note", "time": round(time, 3), "kind": kind, "data": data}])
 
     def close(self, result: Any | None = None) -> list[dict[str, Any]]:
         self._close()

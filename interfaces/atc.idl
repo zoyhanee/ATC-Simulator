@@ -76,6 +76,11 @@ module v1 {
     // 0-6c6c: 세션의 틱 빈도(Hz, 1 이상). 표시는 틱과 시각만 실으므로 따로 도는 코어는 이 값으로 시계의 틱
     // 길이를 맞춘다 (사용자 결정 2026-12-18 "세션 알림에 실음")
     uint16     tick_rate_hz;
+    // 0-6c6f: 녹화하는 세션의 로그 이름(확장자 없는 파일 이름)과 머리말(JSON {"name", "header"}; 녹화하지
+    // 않으면 빈 문자열). 따로 띄운 코어는 이 이름으로 자기 부분(.core.ndjson)을 쓰고, 시뮬레이터는 같은
+    // 이름으로 자기 부분(.truth.ndjson)을 쓴다. recording.merge가 둘을 합친다 (사용자 결정 2026-12-20
+    // "코어가 자기 부분을 씀")
+    string     record_json;
   };
 
   enum ClockMode { CLOCK_LOCKSTEP, CLOCK_REALTIME, CLOCK_PAUSED };

@@ -47,6 +47,12 @@ checkpoints of a session not announced as recorded (one announced as
 recorded the core takes from the SessionInfo, 0-6c6b), the simulated
 losses of separation of an STCA TRUTH comparison) comes on the bus in a process of its own, or stays in
 one process (the TRUTH comparison).
+
+A core in a process of its own records its part of a recorded session itself (phase 0-6c6f, user decision
+"코어가 자기 부분을 씀"): `recorder_for` makes the part's recorder from the SessionInfo
+(recording.parts.core_part_recorder; passed in, like `rebuild`), which takes the core's part of each tick
+and its checkpoints and is closed as the session ends. In one process the coordinator's recorder writes both
+parts.
 """
 
 from __future__ import annotations
@@ -87,7 +93,8 @@ class CoreSide:
     """The core of a session, answering the simulator's markers it finds on the bus."""
 
     def __init__(self, core_tick: CoreTick, gate: GatedBus, rebuild: Callable[[v1.SessionInfo], Any],
-                 shared_bus: Any, before_open: Callable[[], None] | None = None) -> None:
+                 shared_bus: Any, before_open: Callable[[], None] | None = None,
+                 recorder_for: Callable[[v1.SessionInfo], Any] | None = None) -> None:
         self.tick = core_tick
         self.core = core_tick.core
         self.gate = gate
@@ -95,6 +102,9 @@ class CoreSide:
         # called before a session opens (a core in a process of its own waits there until DDS found the simulator's
         # readers of what it sends, 0-6c6e)
         self.before_open = before_open
+        # the recorder of the core's part of a recorded session (a core in a process of its own, 0-6c6f), the open one's
+        self.recorder_for = recorder_for
+        self.recorder: Any = None
         # the simulator's markers and its session, read on the bus (the core's participant of its own on DDS,
         # 0-6c5x; neither is gated; the marker that closes a session counts it, phase 0-6c5w)
         self.shared_bus = shared_bus
@@ -168,7 +178,22 @@ class CoreSide:
                     self.checkpoint = self.checkpoint_due is not None and bool(self.checkpoint_due(clock.time))
                 losses = self.losses if self.core.reads_ground_truth else []
                 self.last_end = self.tick.end(losses, self.checkpoint, self.record)
+                self._record()
         return answered
+
+    def _record(self) -> None:
+        """The core's part of the tick that ended, and its checkpoint when the tick took one, in its recorder."""
+        recorder = self.recorder
+        if recorder is None:
+            return
+        recorder(self.last_end[0])
+        if self.checkpoint:
+            recorder.maybe_checkpoint(self.core)
+
+    def _close_recorder(self) -> None:
+        recorder, self.recorder = self.recorder, None
+        if recorder is not None:
+            recorder.close()
 
     @property
     def model(self) -> str:
@@ -256,6 +281,8 @@ class CoreSide:
         self.record = bool(info.recorded)
         self._next_checkpoint = 0.0 if info.recorded else None
         self.checkpoint_due = None
+        if self.recorder_for is not None and info.recorded:
+            self.recorder = self.recorder_for(info)     # (closed as the session ends, also if it fails to open)
         self.core.open_session(self.rebuild(info))
         self.tick.open_agents(info)         # its agents, as the session says (0-6c6a)
         if self.picture is not None:
@@ -288,6 +315,7 @@ class CoreSide:
         session's messages are admitted, or once its simulator withdrew its announcement.
         """
         self._withdrawn = False
+        self._close_recorder()
         if self.session is None:
             return
         self.withdraw()
@@ -304,6 +332,7 @@ class CoreSide:
         self.tick.bus.take_sent()       # (nothing counted is left of it: its last marker took its count)
 
     def close(self) -> None:
+        self._close_recorder()
         if self.picture is not None:
             self.picture.detach_bus()
         self._time.close()

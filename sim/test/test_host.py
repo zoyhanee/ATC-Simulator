@@ -153,6 +153,10 @@ def test_ai_traffic_and_notes(tmp_path) -> None:
     host = drill_host(record=True, log_dir=str(tmp_path))
     link = SimLink(host.bus)
     try:
+        # the log's header is made from the session's plan and announced with the session (0-6c6f)
+        announced = json.loads(host.engine._session_info.record_json)
+        assert announced["header"] == host.recorder.header and announced["name"] in host.recorder.path
+        assert announced["header"]["position"] == "WAO1" and announced["header"]["metadata"]["session"] is not None
         link.set_ai(False)
         link.note("CLEARANCE", json.dumps({"callsign": "VIPER11", "text": "VIPER11 CLIMB FL250"}))
         link.note("SCORE", "{}")                   # not a note a console may write

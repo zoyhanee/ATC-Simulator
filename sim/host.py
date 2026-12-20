@@ -29,7 +29,11 @@ from bus import topics, v1
 from knowledge.nav_mode import NavMode
 from knowledge.route_navigation import RouteNavigation
 from operations.data.korea_mcrc import WAO_POSITIONS
-from recording.session_recorder import SessionRecorder
+from recording.session_recorder import (
+    SessionRecorder,
+    TruthPartRecorder,
+    session_header,
+)
 from runtime.simulation_engine import SimulationEngine
 from runtime.world import World
 from scenario.drill_scenario import DrillScenario
@@ -76,12 +80,13 @@ class SimulatorHost:
         separate_core: bool = False,
         core_wait_s: float = 120.0,
     ) -> None:
-        if separate_core and (record or replay_session):
-            # (phase 0-6c6e: where a separate core's part of the log goes is not decided yet)
-            raise ValueError("a simulator whose core runs in a process of its own neither records nor replays yet")
+        if separate_core and replay_session:
+            # (a replay hands its core the log's inputs in this process: replay.replay_session)
+            raise ValueError("a simulator whose core runs in a process of its own does not replay a session yet")
         self.bus = bus
         # the core runs in a process of its own (python -m corehost, phase 0-6c6e): the engine waits for it on the bus
-        # (up to core_wait_s before each session), and the core looks the live flights' routes up itself
+        # (up to core_wait_s before each session), and the core looks the live flights' routes up itself. A recorded
+        # session's core writes the core part of its log, this simulator the truth part (0-6c6f)
         self.separate_core = separate_core
         self.core_wait_s = core_wait_s
         self.setup = setup or SessionSetup()
@@ -95,7 +100,9 @@ class SimulatorHost:
         self.engine: SimulationEngine | None = None
         # the session's core runs an AI WAO (the engine's ai_wao: it builds it itself, phase 0-6c6a)
         self.ai_available = False
-        self.recorder: SessionRecorder | None = None
+        self.recorder: SessionRecorder | TruthPartRecorder | None = None
+        # the log of the session about to start (its header, made from the plan, is announced with the session, 0-6c6f)
+        self._log_path: str | None = None
         self.live_manager: LiveTrafficManager | None = None
         # the core's own route lookup for the live ADS-B flights (phase 0-6c4d); the live feed has its own
         self.core_routes: RouteLookup | None = None
@@ -197,13 +204,16 @@ class SimulatorHost:
             self.engine = self.replay.build_engine(bus=self.bus, recorded=self.record)
         else:
             scenario = self._make_scenario()
+            self._log_path = self._new_log_path() if self.record else None
+            name = os.path.basename(self._log_path).removesuffix(".jsonl") if self._log_path is not None else None
             # a session's core builds its AI WAO itself and records as the session announcement says (0-6c6a,
             # 0-6c6b; the recorder is opened when the session starts)
             self.engine = SimulationEngine(world=World(), scenario=scenario, bus=self.bus,
                                            route_lookup=self.core_routes,
                                            ai_wao=bool(getattr(scenario, "builds_session_plan", False)),
                                            recorded=self.record, separate_core=self.separate_core,
-                                           core_wait_s=self.core_wait_s)
+                                           core_wait_s=self.core_wait_s, record_name=name,
+                                           make_record_header=self._log_header if self.record else None)
             self.engine.scoring_enabled = self.scoring
 
     def _started(self, resume: bool | None) -> None:
@@ -263,15 +273,18 @@ class SimulatorHost:
         drill = name.removeprefix("DRILL-")
         return DrillScenario(drill=drill, position="WAO1", seed=self.setup.seed, live_traffic=self.live_manager)
 
-    def _open_recorder(self) -> None:
-        if not self.record:
-            return
-        name = self.scenario_name
+    def _new_log_path(self) -> str:
+        """Where a new session's log goes."""
         stamp = wallclock.strftime("%Y%m%d_%H%M%S")
-        path = os.path.join(self.log_dir, f"session_{name}_{stamp}.jsonl")
-        plan = self.plan
-        self.recorder = SessionRecorder(
-            path,
+        return os.path.join(self.log_dir, f"session_{self.scenario_name}_{stamp}.jsonl")
+
+    def _log_header(self, plan) -> dict:
+        """
+        A session's log header, from its plan (scenario.session_plan.SessionPlan, None without one): the engine
+        makes it once the scenario built the plan, before it announces the session (0-6c6f).
+        """
+        name = self.scenario_name
+        return session_header(
             scenario=name,
             seed=self.setup.config.seed if name in WAO_IDS else self.setup.seed,
             position=(plan.trainee_position or None) if plan is not None else None,
@@ -281,9 +294,24 @@ class SimulatorHost:
                 "session": plan.session_config if plan is not None else None,
                 "traffic_source": ATTRIBUTION if self.setup.traffic != "SIM" else None,
                 "replay_of": self.replay_path if self.setup.traffic == "REPLAY" else None,
-                "scoring": self.engine.scoring_enabled,
+                "scoring": self.scoring,
             },
         )
+
+    def _open_recorder(self) -> None:
+        """
+        The session's log: the whole log, or with the core in a process of its own the truth part beside it (the
+        core writes the core part under the same name, recording.merge joins them; 0-6c6f).
+        """
+        if not self.record or self._log_path is None:
+            return
+        header = self.engine.record_header
+        if header is None:
+            header = self._log_header(self.plan)        # (a scenario with no plan: the engine made none)
+        if self.separate_core:
+            self.recorder = TruthPartRecorder(self._log_path, header=header)
+        else:
+            self.recorder = SessionRecorder(self._log_path, header=header)
         self.engine.recorder = self.recorder
 
     def _close_recorder(self) -> None:

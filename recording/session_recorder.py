@@ -78,7 +78,8 @@ from recording.parts import (
 )
 from runtime.event_catalog import catalog_record as event_catalog_record
 
-__all__ = ["SCHEMA_VERSION", "SessionRecorder", "catalog_record", "checkpoint_record", "model_record"]
+__all__ = ["SCHEMA_VERSION", "SessionRecorder", "TruthPartRecorder", "catalog_record", "checkpoint_record",
+           "model_record", "session_header"]
 
 SCHEMA_VERSION = "1.5"
 
@@ -100,44 +101,66 @@ def model_record() -> dict[str, Any]:
     }
 
 
+def session_header(*, scenario: str, seed: int | None, position: str | None, controller: str,
+                   radar_interval_s: float = 4.0, checkpoint_interval_s: float = 300.0,
+                   metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+    """
+    A session log's header. A simulator whose core runs in a process of its own announces it with the session
+    (SessionInfo.record_json, phase 0-6c6f), so that both parts carry the same header and merge.
+    """
+    return {
+        "type": "header",
+        "schema_version": SCHEMA_VERSION,
+        "scenario": scenario,
+        "seed": seed,
+        "position": position,
+        "controller": controller,
+        "radar_interval_s": radar_interval_s,
+        "checkpoint_interval_s": checkpoint_interval_s,
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "models": model_record(),
+        "metadata": metadata or {},
+        "event_catalog": event_catalog_record(),
+    }
+
+
+def _cadence(header: dict[str, Any]) -> dict[str, float]:
+    return {"radar_interval_s": header["radar_interval_s"], "checkpoint_interval_s": header["checkpoint_interval_s"]}
+
+
 class SessionRecorder:
     def __init__(
         self,
         path: str,
         *,
-        scenario: str,
-        seed: int | None,
-        position: str | None,
-        controller: str,
+        scenario: str | None = None,
+        seed: int | None = None,
+        position: str | None = None,
+        controller: str = "HUMAN",
         radar_interval_s: float = 4.0,
         metadata: dict[str, Any] | None = None,
         checkpoint_interval_s: float = 300.0,
         parts: bool = False,
+        header: dict[str, Any] | None = None,
     ) -> None:
+        """`header`: one made beforehand (session_header), in place of the one the other arguments make."""
         directory = os.path.dirname(path)
         if directory:
             os.makedirs(directory, exist_ok=True)
         self.path = path
-        self.radar_interval_s = radar_interval_s
-        self.checkpoint_interval_s = checkpoint_interval_s
-        header = {
-            "type": "header",
-            "schema_version": SCHEMA_VERSION,
-            "scenario": scenario,
-            "seed": seed,
-            "position": position,
-            "controller": controller,
-            "radar_interval_s": radar_interval_s,
-            "checkpoint_interval_s": checkpoint_interval_s,
-            "created_utc": datetime.now(timezone.utc).isoformat(),
-            "models": model_record(),
-            "metadata": metadata or {},
-            "event_catalog": event_catalog_record(),
-        }
+        if header is None:
+            if scenario is None:
+                raise TypeError("SessionRecorder needs a scenario or a header")
+            header = session_header(scenario=scenario, seed=seed, position=position, controller=controller,
+                                    radar_interval_s=radar_interval_s, checkpoint_interval_s=checkpoint_interval_s,
+                                    metadata=metadata)
+        self.header = header
+        cadence = _cadence(header)
+        self.radar_interval_s = cadence["radar_interval_s"]
+        self.checkpoint_interval_s = cadence["checkpoint_interval_s"]
         # the parts beside the log (parts=True), e.g. to check recording.merge
         self.part_paths = part_paths(path) if parts else None
         core_path, truth_path = self.part_paths or (None, None)
-        cadence = {"radar_interval_s": radar_interval_s, "checkpoint_interval_s": checkpoint_interval_s}
         self.core = CoreRecorder(core_path, header=header, **cadence)
         self.truth = TruthRecorder(truth_path, header=truth_header(header), **cadence)
         self._file: TextIO | None = open(path, "w", encoding="utf-8")
@@ -192,6 +215,42 @@ class SessionRecorder:
         self._write_batch("footer", self.core.close(result), self.truth.close(result))
         self._file.close()
         self._file = None
+
+
+class TruthPartRecorder:
+    """
+    The simulator's part of a session whose core runs in a process of its own (phase 0-6c6f, user decision "코어가
+    자기 부분을 씀"): the truth part at `<stem>.truth.ndjson` beside the session log `path` it stands for, with the
+    console's notes; the core writes the core part under the same name (python -m corehost) and recording.merge
+    joins the two into the log. Its header is the one the session announced (SessionInfo.record_json).
+    """
+
+    def __init__(self, path: str, *, header: dict[str, Any]) -> None:
+        self.path = path
+        self.header = header
+        cadence = _cadence(header)
+        self.radar_interval_s = cadence["radar_interval_s"]
+        self.checkpoint_interval_s = cadence["checkpoint_interval_s"]
+        self.part_path = part_paths(path)[1]
+        self.truth = TruthRecorder(self.part_path, header=truth_header(header), **cadence)
+
+    def __call__(self, step) -> None:
+        self.truth(step.truth if getattr(step, "truth", None) is not None else step)
+
+    def checkpoint_due(self, time: float) -> bool:
+        """Whether a checkpoint is recorded at `time` (the core's part keeps the same cadence)."""
+        return self.truth.checkpoint_due(time)
+
+    def maybe_checkpoint(self, engine) -> None:
+        """The checkpoint of the simulator's engine (the core's part takes its own, in its process)."""
+        self.truth.maybe_checkpoint(engine.simulator)
+
+    def note(self, kind: str, time: float, **data: Any) -> None:
+        """A console / session annotation: in this part, as the core's process does not see the console's notes."""
+        self.truth.note(kind, time, **data)
+
+    def close(self, result: Any | None = None) -> None:
+        self.truth.close(result)
 
 
 def checkpoint_record(engine) -> dict[str, Any]:

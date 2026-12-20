@@ -116,11 +116,19 @@ python -m sim --scenario WAO1           # AI 없이 시뮬레이터
 python -m agent                         # 세션의 훈련 자리를 맡는 AI WAO (다른 터미널)
 ```
 
-운영 코어도 따로 띄울 수 있다(0-6c6e). 시뮬레이터는 코어가 버스에 붙을 때까지 기다린다. 이렇게 띄운 세션은 아직 기록하지 않는다.
+운영 코어도 따로 띄울 수 있다(0-6c6e). 시뮬레이터는 코어가 버스에 붙을 때까지 기다린다.
 
 ```bash
 python -m corehost                              # 운영 코어 (Ctrl-C로 멈춤)
-python -m sim --separate-core --no-record       # 코어를 기다리는 시뮬레이터 (다른 터미널)
+python -m sim --separate-core                   # 코어를 기다리는 시뮬레이터 (다른 터미널)
+```
+
+이렇게 띄운 세션의 기록은 두 부분으로 나뉜다(0-6c6f). 시뮬레이터는 `logs/`에 실제 상태 부분(`NAME.truth.ndjson`)을,
+코어는 같은 이름으로 `--log-dir`(기본 `logs/`)에 코어 부분(`NAME.core.ndjson`)을 쓴다. 둘을 합치면 한 프로세스로 돌린
+세션 로그와 같은 로그가 된다. 코어를 `--no-record`로 띄우면 코어 부분은 쓰지 않는다.
+
+```bash
+python -m recording.merge logs/NAME.core.ndjson logs/NAME.truth.ndjson -o logs/NAME.jsonl
 ```
 
 견습생은 **MCRC 무기배정장교(WAO)** 포지션을 맡는다.

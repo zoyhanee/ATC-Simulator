@@ -23,7 +23,8 @@ its making (bus.gate, early), its writers of what the simulator reads are
 made at once, and it opens each session only once DDS found the simulator's
 readers of them (a message written before is lost to them; a reader of any
 other participant counts, a second simulator on the partition is not told
-apart).
+apart). It writes its part of a recorded session's log itself
+(`recorder_for`, recording.parts.core_part_recorder, phase 0-6c6f).
 """
 
 from __future__ import annotations
@@ -51,7 +52,8 @@ class CoreProcess:
 
     def __init__(self, bus: Any, rebuild: Callable[[v1.SessionInfo], Any], *, world: World | None = None,
                  clock: SimulationClock | None = None, route_lookup: Any = None, truth: World | None = None,
-                 separate: bool = False, wait_s: float = 60.0) -> None:
+                 separate: bool = False, wait_s: float = 60.0,
+                 recorder_for: Callable[[v1.SessionInfo], Any] | None = None) -> None:
         self.world = world if world is not None else World()
         self.clock = clock if clock is not None else SimulationClock()
         # the simulator's messages only as its markers count them (phase 0-6c5s), what the core sends counted
@@ -67,7 +69,10 @@ class CoreProcess:
         self.core = CoreEngine(self.world, self.clock, self.bus, route_lookup=route_lookup, truth=truth)
         self.events = EventStream(self.bus)
         self.core_tick = CoreTick(self.core, self.bus, self.events)
-        self.side = CoreSide(self.core_tick, self.gate, rebuild, bus, before_open=before_open)
+        # a core in a process of its own records its part of a recorded session (0-6c6f): recorder_for makes the
+        # part's recorder (recording.parts.core_part_recorder)
+        self.side = CoreSide(self.core_tick, self.gate, rebuild, bus, before_open=before_open,
+                             recorder_for=recorder_for)
 
     def run(self, stop: Callable[[], bool], idle_s: float = 0.001) -> None:
         """
