@@ -213,12 +213,47 @@ def verify(run: Runner, proj: Project, store: bool = True) -> list[str]:
         found = plistlib.loads(shown.stdout.encode()) if shown.stdout.strip() else {}
         if not (found.get("com.apple.security.app-sandbox") and found.get("com.apple.security.inherit")):
             problems.append(f"executable not sandboxed (inherit): {path.relative_to(proj.app_path)}")
-    for path in signing_order(proj.app_path)[:-1]:
-        if path.is_file():
-            archs = run("lipo", "-archs", path, check=False, capture=True)
-            found = set(archs.stdout.split()) if archs else set()
-            if not {"arm64", "x86_64"} <= found:
-                problems.append(f"not universal ({' '.join(sorted(found)) or '?'}): {path.relative_to(proj.app_path)}")
+    problems += architecture_problems(proj.app_path, lambda path: lipo_archs(run, path),
+                                      lambda path, arch: linked_names(run, path, arch))
+    return problems
+
+
+def lipo_archs(run: Runner, path: Path) -> set[str]:
+    shown = run("lipo", "-archs", path, check=False, capture=True)
+    return set(shown.stdout.split()) if shown.returncode == 0 else set()
+
+
+def linked_names(run: Runner, path: Path, arch: str) -> set[str]:
+    """File names of the libraries `path`'s `arch` slice links (otool -L), its own install name left out."""
+    shown = run("otool", "-arch", arch, "-L", path, check=False, capture=True)
+    names = [line.strip().split(" (")[0] for line in shown.stdout.splitlines()[1:] if line.startswith(("\t", " "))]
+    return {Path(name).name for name in names if Path(name).name != path.name}
+
+
+def architecture_problems(app: Path, archs_of, linked_by) -> list[str]:
+    """
+    Code that a slice of the app would load but cannot. Every Mach-O should hold both slices; one that
+    holds only some is a problem only if a slice of a missing architecture links it. Some wheels ship
+    a library for one architecture alone: pygame 2.6.1's arm64 SDL2_mixer links libmodplug, its
+    x86_64 SDL2_mixer does not (it only tries to open it at run time, and plays no MOD files without
+    it), so its wheel for Intel has no libmodplug and Briefcase's universal merge keeps the arm64 file.
+    """
+
+    wanted = {"arm64", "x86_64"}
+    main = app / "Contents" / "MacOS"
+    code = [p for p in signing_order(app)[:-1] if p.is_file()] + [p for p in main.glob("*") if is_macho(p)]
+    archs = {path: archs_of(path) for path in code}
+    problems = []
+    for path, found in archs.items():
+        if not found:
+            problems.append(f"no architecture read (lipo -archs): {path.relative_to(app)}")
+            continue
+        for arch in sorted(wanted - found):
+            users = [user for user, user_archs in archs.items()
+                     if user != path and arch in user_archs and path.name in linked_by(user, arch)]
+            if users or path.parent == main:
+                by = ", ".join(str(u.relative_to(app)) for u in users) or "the app itself"
+                problems.append(f"no {arch} slice in {path.relative_to(app)}, which {by} links for {arch}")
     return problems
 
 

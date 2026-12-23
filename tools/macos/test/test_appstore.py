@@ -115,3 +115,43 @@ def test_nested_executables_are_found_and_signed_with_inherit(tmp_path) -> None:
     assert str(tmp_path / "app.entitlements") in by_target[app]
     inherited = plistlib.loads(Path(inherit).read_bytes())
     assert inherited == {"com.apple.security.app-sandbox": True, "com.apple.security.inherit": True}
+
+
+def test_a_single_architecture_library_is_a_problem_only_where_a_slice_links_it(tmp_path) -> None:
+    """pygame 2.6.1: libmodplug is arm64-only, and only the arm64 SDL2_mixer links it (Mac check, 2026-12-24)."""
+
+    app = tmp_path / "ATC Simulator.app"
+    main = write(app / "Contents" / "MacOS" / "ATC Simulator", FAT)
+    dylibs = app / "Contents" / "Resources" / "app_packages" / "pygame" / ".dylibs"
+    mixer = write(dylibs / "libSDL2_mixer-2.0.0.dylib", FAT)
+    modplug = write(dylibs / "libmodplug.1.dylib", MACHO_64)
+    sdl = write(dylibs / "libSDL2-2.0.0.dylib", FAT)
+    archs = {main: {"arm64", "x86_64"}, mixer: {"arm64", "x86_64"}, modplug: {"arm64"}, sdl: {"arm64", "x86_64"}}
+    links = {(mixer, "arm64"): {"libSDL2-2.0.0.dylib", "libmodplug.1.dylib"}, (mixer, "x86_64"): {"libSDL2-2.0.0.dylib"}}
+    def linked(path, arch):
+        return links.get((path, arch), set())
+
+    assert appstore.architecture_problems(app, archs.get, linked) == []
+
+    links[(mixer, "x86_64")] = {"libSDL2-2.0.0.dylib", "libmodplug.1.dylib"}       # an Intel slice that needs it
+    problems = appstore.architecture_problems(app, archs.get, linked)
+    assert problems == [("no x86_64 slice in Contents/Resources/app_packages/pygame/.dylibs/libmodplug.1.dylib, "
+                         "which Contents/Resources/app_packages/pygame/.dylibs/libSDL2_mixer-2.0.0.dylib links for x86_64")]
+
+    archs[main] = {"arm64"}                                             # the app itself must be universal
+    assert any("Contents/MacOS/ATC Simulator" in p for p in appstore.architecture_problems(app, archs.get, linked))
+
+
+def test_otool_output_is_read_as_library_names(tmp_path) -> None:
+    class Shown:
+        returncode = 0
+        stdout = ("/x/libSDL2_mixer-2.0.0.dylib (architecture arm64):\n"
+                  "\t@rpath/libSDL2_mixer-2.0.0.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
+                  "\t@loader_path/libmodplug.1.dylib (compatibility version 2.0.0, current version 2.0.0)\n"
+                  "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1336.0.0)\n")
+
+    def run(*command, check=True, capture=False):
+        return Shown()
+
+    names = appstore.linked_names(run, Path("/x/libSDL2_mixer-2.0.0.dylib"), "arm64")
+    assert names == {"libmodplug.1.dylib", "libSystem.B.dylib"}
